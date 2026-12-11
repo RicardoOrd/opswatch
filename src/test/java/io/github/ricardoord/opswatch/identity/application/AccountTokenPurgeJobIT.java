@@ -11,6 +11,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -61,8 +62,10 @@ class AccountTokenPurgeJobIT {
         String replaced = accountTokens.issue(userId, AccountTokenPurpose.VERIFY_EMAIL);
         String current = accountTokens.issue(userId, AccountTokenPurpose.VERIFY_EMAIL);
 
-        assertThat(expiredAlready(replaced)).isTrue();
-        assertThat(expiredAlready(current)).isFalse();
+        // Both rows come from the application clock: comparing with the database's now() would depend on the skew
+        // between the two clocks
+        assertThat(expiresAt(replaced)).isBeforeOrEqualTo(createdAt(current));
+        assertThat(expiresAt(current)).isAfter(createdAt(current));
     }
 
     private UUID insert(UUID userId, Instant expiresAt, @Nullable Instant usedAt) {
@@ -81,10 +84,19 @@ class AccountTokenPurgeJobIT {
         return id;
     }
 
-    private boolean expiredAlready(String token) {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT expires_at <= now() FROM account_tokens WHERE token_hash = ?", Boolean.class, (Object)
-                        TokenHash.sha256(token)));
+    private Instant expiresAt(String token) {
+        return instantOf("expires_at", token);
+    }
+
+    private Instant createdAt(String token) {
+        return instantOf("created_at", token);
+    }
+
+    private Instant instantOf(String column, String token) {
+        OffsetDateTime value = jdbc.queryForObject(
+                "SELECT " + column + " FROM account_tokens WHERE token_hash = ?", OffsetDateTime.class, (Object)
+                        TokenHash.sha256(token));
+        return Objects.requireNonNull(value).toInstant();
     }
 
     private static OffsetDateTime utc(Instant instant) {
