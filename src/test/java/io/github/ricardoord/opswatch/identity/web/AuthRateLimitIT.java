@@ -62,6 +62,8 @@ import org.springframework.test.context.TestPropertySource;
             "opswatch.security.rate-limit.register-per-ip=5/1h",
             "opswatch.security.rate-limit.refresh-per-ip=30/1m",
             "opswatch.security.rate-limit.verify-email-per-ip=10/1m",
+            "opswatch.security.rate-limit.resend-verification-per-ip=5/1h",
+            "opswatch.security.rate-limit.resend-verification-per-email=3/1h",
             // What the environment sets in a deployment: the address of Caddy
             "server.tomcat.remoteip.internal-proxies=127.0.0.2/32",
         })
@@ -125,7 +127,7 @@ class AuthRateLimitIT {
     @Test
     void theSixthRegistrationInAnHourFromOneAddressIsRejected() throws Exception {
         for (int i = 0; i < 5; i++) {
-            assertThat(register(uniqueEmail()).statusCode()).isEqualTo(201);
+            assertThat(register(uniqueEmail()).statusCode()).isEqualTo(202);
         }
 
         assertRateLimited(register(uniqueEmail()), "720");
@@ -140,6 +142,31 @@ class AuthRateLimitIT {
         }
 
         assertRateLimited(verifyEmail("ovt_" + "A".repeat(43)), "6");
+    }
+
+    @Test
+    void theSixthVerificationResendInAnHourFromOneAddressIsRejected() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            assertThat(resend(FROM_ANOTHER_HOST, uniqueEmail(), null).statusCode())
+                    .isEqualTo(202);
+        }
+
+        assertRateLimited(resend(FROM_ANOTHER_HOST, uniqueEmail(), null), "720");
+    }
+
+    @Test
+    void theFourthVerificationResendInAnHourForOneEmailIsRejectedFromAnyAddressAndInAnyCase() throws Exception {
+        String email = uniqueEmail();
+        for (int i = 0; i < 3; i++) {
+            String sameEmail = i % 2 == 0 ? email : email.toUpperCase(Locale.ROOT);
+            assertThat(resend(FROM_THE_PROXY, sameEmail, "203.0.113." + i).statusCode())
+                    .isEqualTo(202);
+        }
+
+        assertRateLimited(resend(FROM_THE_PROXY, email, "198.51.100.1"), "1200");
+        // Another email from that address is fine: the limit is on the email
+        assertThat(resend(FROM_THE_PROXY, uniqueEmail(), "198.51.100.1").statusCode())
+                .isEqualTo(202);
     }
 
     @Test
@@ -194,6 +221,13 @@ class AuthRateLimitIT {
         String body = "{\"token\": \"%s\"}".formatted(token);
         return FROM_ANOTHER_HOST.send(
                 post("/api/v1/auth/verify-email", body, null).build(), BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> resend(HttpClient client, String email, @Nullable String forwardedFor)
+            throws IOException, InterruptedException {
+        String body = "{\"email\": \"%s\"}".formatted(email);
+        return client.send(
+                post("/api/v1/auth/verify-email/resend", body, forwardedFor).build(), BodyHandlers.ofString());
     }
 
     private HttpResponse<String> refreshWithoutCookie() throws IOException, InterruptedException {

@@ -1,0 +1,65 @@
+package io.github.ricardoord.opswatch.identity;
+
+import jakarta.mail.BodyPart;
+import jakarta.mail.MessagingException;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
+import jakarta.mail.internet.MimeMessage;
+import java.io.IOException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Reads what the account emails say, in the tests that receive them through {@code TestMailServer}. */
+public final class TestEmails {
+
+    private static final Pattern VERIFY_TOKEN = Pattern.compile("ovt_[A-Za-z0-9_-]{43}");
+
+    private TestEmails() {}
+
+    /** The verification token of the email, from its text part: the way a person would copy it. */
+    public static String verificationToken(MimeMessage message) {
+        Matcher matcher = VERIFY_TOKEN.matcher(text(message));
+        if (!matcher.find()) {
+            throw new IllegalStateException("The email has no verification token: " + subject(message));
+        }
+        return matcher.group();
+    }
+
+    /** The plain text part, or the whole body of a message that is only text. */
+    public static String text(MimeMessage message) {
+        return part(message, "text/plain");
+    }
+
+    /** The HTML part, or an empty string without one. */
+    public static String html(MimeMessage message) {
+        return part(message, "text/html");
+    }
+
+    public static String subject(MimeMessage message) {
+        try {
+            return message.getSubject();
+        } catch (MessagingException ex) {
+            throw new IllegalStateException("Cannot read the subject", ex);
+        }
+    }
+
+    private static String part(Part part, String mimeType) {
+        try {
+            if (part.isMimeType(mimeType)) {
+                return (String) part.getContent();
+            }
+            if (part.getContent() instanceof Multipart multipart) {
+                for (int i = 0; i < multipart.getCount(); i++) {
+                    BodyPart child = multipart.getBodyPart(i);
+                    String found = part(child, mimeType);
+                    if (!found.isEmpty()) {
+                        return found;
+                    }
+                }
+            }
+            return "";
+        } catch (MessagingException | IOException ex) {
+            throw new IllegalStateException("Cannot read the email", ex);
+        }
+    }
+}

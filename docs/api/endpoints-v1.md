@@ -1,16 +1,17 @@
 # Catálogo de endpoints `/api/v1`
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
+Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
-**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` (OW-037), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los cuatro de miembros (OW-017) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
+**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los cuatro de miembros (OW-017) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
 
 ## Autenticación (`identity`)
 
 | Método | Ruta | Autenticación | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/auth/register` | Pública | `201` (no inicia sesión) | `400`, `409 conflict` (email registrado), `429 rate-limited` (más de 5 por hora desde una IP) | 1 |
+| `POST` | `/api/v1/auth/register` | Pública | `202` sin cuerpo ni `Location`, exista o no el email (no inicia sesión). **Cambio incompatible con la v0.4.0** (`201` o `409`) | `400` (formato, `password-policy`, `common-password`), `429 rate-limited` (más de 5 por hora desde una IP). Ya no hay `409` | 1 |
 | `POST` | `/api/v1/auth/login` | Pública | `200` y cookie de refresh | `400`, `401 invalid-credentials` (el mismo cuerpo exista o no el email, con contraseña incorrecta o cuenta deshabilitada), `403 email-not-verified` (contraseña correcta de una cuenta activa cuyo email no está verificado: sin tokens ni cookie), `429 rate-limited` (más de 10 por minuto desde una IP o más de 5 contra un email) | 1 |
 | `POST` | `/api/v1/auth/verify-email` | Pública | `204` (también si la cuenta ya estaba verificada) | `400 validation-error` (falta `token`), `400 invalid-token` (token usado, caducado, sustituido por otro, mal formado o de otro propósito: el mismo cuerpo siempre), `429 rate-limited` (más de 10 por minuto desde una IP) | 1 |
+| `POST` | `/api/v1/auth/verify-email/resend` | Pública | `202` sin cuerpo, siempre: exista o no la cuenta, esté o no verificada | `400 validation-error` (falta `email` o no es una dirección válida), `429 rate-limited` (más de 5 por hora desde una IP o más de 3 por hora para un mismo email, desde cualquier IP) | 1 |
 | `POST` | `/api/v1/auth/refresh` | Cookie | `200` y cookie nueva | `401 unauthenticated` (token ausente, desconocido, caducado, revocado o reutilizado, o cuenta deshabilitada), `403 access-denied` (`Origin` ausente o no permitido), `415` (sin `Content-Type: application/json`), `429 rate-limited` (más de 30 por minuto desde una IP) | 1 |
 | `POST` | `/api/v1/auth/logout` | Cookie | `204` y cookie borrada, también sin cookie o con un token desconocido | `403 access-denied` (`Origin` ausente o no permitido), `415` | 1 |
 | `GET` | `/api/v1/me` | JWT | `200` y `ETag` | `401` (token ausente, inválido o caducado) | 1 |
@@ -20,8 +21,16 @@ Estado: diseño inicial · Última revisión: 2026-10-02 · Convenciones: [api-g
 ```jsonc
 // POST /api/v1/auth/register
 { "email": "ana@example.com", "displayName": "Ana", "password": "correct horse battery" }
-// 201, Location: /api/v1/me
-{ "id": "0192…", "email": "ana@example.com", "displayName": "Ana", "createdAt": "2026-09-28T10:00:00Z" }
+// 202, sin cuerpo ni Location: lo mismo con un email nuevo y con uno ya registrado. La cuenta nueva no puede iniciar sesión
+// hasta verificar su email con el token que recibe
+
+// POST /api/v1/auth/verify-email
+{ "token": "ovt_…" }
+// 204
+
+// POST /api/v1/auth/verify-email/resend
+{ "email": "ana@example.com" }
+// 202, sin cuerpo, siempre
 
 // POST /api/v1/auth/login
 { "email": "ana@example.com", "password": "correct horse battery" }
@@ -50,6 +59,12 @@ Estado: diseño inicial · Última revisión: 2026-10-02 · Convenciones: [api-g
 
 Validaciones: `email` con formato válido, solo ASCII imprimible y hasta 254 caracteres, normalizado a minúsculas. `displayName` de 1 a 100 caracteres, sin caracteres de control, separadores de línea ni de formato bidireccional. `password` y `newPassword` de 12 caracteres a 72 bytes UTF-8, con el código de error `password-policy`. Una que está en la [lista de contraseñas comunes](../security/security-architecture.md#contraseñas), con cualquier combinación de mayúsculas, da el código `common-password`, y el mensaje nunca la repite. Se comprueba después de las validaciones de formato y antes que la `currentPassword`, así que nunca aparece junto a otros errores. Una `currentPassword` que no es la actual da el código `incorrect-password` en ese campo. Los espacios alrededor del email y del nombre se quitan; los de la contraseña, no.
 
+- **El registro no revela si un email tiene cuenta** ([T-06](../security/threat-model.md)). Responde `202` sin cuerpo ni `Location` y con los mismos headers para un email nuevo y para uno registrado, y los dos caminos tardan lo mismo: calculan el bcrypt de la contraseña recibida y escriben en la transacción. Las contraseñas comunes (`common-password`) y las demás validaciones de formato se rechazan antes de mirar el email, así que dan el mismo `400` en los dos casos. El resultado le llega al dueño del email:
+  - **email nuevo:** se crea la cuenta (sin verificar) y, después del commit, se envía un email con un token de verificación;
+  - **email registrado:** la cuenta no se toca y su dueño recibe un aviso de que alguien intentó registrarse con su email, como mucho uno por cuenta y hora. Dos registros simultáneos con el mismo email acaban igual: `202`.
+- **Cambio incompatible con la v0.4.0:** el registro daba `201` con la cuenta (`id`, `email`, `displayName`, `createdAt`) y `Location: /api/v1/me`, o `409 conflict`. Un cliente que lea el cuerpo o espere el `409` debe cambiar: ahora la cuenta se lee con `GET /api/v1/me` después de verificar el email e iniciar sesión.
+- **Verificación.** Sin verificar el email no hay sesión: `POST /api/v1/auth/login` con la contraseña correcta da `403 email-not-verified`, y con una incorrecta el `401` de siempre (quien no conoce la contraseña no averigua que la cuenta existe). El email de verificación lleva el token (`ovt_…`, de un solo uso, caduca a las 24 h) y explica cómo usarlo con `POST /api/v1/auth/verify-email`. Con `opswatch.web.base-url` puesta añade el enlace `<base-url>/verify-email#token=<token>`: el token va en el fragmento y no llega a ningún servidor en una petición.
+- `POST /api/v1/auth/verify-email/resend` pide otro email de verificación y siempre responde `202` sin cuerpo. Solo envía si la cuenta existe, está activa y su email no está verificado; el token nuevo sustituye al anterior, que da `400 invalid-token`. El tiempo de respuesta puede diferir unos milisegundos entre una cuenta que existe y una que no; los límites por IP y por email lo acotan ([T-06](../security/threat-model.md)).
 - El access token (RS256, 15 minutos) solo identifica al usuario: no lleva roles ni organizaciones ([ADR-004](../adr/ADR-004-security-strategy.md)). Un token rechazado da `401` con `WWW-Authenticate: Bearer error="invalid_token"`, sin decir por qué.
 - Un email inexistente, una contraseña incorrecta y una cuenta deshabilitada dan el mismo `401 invalid-credentials`, y tardan lo mismo: el email inexistente se compara con un hash señuelo del mismo coste.
 - El refresh token rota en cada uso. Presentar uno ya gastado revoca la sesión entera, también el token más reciente: dos pestañas que refrescan a la vez con la misma cookie cierran la sesión ([ADR-004](../adr/ADR-004-security-strategy.md)). El cliente debe serializar sus refresh.
@@ -351,7 +366,6 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Ruta | Fase |
 |---|---|
-| `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/verify-email/resend` (OW-037). El registro pasa a responder siempre `202` | 5 |
 | `POST /api/v1/auth/password-reset`, `POST /api/v1/auth/password-reset/confirm` (OW-047) | 5 |
 | `POST` y `GET /api/v1/organizations/{orgId}/invitations`, `DELETE /api/v1/invitations/{invitationId}`, `POST /api/v1/invitations/{invitationId}/resend`, `POST /api/v1/invitations/accept` con el token en el cuerpo (OW-038). Se retira `POST /api/v1/organizations/{orgId}/members` | 5 |
 | `POST /api/v1/notification-recipients/confirm`, `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046) | 5 |

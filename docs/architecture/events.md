@@ -1,6 +1,6 @@
 # Eventos internos
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
+Estado: diseño inicial · Última revisión: 2026-12-11 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
 
 ## 1. Para qué hay eventos
 
@@ -63,6 +63,16 @@ public record IncidentResolved(
         String monitorName, Instant openedAt, Instant resolvedAt, Resolution resolution) {}
 ```
 
+### `identity`
+
+```java
+public record VerificationEmailRequested(UUID userId) {}
+
+public record RegistrationAttemptedForExistingAccount(UUID userId) {}
+```
+
+Solo llevan el `userId`: ni el email, ni el token. El registro de eventos guarda una copia hasta que el listener completa, y ahí no deben quedar ni la dirección ni un secreto. El listener lee la cuenta al enviar y emite el token justo antes ([detalle](#identity-emails-de-cuenta-ow-037)).
+
 ### `organization`
 
 ```java
@@ -92,6 +102,8 @@ public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
 | `IncidentOpened` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Efecto lateral con I/O externo y reintentos |
 | `IncidentResolved` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Ídem |
 | `IncidentAcknowledged` | `incident` | — (Fase 8: tiempo real) | — | Se publica ya por consistencia del catálogo |
+| `VerificationEmailRequested` | `identity` (el registro con un email nuevo y `POST /auth/verify-email/resend`) | `identity` | **Asíncrono, después del commit, con registro** | El email no puede salir antes del commit ni hacer esperar a la petición, y un SMTP caído tiene que dejar la publicación `FAILED` para el reintento (OW-037) |
+| `RegistrationAttemptedForExistingAccount` | `identity` (el registro con un email ya registrado, como mucho uno por cuenta y hora) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño del email (OW-037) |
 | `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
 | `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
 
@@ -173,6 +185,14 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Listener:** `IncidentEventsListener` escucha `IncidentOpened` e `IncidentResolved` y añade una entrega `PENDING` por canal habilitado de la organización que cubre el proyecto (los de todos los proyectos y los de ese). Toma los canales con `FOR KEY SHARE`: uno que se borra a la vez espera y borra sus entregas con él.
 - **Worker:** `DeliveryWorker` reclama con `FOR UPDATE OF d SKIP LOCKED`, cuenta el intento y aparta la entrega durante `opswatch.notification.delivery.lease`; envía cada una en un hilo virtual, fuera de toda transacción, y registra el resultado solo si la entrega sigue en ese intento. Lee el incidente con `IncidentDirectory`: la entrega no guarda el contenido.
 - **Pruebas:** `NotificationModuleIT` (`@ApplicationModuleTest` con `Scenario`, también el evento repetido), `DeliveryRestartIT` (reinicio con la publicación pendiente, como `ProjectCleanupRestartIT`) y `DeliveryWorkerIT` (de la caída del monitor al email, contra GreenMail).
+
+### `identity`: emails de cuenta (OW-037)
+
+- **Publicación.** `RegistrationService` publica dentro de la transacción del registro: `VerificationEmailRequested` con un email nuevo, y `RegistrationAttemptedForExistingAccount` con uno registrado. En el segundo caso solo si la escritura de `registration_notices` (`INSERT … ON CONFLICT (user_id) DO UPDATE … WHERE notified_at <= ahora − 1 h`) cambió la fila: la decisión de «un aviso por cuenta y hora» la toma la base, así que vale entre instancias y de dos peticiones simultáneas solo una publica. `EmailVerificationService.resend` publica el primero si la cuenta existe, está `ACTIVE` y sin verificar.
+- **Listener.** `AccountEmailListener` (`@ApplicationModuleListener`). El de verificación lee la cuenta, termina sin hacer nada si no existe, no está `ACTIVE` o ya está verificada, emite el token con `AccountTokens.issue` (su propia transacción corta, que invalida los anteriores) y envía el email. El del aviso solo envía. Si el envío falla, la excepción sube: la publicación queda `FAILED` y `EventPublicationRetryJob` la reenvía; el listener emite otro token, así que el del email que pudo salir antes deja de servir y solo cuenta el último.
+- **Sin transacción al enviar.** `@ApplicationModuleListener` envuelve el método en una transacción nueva; los dos métodos llevan además `@Transactional(propagation = NOT_SUPPORTED)`, que la quita: un intercambio SMTP dura segundos y no debe retener una conexión. El registro sigue funcionando porque cuelga del `@TransactionalEventListener` de la anotación.
+- **Cuidado al renombrar:** la clase o los métodos del listener forman su `listener_id`, y renombrarlos con publicaciones pendientes las deja `FAILED` sin listener.
+- **Pruebas:** `AccountEmailListenerIT` (las decisiones), `AccountEmailDeliveryIT` (después del commit, en otro hilo y sin transacción; con el SMTP caído el email llega en el reintento con otro token y el primero da `invalid-token`) y `RegistrationApiIT` (un aviso por hora, el token en ninguna tabla ni log).
 
 ## 5. Cuándo usar cada tipo de listener
 

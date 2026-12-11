@@ -1,0 +1,5 @@
+Hello [(${displayName})],
+
+Someone tried to create an OpsWatch account with this email address, which already has one.
+
+If it was you, there is nothing to do: sign in with your account. If it was not you, your account was not changed.

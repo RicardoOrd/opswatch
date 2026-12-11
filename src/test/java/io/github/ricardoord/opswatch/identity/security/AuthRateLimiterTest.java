@@ -32,7 +32,9 @@ class AuthRateLimiterTest {
                     RateLimit.valueOf("5/1h"),
                     RateLimit.valueOf("30/1m"),
                     RateLimit.valueOf("5/15m"),
-                    RateLimit.valueOf("10/1m")),
+                    RateLimit.valueOf("10/1m"),
+                    RateLimit.valueOf("5/1h"),
+                    RateLimit.valueOf("3/1h")),
             clock);
 
     @Test
@@ -109,6 +111,32 @@ class AuthRateLimiterTest {
 
         assertRejected(() -> limiter.checkVerifyEmail(ADDRESS), 6);
         assertAllowed(() -> limiter.checkVerifyEmail("198.51.100.1"));
+    }
+
+    @Test
+    void theSixthVerificationResendInAnHourFromOneAddressIsRejected() {
+        for (int i = 0; i < 5; i++) {
+            limiter.checkResendVerification(ADDRESS, "user" + i + "@example.com");
+        }
+
+        // A token every 12 minutes: 5 per hour
+        assertRejected(() -> limiter.checkResendVerification(ADDRESS, "another@example.com"), 720);
+        assertAllowed(() -> limiter.checkResendVerification("198.51.100.1", "another@example.com"));
+    }
+
+    @Test
+    void theFourthVerificationResendInAnHourForOneEmailIsRejectedFromAnyAddressAndInAnyCase(CapturedOutput output) {
+        for (int i = 0; i < 3; i++) {
+            limiter.checkResendVerification(
+                    "203.0.113." + i, i % 2 == 0 ? "victim@example.com" : "  VICTIM@Example.com ");
+        }
+
+        // A token every 20 minutes: 3 per hour
+        assertRejected(() -> limiter.checkResendVerification("198.51.100.1", "Victim@example.com"), 1200);
+        assertThat(output)
+                .contains("resend-verification-per-email")
+                .contains(EmailHash.of("victim@example.com"))
+                .doesNotContain("victim@example.com");
     }
 
     @Test

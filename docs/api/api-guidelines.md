@@ -136,7 +136,7 @@ Todos los errores usan `application/problem+json` con el soporte `ProblemDetail`
 | <a id="resource-not-found"></a>`resource-not-found` | 404 | No existe o no es visible para el usuario |
 | <a id="method-not-allowed"></a>`method-not-allowed` | 405 | Método no admitido en esa ruta |
 | <a id="not-acceptable"></a>`not-acceptable` | 406 | Formato de respuesta pedido no disponible |
-| <a id="conflict"></a>`conflict` | 409 | Duplicado (nombre de proyecto, email registrado, miembro ya existente) |
+| <a id="conflict"></a>`conflict` | 409 | Duplicado (nombre de proyecto, miembro ya existente). El registro ya no lo devuelve: responde `202` exista o no el email (OW-037) |
 | <a id="business-rule-violation"></a>`business-rule-violation` | 409 | Regla de negocio (último `OWNER`, transición de incidente inválida) |
 | <a id="concurrent-modification"></a>`concurrent-modification` | 409 | Bloqueo optimista |
 | <a id="precondition-failed"></a>`precondition-failed` | 412 | `If-Match` no coincide |

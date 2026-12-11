@@ -1,0 +1,16 @@
+Hello [(${displayName})],
+
+Use this token to verify the email address of your OpsWatch account. It works once and expires in [(${validFor})]:
+
+[(${token})]
+
+To verify with the API, send it in the body:
+
+POST /api/v1/auth/verify-email
+{"token": "[(${token})]"}
+[# th:if="${verifyUrl != null}"]
+Or open this link, which does the same in the web client:
+
+[(${verifyUrl})]
+[/]
+If you did not create an account, ignore this email: nothing happens until the token is used. Do not share the token with anyone.

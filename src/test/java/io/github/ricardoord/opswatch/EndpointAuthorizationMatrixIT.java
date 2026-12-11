@@ -57,9 +57,10 @@ class EndpointAuthorizationMatrixIT {
      * token. An endpoint without an organization in the path answers every signed-in user alike.
      */
     private static final String MATRIX = """
-            POST   /api/v1/auth/register                            201 201 201 201 201 201
+            POST   /api/v1/auth/register                            202 202 202 202 202 202
             POST   /api/v1/auth/login                               200 200 200 200 200 200
             POST   /api/v1/auth/verify-email                        204 204 204 204 204 204
+            POST   /api/v1/auth/verify-email/resend                 202 202 202 202 202 202
             POST   /api/v1/auth/refresh                             200 200 200 200 200 200
             POST   /api/v1/auth/logout                              204 204 204 204 204 204
             GET    /api/v1/me                                       200 200 200 200 200 401
@@ -219,6 +220,12 @@ class EndpointAuthorizationMatrixIT {
                         mvc.post(),
                         "/api/v1/auth/verify-email",
                         "{\"token\": \"%s\"}".formatted(fixture.verifyEmailToken())));
+        requests.put(
+                "POST /api/v1/auth/verify-email/resend",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/auth/verify-email/resend",
+                        "{\"email\": \"%s\"}".formatted(uniqueEmail())));
         requests.put(
                 "POST /api/v1/auth/refresh",
                 (mvc, fixture) -> withRefreshCookie(mvc, fixture, mvc.post().uri("/api/v1/auth/refresh")));

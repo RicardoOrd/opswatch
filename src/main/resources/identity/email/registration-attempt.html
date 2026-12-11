@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- Every value goes through th:text, which escapes it: the display name is typed by whoever registers (T-34) -->
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>Someone tried to register with your OpsWatch email address</title>
+</head>
+<body style="font-family: Arial, Helvetica, sans-serif; color: #1f2328; line-height: 1.5;">
+<p style="font-size: 18px; margin: 0 0 16px;"><strong>Someone tried to register with your email address</strong></p>
+<p style="margin: 0 0 16px;">Hello <span th:text="${displayName}">Ana</span>,</p>
+<p style="margin: 0 0 16px;">
+    Someone tried to create an OpsWatch account with this email address, which already has one.
+</p>
+<p style="margin: 0 0 16px;">
+    If it was you, there is nothing to do: sign in with your account. If it was not you, your account was not changed.
+</p>
+</body>
+</html>
