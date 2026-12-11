@@ -1,0 +1,81 @@
+# OpsWatch
+
+Monolito modular (Spring Boot, Spring Modulith, PostgreSQL, Java 25) que vigila monitores HTTP y abre incidentes. Paquete raíz: `io.github.ricardoord.opswatch`. Mapa de la documentación: [docs/README.md](docs/README.md). Estándares de código: [docs/development/code-standards.md](docs/development/code-standards.md). Código y comentarios en inglés; documentación en español.
+
+## Comandos
+
+El `JAVA_HOME` de usuario apunta a un JDK 17 que necesita otro proyecto. Sin cambiarlo, `./mvnw` falla en el Enforcer con «requires Java 25». En Git Bash, en cada sesión:
+
+```bash
+export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot"
+./mvnw -B verify          # unitarios (*Test), integración (*IT), Spotless, límites de Modulith y JaCoCo
+./mvnw -B spotless:apply  # antes de cada commit
+./mvnw -B test            # solo unitarios, sin Docker
+```
+
+- Los `*IT` los ejecuta failsafe en `verify` y usan Testcontainers: necesitan Docker. Docker Desktop a veces no arranca solo; el síntoma es `open //./pipe/dockerDesktopLinuxEngine`. Ejecuta `docker version` antes de lanzar los IT.
+- `-Xlint:all -Werror`: un warning del compilador rompe el build.
+
+### Arrancar en local
+
+```bash
+docker compose up -d --wait postgres
+bash scripts/dev-keys.sh                # una sola vez: crea .env y secrets/
+./mvnw -B -DskipTests package           # genera target/opswatch.jar
+java -jar target/opswatch.jar --spring.profiles.active=local   # con el JDK 25
+```
+
+- Desde la raíz del repo: ahí se leen `.env` y `secrets/`.
+- Sin las claves JWT (`opswatch.security.jwt.*`) y las de cifrado (`opswatch.security.encryption.*`) la aplicación no arranca en ningún perfil. Síntoma: `Could not resolve placeholder 'jwt-dev-private.pem'`; se arregla con `dev-keys.sh`.
+- Emails: `docker compose --profile mail up -d mailpit` y se leen en `http://localhost:8025`. El perfil `local` envía a `localhost:1025`.
+- Perfiles y propiedades: [docs/devops/environments.md](docs/devops/environments.md).
+
+## Flujo de trabajo
+
+- [docs/roadmap/backlog.md](docs/roadmap/backlog.md) es la fuente única de las issues (OW-NNN). Una issue, una rama `feat/ow-NNN-<slug>`, un PR.
+- Al terminar una issue, su entrada pasa a **Hecha** con las tareas marcadas, en el mismo PR. La documentación afectada se actualiza en ese PR.
+- Las issues de GitHub no se editan a mano: `node scripts/sync-issues.mjs` simula y `--run` aplica. De OW-001 a OW-044, número de issue = OW + 1; OW-046 es la #106 y OW-047 la #107; desde ellas ya no se cumple la regla.
+- Commits en Conventional Commits, en español, con el módulo como scope y la issue al final: `feat(identity): rechazo de contraseñas comunes (OW-039)`. El squash añade el número del PR. Mira `git log` para el resto de tipos (`docs:`, `chore(deps):`, `chore(release):`).
+- `main` exige los checks `build`, `secrets-scan` e `image`, y la rama al día con `main` ([CI/CD](docs/devops/ci-cd.md)). Merge por squash.
+- Nada se describe como implementado si no está en `main`: el README separa Implemented y Planned.
+- Ninguna tecnología nueva entra sin un ADR con un disparador medible ([docs/adr/README.md](docs/adr/README.md)).
+- Las versiones (dependencias, releases) se preguntan antes de decidirlas.
+
+## Trampas de tests
+
+Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-strategy.md).
+
+- **Matriz de autorización.** `EndpointAuthorizationMatrixIT` tiene un test de completitud: todo endpoint nuevo necesita su fila y una petición válida, o el build falla. Cómo se añaden: [testing-strategy](docs/testing/testing-strategy.md#cómo-añadir-un-endpoint-a-la-matriz-de-autorización).
+- **Contextos sin el perfil `test`** (como `ApplicationStartupIT`) deben poner `opswatch.monitoring.engine.enabled=false` y `opswatch.notification.delivery.enabled=false`. Si no, el motor y el worker corren en segundo plano contra la base compartida. El perfil `test` ya los desactiva.
+- **Registro de eventos de Modulith** (esquema v2, `completion-mode=archive`). Al arrancar, cada contexto reenvía todas las publicaciones pendientes de la base: las filas que un test deja en `event_publication` las verá reenviadas el siguiente contexto. `EventPublicationRows` (test, `shared.events`) inserta filas y borra solo las suyas. Nada de producción borra de `event_publication`; la purga solo toca `event_publication_archive`.
+- **`@ApplicationModuleTest`** descarta las clases de fuera de los módulos incluidos aunque entren con `@Import`. Para `shared` usa `extraIncludes = "shared"`; las APIs de otros módulos van con `@MockitoBean`. Necesita Docker, así que se llama `*IT`. El de `monitoring` simula `EgressHttpClients` con `@MockitoBean(answers = Answers.RETURNS_MOCKS)`.
+- **`@TestConfiguration` anidada** en una clase con `@Nested` se convierte en la configuración por defecto de los tests anidados (aviso de Spring 7.1). Importa la clase del bean directamente, como `TestListener` en `EventPublicationRegistryIT`.
+- **Contraseñas de tests.** Ninguna puede estar en `src/main/resources/identity/common-passwords.txt` (OW-039): el registro y el cambio de contraseña la rechazan con `common-password`. `"a".repeat(12)` y parecidas están en la lista.
+- **Secretos de prueba de baja entropía** (`"whsec_" + "0".repeat(43)`). Uno con aspecto real dispara gitleaks en `secrets-scan`.
+- **`@Timeout` sobre una lectura de socket** necesita `threadMode = SEPARATE_THREAD`; si no, el test se cuelga (ejemplo: `WebhookSenderTest`).
+- **Fechas de los checks.** Un check anterior al último cambio de estado del monitor (`statusChangedAt`) no mueve nada. En los tests, fecha los checks después de crear el monitor y en orden.
+- Esperas con Awaitility o latches, nunca con `Thread.sleep`. La base de los tests es compartida: cada test crea sus datos (emails únicos, ids nuevos) en vez de limpiar.
+
+## Trampas del código
+
+- **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. Detalle: [database-design](docs/database/database-design.md).
+- **`shared.lock.LockSpace`.** Los números nunca se reutilizan ni se cambian: dos versiones de la aplicación conviven durante un despliegue.
+- **`PATCH` y records.** `@JsonSetter(nulls = Nulls.FAIL)` también rechaza el campo ausente, y un `PATCH` vacío falla. Para un campo que no admite nulo, `@JsonDeserialize(using = NotNullIfPresent.class)` (`shared.web`).
+- **Proxy y Tomcat 11.** `server.tomcat.remoteip.internal-proxies` con `/` se lee como lista CIDR y sin `/` como regex. `DeploymentGuardrails` exige proxies en CIDR y `server.forward-headers-strategy=native` en `staging` y `production`; sin ellos la aplicación no arranca.
+- **Contraseñas.** `CommonPasswords.rejectIfCommon(field, password)` lo llaman los servicios que fijan una contraseña (`RegistrationService`, `ProfileService`), no Bean Validation. Un servicio nuevo que fije contraseñas debe llamarlo.
+- **Tráfico saliente.** Solo el módulo `egress` construye clientes HTTP ([SSRF](docs/security/ssrf-protection.md)); `ArchitectureRulesTests` lo comprueba (regla ArchUnit `ONLY_EGRESS_BUILDS_HTTP_CLIENTS`).
+
+## Decisiones que no se reabren
+
+- **Contraseña mínima de 12 caracteres.** No se propone bajarla: NIST SP 800-63B rev. 4 pide 15 con un solo factor, y 12 ya queda por debajo.
+- **Sin comprobación de huellas de claves de desarrollo.** Las claves son aleatorias por máquina, `secrets/` está en `.gitignore` y gitleaks es obligatorio: [environments](docs/devops/environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo).
+- **Nada con secretos en Git**, ni siquiera de desarrollo: se generan con `scripts/dev-keys.sh`.
+
+## Herramientas en esta máquina (Windows, Git Bash, PowerShell 5.1)
+
+- `perl -i` sobre texto con acentos necesita `perl -CSD -Mutf8`. Sin `-Mutf8` los patrones con tildes no casan y no avisa.
+- `awk -v f="C:\Users\..."` destroza la ruta (toma `\U` como escape). Pásala por `ENVIRON`.
+- Un escape como `\u202E` en los parámetros de una herramienta de edición se decodifica y deja el carácter invisible en el fichero. Escribe `\\u202E` y comprueba después con `perl -CSD -ne` que no queda ningún carácter invisible.
+- Un heredoc largo (`cat > f <<'EOF'`) puede fallar con «unexpected EOF». Escribe el fichero con la herramienta de escritura.
+- En PowerShell 5.1, un `Remove-Item` en el mismo comando que un texto con `/**` o con `"C:\Program Files\..."` lo bloquea un chequeo de seguridad. Separa los comandos.
+- La carpeta del repo es `SaaS springboot`, con un espacio: entrecomilla siempre la ruta.
