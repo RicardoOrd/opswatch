@@ -1106,7 +1106,7 @@ Decisiones de Ricardo en el refinamiento (2026-10-05):
 
 ## v0.5.0 — Endurecimiento de seguridad
 
-Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-042. La lista de contraseñas comunes (OW-039) va primero porque la validan el registro y el reset. La infraestructura de emails de cuenta de OW-037 la reutilizan el reset (OW-047), las invitaciones (OW-038) y la confirmación de destinatarios (OW-046). El audit log (OW-040) llega después, para registrar las acciones de esas tres desde el principio. La revisión completa (OW-042) cierra la fase sobre todo lo construido.
+Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. La lista de contraseñas comunes (OW-039) va primero porque la validan el registro y el reset. La infraestructura de emails de cuenta de OW-037 la reutilizan el reset (OW-047), las invitaciones (OW-038) y la confirmación de destinatarios (OW-046). El audit log (OW-040) llega después, para registrar las acciones de esas tres desde el principio. La revisión completa (OW-042) cierra la fase sobre todo lo construido.
 
 Refinada el 2026-10-12 contra lo que dejó construido la v0.4.0:
 - el envío de emails vive en `notification.delivery` (`EmailSender`: Spring Mail, timeouts de SMTP y una clasificación de errores que nunca nombra destinatarios), y solo existe con `opswatch.notification.delivery.enabled`. Ni `identity` ni `organization` pueden depender de `notification`;
@@ -1369,6 +1369,25 @@ Huecos y contradicciones corregidos:
 - **Security considerations:** T-26 (OpsWatch como amplificador) y abuso de la API. Los límites viven en memoria y se multiplican por el número de instancias, como los de autenticación ([ADR-009](../adr/ADR-009-redis.md)).
 - **Dependencies:** ninguna.
 - **Definition of Done:** catálogo de propiedades, `monitoring-engine.md`, `ssrf-protection.md` (capa 7), observabilidad, tabla de rate limiting y threat model (T-26).
+
+### OW-048 · Publicaciones atascadas: detección de Spring Modulith en lugar del reenvío al arrancar
+`architecture` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+
+- **Context:** sale de la revisión de OW-037 (decisión de Ricardo del 2026-12-11). Hay dos caminos que reenvían publicaciones del registro de eventos y no se coordinan ([eventos](../architecture/events.md)):
+  - `spring.modulith.events.republish-outstanding-events-on-restart: true` (OW-034) reenvía, en cada arranque, todo lo que no esté `COMPLETED`. Eso incluye las `FAILED` que agotaron sus intentos y las `PROCESSING` que otra instancia tiene en vuelo, sin las esperas ni el lock de `EventPublicationRetryJob`.
+  - Ningún camino recupera una publicación `RESUBMITTED` o `PROCESSING` huérfana, la de una instancia que cae entre el reclamo y el final del listener, mientras ninguna instancia arranque. El job solo mira las `FAILED`.
+  - En un email de cuenta, el reenvío al arrancar manda otro token, que invalida el del email en curso. Con varias instancias, cada despliegue repite los emails de cuenta en vuelo.
+- **Objective:** que todo reenvío pase por `EventPublicationRetryJob`, con sus esperas, su límite de intentos y su lock, y que una publicación en vuelo abandonada vuelva al ciclo sola, sin esperar a un arranque.
+- **Tasks:**
+  - [ ] Activar la detección de Spring Modulith 2.1.1 (`spring.modulith.events.staleness.*`: `published`, `processing`, `resubmitted` y `check-interval`). Marca como `FAILED` las publicaciones que llevan en ese estado más de lo configurado, y el job las reintenta. Fijar los valores en el catálogo de propiedades con su motivo: tienen que superar lo que tarda el listener más lento, un envío SMTP con sus timeouts.
+  - [ ] `republish-outstanding-events-on-restart: false`. Comprobar que una publicación pendiente al caer la aplicación se entrega igual: la detección la pasa a `FAILED` y el job la reenvía.
+  - [ ] Comprobar en las fuentes de Modulith 2.1.1 si `markStalePublicationsFailed` es seguro con varias instancias, y anotarlo como en el Javadoc de `EventPublicationRetryJob`.
+  - [ ] `IncompleteEventPublicationsMonitor` sigue avisando de las que agotan los intentos.
+- **Acceptance Criteria:** una publicación `PROCESSING` o `RESUBMITTED` abandonada pasa a `FAILED` tras su plazo y se entrega en el reintento siguiente. Un arranque no reenvía nada. Una `FAILED` agotada no se vuelve a enviar nunca sola.
+- **Testing:** IT con `EventPublicationRows`: una `PROCESSING` y una `RESUBMITTED` antiguas pasan a `FAILED` y el job las reenvía; una reciente no se toca. `EventPublicationRegistryIT` (dos contextos) cambia: lo pendiente al caer llega por la detección y el job, no por el arranque.
+- **Security considerations:** ninguna nueva. Evita emails de cuenta duplicados y tokens invalidados al desplegar.
+- **Dependencies:** OW-037.
+- **Definition of Done:** `events.md` (reenvío al arrancar y reintento) y el catálogo de propiedades.
 
 ### OW-042 · CodeQL, ZAP API scan, comparación de OpenAPI en CI y revisión completa del threat model
 `security` `devops` `documentation` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
