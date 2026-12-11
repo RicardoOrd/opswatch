@@ -61,6 +61,7 @@ import org.springframework.test.context.TestPropertySource;
             "opswatch.security.rate-limit.login-per-email=5/1m",
             "opswatch.security.rate-limit.register-per-ip=5/1h",
             "opswatch.security.rate-limit.refresh-per-ip=30/1m",
+            "opswatch.security.rate-limit.verify-email-per-ip=10/1m",
             // What the environment sets in a deployment: the address of Caddy
             "server.tomcat.remoteip.internal-proxies=127.0.0.2/32",
         })
@@ -131,6 +132,17 @@ class AuthRateLimitIT {
     }
 
     @Test
+    void theEleventhEmailVerificationInAMinuteFromOneAddressIsRejected() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            HttpResponse<String> response = verifyEmail("ovt_" + "A".repeat(43));
+            assertThat(response.statusCode()).isEqualTo(400);
+            assertThat(JsonPath.<String>read(response.body(), "$.code")).isEqualTo("invalid-token");
+        }
+
+        assertRateLimited(verifyEmail("ovt_" + "A".repeat(43)), "6");
+    }
+
+    @Test
     void theThirtyFirstRefreshInAMinuteFromOneAddressIsRejected() throws Exception {
         for (int i = 0; i < 30; i++) {
             assertThat(refreshWithoutCookie().statusCode()).isEqualTo(401);
@@ -176,6 +188,12 @@ class AuthRateLimitIT {
     private HttpResponse<String> register(String email) throws IOException, InterruptedException {
         String body = "{\"email\": \"%s\", \"displayName\": \"Ana\", \"password\": \"%s\"}".formatted(email, PASSWORD);
         return FROM_ANOTHER_HOST.send(post("/api/v1/auth/register", body, null).build(), BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> verifyEmail(String token) throws IOException, InterruptedException {
+        String body = "{\"token\": \"%s\"}".formatted(token);
+        return FROM_ANOTHER_HOST.send(
+                post("/api/v1/auth/verify-email", body, null).build(), BodyHandlers.ofString());
     }
 
     private HttpResponse<String> refreshWithoutCookie() throws IOException, InterruptedException {

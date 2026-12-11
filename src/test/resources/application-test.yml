@@ -19,6 +19,7 @@ opswatch:
       login-per-email: 100000/1m
       register-per-ip: 100000/1m
       refresh-per-ip: 100000/1m
+      verify-email-per-ip: 100000/1m
   monitoring:
     engine:
       # Sin motor en el contexto compartido: haría peticiones reales por cada monitor que crean los tests (el DNS falso

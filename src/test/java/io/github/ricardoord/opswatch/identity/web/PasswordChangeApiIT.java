@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.TestJwtKeys;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import jakarta.servlet.http.Cookie;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -16,6 +17,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -34,6 +36,9 @@ class PasswordChangeApiIT {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void changesThePasswordAndEndsEverySessionOfTheUserOnly() throws Exception {
@@ -146,14 +151,7 @@ class PasswordChangeApiIT {
 
     private String registered() {
         String email = uniqueEmail();
-        MvcTestResult result = mvc.post()
-                .uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                        {"email": "%s", "displayName": "Ana", "password": "%s"}
-                        """.formatted(email, PASSWORD))
-                .exchange();
-        assertThat(result).hasStatus(201);
+        TestAccounts.registerVerified(mvc, jdbc, email, "Ana", PASSWORD);
         return email;
     }
 

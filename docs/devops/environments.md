@@ -86,14 +86,16 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.refresh-token.ttl` | `14d` | |
 | `opswatch.security.refresh-token.family-max-ttl` | `30d` | |
 | `opswatch.security.refresh-token.cookie-name` | `opswatch_refresh` | |
+| `opswatch.identity.tokens.verify-email-ttl` | `24h` | Vida del token de verificación de email (OW-037). Debe ser positiva |
 | `opswatch.security.password.bcrypt-strength` | `12` | `4` en `test` |
 | `opswatch.security.encryption.keys.<id>` | — (**secreto**) | AES-256 en Base64 (32 bytes). `<id>` de 0 a 255: es el byte `keyId` de cada texto cifrado. Varias para rotar |
 | `opswatch.security.encryption.active-key-id` | — | Clave con la que se cifra lo nuevo |
 | `opswatch.security.cors.allowed-origins` | vacío | Nunca `*` |
-| `opswatch.security.rate-limit.login-per-ip` | `10/1m` | Formato `<intentos>/<periodo>`. IPv6 por prefijo /64. Los cuatro límites de autenticación son `100000/1m` en `test`, porque los tests con MockMvc comparten 127.0.0.1; `AuthRateLimitIT` prueba estos |
+| `opswatch.security.rate-limit.login-per-ip` | `10/1m` | Formato `<intentos>/<periodo>`. IPv6 por prefijo /64. Los límites de login, registro, refresh y verificación de email son `100000/1m` en `test`, porque los tests con MockMvc comparten 127.0.0.1; `AuthRateLimitIT` prueba estos |
 | `opswatch.security.rate-limit.login-per-email` | `5/1m` | Email normalizado |
 | `opswatch.security.rate-limit.register-per-ip` | `5/1h` | |
 | `opswatch.security.rate-limit.refresh-per-ip` | `30/1m` | |
+| `opswatch.security.rate-limit.verify-email-per-ip` | `10/1m` | Contra adivinar tokens de verificación (256 bits: no es viable, el límite frena el ruido). `100000/1m` en `test` |
 | `opswatch.security.rate-limit.password-change-per-user` | `5/15m` | Contra adivinar la contraseña actual con un access token robado. Por usuario, así que en `test` conserva su valor: cada test crea su usuario |
 
 ### Cuotas
@@ -175,6 +177,7 @@ El transporte SMTP es de `shared.mail` y existe en **toda** instancia, con o sin
 | `opswatch.retention.checks` | `30d` (`CheckRetentionJob`, OW-029: los checks más antiguos se borran; la ventana más larga de las estadísticas mide lo mismo) |
 | `opswatch.retention.deliveries` | `90d` |
 | `opswatch.retention.refresh-tokens-grace` | `7d` |
+| `opswatch.retention.account-tokens-grace` | `7d` (`AccountTokenPurgeJob`, OW-037: borra los tokens de cuenta usados o caducados hace más; uno sustituido por otro cuenta como caducado) |
 | `opswatch.retention.event-publications` | `7d` (solo el archivo de publicaciones completadas) |
 | `opswatch.retention.batch-size` | `10000` (filas por transacción, en todas las purgas) |
 | `opswatch.retention.cron` | `0 30 3 * * *` (03:30 UTC, todas las purgas) |

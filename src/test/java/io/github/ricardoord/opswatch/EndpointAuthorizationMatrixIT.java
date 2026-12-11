@@ -3,6 +3,8 @@ package io.github.ricardoord.opswatch;
 import static io.github.ricardoord.opswatch.identity.domain.UserBuilder.uniqueEmail;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.ricardoord.opswatch.identity.application.AccountTokenPurpose;
+import io.github.ricardoord.opswatch.identity.application.AccountTokens;
 import io.github.ricardoord.opswatch.identity.security.AccessTokenIssuer;
 import io.github.ricardoord.opswatch.notification.application.ChannelDestination;
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
@@ -57,6 +59,7 @@ class EndpointAuthorizationMatrixIT {
     private static final String MATRIX = """
             POST   /api/v1/auth/register                            201 201 201 201 201 201
             POST   /api/v1/auth/login                               200 200 200 200 200 200
+            POST   /api/v1/auth/verify-email                        204 204 204 204 204 204
             POST   /api/v1/auth/refresh                             200 200 200 200 200 200
             POST   /api/v1/auth/logout                              204 204 204 204 204 204
             GET    /api/v1/me                                       200 200 200 200 200 401
@@ -124,6 +127,9 @@ class EndpointAuthorizationMatrixIT {
 
     @Autowired
     private ChannelService channels;
+
+    @Autowired
+    private AccountTokens accountTokens;
 
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
@@ -207,6 +213,12 @@ class EndpointAuthorizationMatrixIT {
                 (mvc, fixture) -> json(mvc.post(), "/api/v1/auth/register", """
                 {"email": "%s", "displayName": "Ana", "password": "%s"}""".formatted(uniqueEmail(), PASSWORD)));
         requests.put("POST /api/v1/auth/login", (mvc, fixture) -> login(mvc, fixture.subjectEmail()));
+        requests.put(
+                "POST /api/v1/auth/verify-email",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/auth/verify-email",
+                        "{\"token\": \"%s\"}".formatted(fixture.verifyEmailToken())));
         requests.put(
                 "POST /api/v1/auth/refresh",
                 (mvc, fixture) -> withRefreshCookie(mvc, fixture, mvc.post().uri("/api/v1/auth/refresh")));
@@ -408,6 +420,8 @@ class EndpointAuthorizationMatrixIT {
         insertMembership(organization, subject, "MEMBER");
         String newcomerEmail = uniqueEmail();
         insertUser(newcomerEmail, passwordHash);
+        String verifyEmailToken =
+                accountTokens.issue(insertUnverifiedUser(passwordHash), AccountTokenPurpose.VERIFY_EMAIL);
         UUID project = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO projects (id, organization_id, name, created_at, updated_at)
@@ -437,7 +451,8 @@ class EndpointAuthorizationMatrixIT {
                 callerTokens,
                 subject,
                 subjectEmail,
-                newcomerEmail);
+                newcomerEmail,
+                verifyEmailToken);
     }
 
     private UUID insertMonitor(UUID organization, UUID project, String name, boolean paused) {
@@ -455,8 +470,17 @@ class EndpointAuthorizationMatrixIT {
     private UUID insertUser(String email, String passwordHash) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
+                INSERT INTO users (id, email, display_name, password_hash, email_verified_at, created_at, updated_at)
+                VALUES (?, ?, 'Ana', ?, now(), now(), now())""", id, email, passwordHash);
+        return id;
+    }
+
+    /** An account that has not verified its email, with the token that would verify it issued by the application. */
+    private UUID insertUnverifiedUser(String passwordHash) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
                 INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at)
-                VALUES (?, ?, 'Ana', ?, now(), now())""", id, email, passwordHash);
+                VALUES (?, ?, 'Ana', ?, now(), now())""", id, uniqueEmail(), passwordHash);
         return id;
     }
 
@@ -475,6 +499,7 @@ class EndpointAuthorizationMatrixIT {
      * @param tokens the access token of each caller; none for {@link Caller#ANONYMOUS}
      * @param subject a {@code MEMBER} that the member endpoints change or remove
      * @param newcomerEmail a user with an account who is not a member yet
+     * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
      */
     private record Fixture(
             UUID organization,
@@ -486,5 +511,6 @@ class EndpointAuthorizationMatrixIT {
             Map<Caller, @Nullable String> tokens,
             UUID subject,
             String subjectEmail,
-            String newcomerEmail) {}
+            String newcomerEmail,
+            String verifyEmailToken) {}
 }

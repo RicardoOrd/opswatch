@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.TestHostResolver;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import io.github.ricardoord.opswatch.monitoring.FailureReason;
 import io.github.ricardoord.opswatch.monitoring.domain.CheckOutcome;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorCheckRepository;
@@ -294,15 +295,13 @@ class CheckApiIT {
 
     private Caller signedIn() {
         String email = uniqueEmail();
-        MvcTestResult registration = json(mvc.post(), "/api/v1/auth/register", """
-                        {"email": "%s", "displayName": "Ana", "password": "%s"}""".formatted(email, PASSWORD))
-                .exchange();
-        assertThat(registration).hasStatus(201);
+        String registeredId =
+                TestAccounts.registerVerified(mvc, jdbc, email, "Ana", PASSWORD).toString();
         MvcTestResult login = json(mvc.post(), "/api/v1/auth/login", """
                         {"email": "%s", "password": "%s"}""".formatted(email, PASSWORD))
                 .exchange();
         assertThat(login).hasStatus(200);
-        return new Caller(read(login, "$.accessToken"), read(registration, "$.id"));
+        return new Caller(read(login, "$.accessToken"), registeredId);
     }
 
     private String organizationOf(Caller caller) {

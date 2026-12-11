@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -22,6 +24,9 @@ class MeApiIT {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void changesTheDisplayNameWithoutSurroundingSpaces() {
@@ -156,14 +161,7 @@ class MeApiIT {
     }
 
     private String signedIn(String email) {
-        MvcTestResult registration = mvc.post()
-                .uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                        {"email": "%s", "displayName": "Ana", "password": "%s"}
-                        """.formatted(email, PASSWORD))
-                .exchange();
-        assertThat(registration).hasStatus(201);
+        TestAccounts.registerVerified(mvc, jdbc, email, "Ana", PASSWORD);
         MvcTestResult login = mvc.post()
                 .uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)

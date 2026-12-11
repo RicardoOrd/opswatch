@@ -56,6 +56,8 @@ public class AuthenticationService {
      *
      * @param clientAddress for the security log only
      * @throws InvalidCredentialsException for an unknown email, a wrong password or a disabled account alike
+     * @throws EmailNotVerifiedException for an active account whose email is not verified, but only with the right
+     *     password: whoever does not know it gets the {@code 401} and learns nothing about the account
      */
     public SessionTokens login(String email, String password, String clientAddress) {
         String normalizedEmail = User.normalizeEmail(email);
@@ -72,7 +74,12 @@ public class AuthenticationService {
             logFailure(normalizedEmail, clientAddress, failure);
             throw new InvalidCredentialsException();
         }
-        UUID userId = user.orElseThrow().id();
+        User account = user.orElseThrow();
+        if (account.emailVerifiedAt() == null) {
+            logUnverified(account, clientAddress);
+            throw new EmailNotVerifiedException();
+        }
+        UUID userId = account.id();
         return new SessionTokens(tokens.issue(userId), refreshTokens.open(userId));
     }
 
@@ -112,6 +119,17 @@ public class AuthenticationService {
                 .addKeyValue("user.email.hash", EmailHash.of(normalizedEmail))
                 .addKeyValue("client.address", clientAddress)
                 .log("Login failed: {}", reason);
+    }
+
+    /** A security event (docs/devops/observability.md#eventos-de-seguridad): the right password, but no session. */
+    private static void logUnverified(User user, String clientAddress) {
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "auth.login.unverified")
+                .addKeyValue("user.id", user.id())
+                .addKeyValue("user.email.hash", EmailHash.of(user.email()))
+                .addKeyValue("client.address", clientAddress)
+                .log("Login refused: email not verified");
     }
 
     private static String randomPassword() {

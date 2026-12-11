@@ -42,8 +42,9 @@ class AuthenticationServiceTest {
     private final AuthenticationService service =
             new AuthenticationService(users, passwordEncoder, tokens, refreshTokens);
 
-    private final User user =
-            aUser().withPasswordHash(passwordEncoder.encode(PASSWORD)).build();
+    private final User user = aUser().withPasswordHash(passwordEncoder.encode(PASSWORD))
+            .verified()
+            .build();
     private final AccessToken token = new AccessToken("signed", Duration.ofMinutes(15));
     private final IssuedRefreshToken refreshToken =
             new IssuedRefreshToken("opaque", Instant.parse("2026-10-12T10:00:00Z"));
@@ -85,6 +86,7 @@ class AuthenticationServiceTest {
     @Test
     void rejectsADisabledAccountEvenWithTheRightPassword() {
         User disabled = aUser().withPasswordHash(passwordEncoder.encode(PASSWORD))
+                .verified()
                 .disabled()
                 .build();
         given(users.findByEmail(disabled.email())).willReturn(Optional.of(disabled));
@@ -96,6 +98,37 @@ class AuthenticationServiceTest {
         assertThat(passwordEncoder.checkedHashes).hasSize(1);
         verify(tokens, never()).issue(any());
         verify(refreshTokens, never()).open(any());
+    }
+
+    @Test
+    void refusesTheRightPasswordOfAnUnverifiedAccountWithoutOpeningASession() {
+        User unverified =
+                aUser().withPasswordHash(passwordEncoder.encode(PASSWORD)).build();
+        given(users.findByEmail(unverified.email())).willReturn(Optional.of(unverified));
+
+        assertThatThrownBy(() -> service.login(unverified.email(), PASSWORD, "203.0.113.7"))
+                .isInstanceOf(EmailNotVerifiedException.class)
+                .hasMessage(EmailNotVerifiedException.DETAIL);
+
+        assertThat(passwordEncoder.checkedHashes).hasSize(1);
+        verify(tokens, never()).issue(any());
+        verify(refreshTokens, never()).open(any());
+    }
+
+    @Test
+    void givesAnUnverifiedAccountWithAWrongPasswordOrDisabledTheUsual401() {
+        User unverified =
+                aUser().withPasswordHash(passwordEncoder.encode(PASSWORD)).build();
+        User unverifiedAndDisabled = aUser().withPasswordHash(passwordEncoder.encode(PASSWORD))
+                .disabled()
+                .build();
+        given(users.findByEmail(unverified.email())).willReturn(Optional.of(unverified));
+        given(users.findByEmail(unverifiedAndDisabled.email())).willReturn(Optional.of(unverifiedAndDisabled));
+
+        assertThatThrownBy(() -> service.login(unverified.email(), "wrong password", "203.0.113.7"))
+                .isInstanceOf(InvalidCredentialsException.class);
+        assertThatThrownBy(() -> service.login(unverifiedAndDisabled.email(), PASSWORD, "203.0.113.7"))
+                .isInstanceOf(InvalidCredentialsException.class);
     }
 
     @Test

@@ -28,8 +28,8 @@ public final class NotificationRows {
     public UUID user() {
         UUID id = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at)
-                VALUES (?, ?, 'Ana', '{bcrypt}not-a-real-hash', now(), now())""", id, uniqueEmail());
+                INSERT INTO users (id, email, display_name, password_hash, email_verified_at, created_at, updated_at)
+                VALUES (?, ?, 'Ana', '{bcrypt}not-a-real-hash', now(), now(), now())""", id, uniqueEmail());
         return id;
     }
 

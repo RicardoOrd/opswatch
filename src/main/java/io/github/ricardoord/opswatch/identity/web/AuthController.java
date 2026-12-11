@@ -1,6 +1,7 @@
 package io.github.ricardoord.opswatch.identity.web;
 
 import io.github.ricardoord.opswatch.identity.application.AuthenticationService;
+import io.github.ricardoord.opswatch.identity.application.EmailVerificationService;
 import io.github.ricardoord.opswatch.identity.application.InvalidRefreshTokenException;
 import io.github.ricardoord.opswatch.identity.application.RegistrationService;
 import io.github.ricardoord.opswatch.identity.application.SessionTokens;
@@ -43,6 +44,7 @@ class AuthController {
 
     private final RegistrationService registration;
     private final AuthenticationService authentication;
+    private final EmailVerificationService emailVerification;
     private final RefreshTokenCookies cookies;
     private final TrustedOrigins trustedOrigins;
     private final AuthRateLimiter rateLimiter;
@@ -50,11 +52,13 @@ class AuthController {
     AuthController(
             RegistrationService registration,
             AuthenticationService authentication,
+            EmailVerificationService emailVerification,
             RefreshTokenCookies cookies,
             TrustedOrigins trustedOrigins,
             AuthRateLimiter rateLimiter) {
         this.registration = registration;
         this.authentication = authentication;
+        this.emailVerification = emailVerification;
         this.cookies = cookies;
         this.trustedOrigins = trustedOrigins;
         this.rateLimiter = rateLimiter;
@@ -120,6 +124,14 @@ class AuthController {
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
                             schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(
+            responseCode = "403",
+            description = "Right password, but the email is not verified yet (code email-not-verified). A wrong "
+                    + "password gets the 401 instead, so this answer does not reveal which emails are registered",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
             responseCode = "429",
             description = "More than 10 attempts in a minute from the same address, or more than 5 against the same "
                     + "email from any address. The account is never locked",
@@ -139,6 +151,37 @@ class AuthController {
         SessionTokens session =
                 authentication.login(email, Objects.requireNonNull(request.password()), httpRequest.getRemoteAddr());
         return withSession(session);
+    }
+
+    @PostMapping("/verify-email")
+    @Operation(
+            summary = "Verify the email of an account with the token that was sent to it",
+            description = "The token is single use and expires after 24 hours; a newer one replaces it")
+    @ApiResponse(responseCode = "204", description = "Email verified, or already verified")
+    @ApiResponse(
+            responseCode = "400",
+            description = "Missing token or malformed JSON (validation-error), or a token that is malformed, unknown, "
+                    + "used, expired or replaced by a newer one (invalid-token)",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "429",
+            description = "More than 10 attempts in a minute from the same address",
+            headers =
+                    @Header(
+                            name = HttpHeaders.RETRY_AFTER,
+                            description = RETRY_AFTER,
+                            schema = @Schema(type = "integer")),
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    ResponseEntity<Void> verifyEmail(@Valid @RequestBody VerifyEmailRequest request, HttpServletRequest httpRequest) {
+        rateLimiter.checkVerifyEmail(httpRequest.getRemoteAddr());
+        emailVerification.verify(Objects.requireNonNull(request.token()), httpRequest.getRemoteAddr());
+        return ResponseEntity.noContent().build();
     }
 
     /**
