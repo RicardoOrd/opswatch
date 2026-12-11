@@ -22,6 +22,7 @@ Ficheros: [`Dockerfile`](../../Dockerfile), [`.dockerignore`](../../.dockerignor
 | JDK solo en la etapa de build y JRE en la de ejecución | Sin compilador ni Maven en producción: menos superficie y menos tamaño |
 | `eclipse-temurin:25-jre-alpine` | Imagen oficial y pequeña. Si Alpine (musl) diera algún problema con una dependencia nativa, se cambia a la variante Ubuntu (`25-jre`) |
 | Imágenes base fijadas por digest | El digest es el del índice multiplataforma (amd64 y arm64). Dependabot (ecosistema `docker`) lo actualiza |
+| `apk upgrade --no-cache` en la etapa de ejecución | Alpine corrige sus paquetes antes de que Temurin publique una imagen nueva. Sin esto, Trivy falla durante esos días aunque el digest sea el último. El 2026-12-11, el digest más reciente aún traía `busybox` y `openssl` con CVEs altas ya corregidas en Alpine. Contrapartida: el contenido de la imagen depende del día en que se construye, no solo del digest |
 | Capas de Spring Boot | Un cambio de código solo invalida la capa `application` (57 KB), no los 70 MB de dependencias |
 | Cache mount de `~/.m2` | Builds repetidos sin volver a descargar dependencias ni Maven |
 | `-Dmaven.test.skip=true` | Los tests corren en el job `build` de CI. Aquí ni se compilan: `src/test` no entra en el contexto |
