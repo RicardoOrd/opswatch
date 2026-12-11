@@ -46,7 +46,13 @@ java -jar target/opswatch.jar --spring.profiles.active=local   # con el JDK 25
 Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-strategy.md).
 
 - **Matriz de autorización.** `EndpointAuthorizationMatrixIT` tiene un test de completitud: todo endpoint nuevo necesita su fila y una petición válida, o el build falla. Cómo se añaden: [testing-strategy](docs/testing/testing-strategy.md#cómo-añadir-un-endpoint-a-la-matriz-de-autorización).
-- **Contextos sin el perfil `test`** (como `ApplicationStartupIT`) deben poner `opswatch.monitoring.engine.enabled=false` y `opswatch.notification.delivery.enabled=false`. Si no, el motor y el worker corren en segundo plano contra la base compartida. El perfil `test` ya los desactiva.
+- **Contextos sin el perfil `test`** (como `ApplicationStartupIT`) deben poner `opswatch.monitoring.engine.enabled=false`, `opswatch.notification.delivery.enabled=false` y `opswatch.events.retry.enabled=false`. Si no, el motor, el worker y el reintento de publicaciones corren en segundo plano contra la base compartida. El perfil `test` ya los desactiva.
+- **Emails en los IT.**
+  - `@IntegrationTest` trae `TestMailServer`, un GreenMail por JVM, así que cada registro manda un email de verificación. Léelo con `TestMailServer.awaitMessageTo(email, timeout)` y saca el token con `TestEmails.verificationToken`.
+  - Una cuenta que solo tiene que iniciar sesión se crea con `TestAccounts.registerVerified`.
+  - Un test que emite su propio token debe esperar antes el email del registro. Si no, el listener emite otro token después y el del test deja de valer.
+- **El reloj de Postgres no es el de la JVM.** El del contenedor va por detrás del de Windows. No compares `now()` de la base con un instante que la aplicación escribió con su `Clock`: compara valores que salgan del mismo reloj.
+- **Pares clave-valor del log** (`addKeyValue`): el patrón de consola no los imprime. Compruébalos sobre el evento con un `ListAppender` de Logback, como hace `AuthRateLimiterTest`, no buscándolos en `CapturedOutput`.
 - **Registro de eventos de Modulith** (esquema v2, `completion-mode=archive`). Al arrancar, cada contexto reenvía todas las publicaciones pendientes de la base: las filas que un test deja en `event_publication` las verá reenviadas el siguiente contexto. `EventPublicationRows` (test, `shared.events`) inserta filas y borra solo las suyas. Nada de producción borra de `event_publication`; la purga solo toca `event_publication_archive`.
 - **`@ApplicationModuleTest`** descarta las clases de fuera de los módulos incluidos aunque entren con `@Import`. Para `shared` usa `extraIncludes = "shared"`; las APIs de otros módulos van con `@MockitoBean`. Necesita Docker, así que se llama `*IT`. El de `monitoring` simula `EgressHttpClients` con `@MockitoBean(answers = Answers.RETURNS_MOCKS)`.
 - **`@TestConfiguration` anidada** en una clase con `@Nested` se convierte en la configuración por defecto de los tests anidados (aviso de Spring 7.1). Importa la clase del bean directamente, como `TestListener` en `EventPublicationRegistryIT`.
@@ -65,11 +71,17 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **Contraseñas.** `CommonPasswords.rejectIfCommon(field, password)` lo llaman los servicios que fijan una contraseña (`RegistrationService`, `ProfileService`), no Bean Validation. Un servicio nuevo que fije contraseñas debe llamarlo.
 - **Tráfico saliente.** Solo el módulo `egress` construye clientes HTTP ([SSRF](docs/security/ssrf-protection.md)); `ArchitectureRulesTests` lo comprueba (regla ArchUnit `ONLY_EGRESS_BUILDS_HTTP_CLIENTS`).
 
+- **Emails.** `spring.mail.host` y `opswatch.mail.from` son obligatorias en todo perfil (`shared.mail`).
+  - JavaMail pone el nombre de la máquina en el `EHLO` y en el `Message-ID`, y en Windows resolverlo tarda segundos por email. Los perfiles `local` y `test` lo evitan con `mail.smtp.localhost` y `mail.from` en `spring.mail.properties`.
+  - Un `JavaMailSender` montado a mano en un test necesita lo mismo.
+- **Listeners que envían emails** (`@ApplicationModuleListener`) llevan `@Transactional(propagation = NOT_SUPPORTED)`: el SMTP no debe retener una conexión de la base. Si el envío falla, relanzan la excepción y el reintento de publicaciones se encarga.
+
 ## Decisiones que no se reabren
 
 - **Contraseña mínima de 12 caracteres.** No se propone bajarla: NIST SP 800-63B rev. 4 pide 15 con un solo factor, y 12 ya queda por debajo.
 - **Sin comprobación de huellas de claves de desarrollo.** Las claves son aleatorias por máquina, `secrets/` está en `.gitignore` y gitleaks es obligatorio: [environments](docs/devops/environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo).
 - **Nada con secretos en Git**, ni siquiera de desarrollo: se generan con `scripts/dev-keys.sh`.
+- **Una cuenta sin verificar que se vuelve a registrar no recibe otra verificación**, solo el aviso de cuenta existente. Mandársela abriría *pre-hijacking*: alguien crea la cuenta con un email ajeno y su contraseña, y la dueña la verifica. La salida es el reset de contraseña (OW-047). Ver las decisiones de OW-037 en el [backlog](docs/roadmap/backlog.md).
 
 ## Herramientas en esta máquina (Windows, Git Bash, PowerShell 5.1)
 
