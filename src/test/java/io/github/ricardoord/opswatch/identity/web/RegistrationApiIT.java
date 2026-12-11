@@ -230,11 +230,13 @@ class RegistrationApiIT {
                 .findFirst()
                 .orElseThrow();
         assertThat(recipients(warning)).containsExactly(email);
-        // The warning carries no token and no way to take over the account, and says nothing of the other password
+        // The warning carries no token and no way to take over the account, and says nothing of the other password. It
+        // explains the way out of an account that was never verified: asking for a reset, which needs no token here
         assertThat(TestEmails.text(warning))
                 .contains("sign in with your account")
+                .contains("POST /api/v1/auth/password-reset")
                 .doesNotContain("ovt_")
-                .doesNotContainIgnoringCase("reset")
+                .doesNotContain("ort_")
                 .doesNotContain(PASSWORD);
         assertThat(jdbc.queryForObject(
                         "SELECT count(*) FROM account_tokens WHERE user_id = (SELECT id FROM users WHERE email = ?)",

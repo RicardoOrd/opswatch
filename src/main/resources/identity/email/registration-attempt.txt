@@ -3,3 +3,13 @@ Hello [(${displayName})],
 Someone tried to create an OpsWatch account with this email address, which already has one.
 
 If it was you, there is nothing to do: sign in with your account. If it was not you, your account was not changed.
+
+If you cannot sign in, because you forgot your password or because you never verified your email address, reset your password. The reset also verifies your email address.
+
+POST /api/v1/auth/password-reset
+{"email": "your email address"}
+[# th:if="${resetPageUrl != null}"]
+Or ask for the reset in the web client:
+
+[(${resetPageUrl})]
+[/]

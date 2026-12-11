@@ -109,7 +109,7 @@ sequenceDiagram
 - bcrypt con coste 12. Se revisa si el login p95 supera los 300 ms en el hardware de producción.
 - Longitud de **12 caracteres a 72 bytes UTF-8**. El máximo es un límite de bcrypt: por encima se truncaría o se rechazaría según la versión. Se valida antes de hashear.
 - Sin reglas de composición (mayúsculas obligatorias y demás) ni caducidad forzada, en línea con NIST SP 800-63B.
-- **Contraseñas comunes** (OW-039): el registro y el cambio de contraseña (y el reset, con OW-047) rechazan con `common-password` las que aparecen en una lista local, sin llamadas a servicios externos: ni la contraseña ni su hash salen del proceso. Se compara sin distinguir mayúsculas.
+- **Contraseñas comunes** (OW-039): el registro y el cambio de contraseña y el reset de contraseña (OW-047) rechazan con `common-password` las que aparecen en una lista local, sin llamadas a servicios externos: ni la contraseña ni su hash salen del proceso. Se compara sin distinguir mayúsculas.
   - La lista es el top 1 000 000 de la de xato.net en SecLists (MIT), fijado por commit y por SHA-256, con solo lo que admiten estas reglas (de 12 caracteres a 72 bytes), en minúsculas y sin duplicados: **46 146 contraseñas**, 675 KB en `src/main/resources/identity/common-passwords.txt` y unos **3 MB de heap** una vez cargadas (`GC.class_histogram`).
   - `node scripts/common-passwords.mjs` la regenera: el mismo commit da siempre el mismo fichero. La procedencia y la licencia van en `common-passwords.NOTICE`, junto al recurso.
   - Sin el recurso, o con el recurso vacío, la aplicación no arranca.
@@ -128,6 +128,7 @@ sequenceDiagram
 | Enumeración por tiempo de respuesta | Si el email no existe, se compara contra un hash bcrypt señuelo para igualar el tiempo |
 | Enumeración en el registro | El registro responde siempre `202`, sin cuerpo ni `Location`, exista o no el email (OW-037, [T-06](threat-model.md)). Los dos caminos calculan el bcrypt de la contraseña recibida, y los emails salen después del commit. La diferencia de milisegundos en las escrituras es un residual aceptado en T-06. El dueño de un email registrado recibe un aviso, como mucho uno por hora y cuenta, decidido en la base de datos (`registration_notices`). Rate limit de 5 registros por hora por IP |
 | Enumeración en el login por una cuenta sin verificar | `403 email-not-verified` solo con la contraseña correcta; con una incorrecta, el `401` de siempre: quien no conoce la contraseña no averigua que la cuenta existe |
+| Enumeración en el reset de contraseña | `POST /auth/password-reset` responde siempre `202` sin cuerpo y con los mismos headers; solo envía a una cuenta activa, verificada o no. Límites de 5 por hora por IP y 3 por hora por email. Residual aceptado: la diferencia de tiempo de un `INSERT` en el registro de eventos (milisegundos) |
 | Enumeración en el reenvío de la verificación | `POST /auth/verify-email/resend` responde siempre `202` sin cuerpo y solo envía a una cuenta activa sin verificar. Límites de 5 por hora por IP y 3 por hora por email. Residual aceptado: la diferencia de tiempo de un `INSERT` (milisegundos) |
 | Acceso de una cuenta cuyo email no es de quien la creó | El login exige el email verificado. El token de verificación (`ovt_…`, 256 bits, de un solo uso, 24 h) solo existe en memoria y en el email: la base guarda su SHA-256 y el evento solo el `userId`. Un token nuevo invalida los anteriores |
 | Bloqueo de cuenta como denegación de servicio | No se bloquean cuentas: se limita la tasa. Un atacante no puede dejar fuera a la víctima |
@@ -237,6 +238,8 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/auth/refresh` | 30/min | IP |
 | `POST /api/v1/auth/verify-email` | 10/min | IP |
 | `POST /api/v1/auth/verify-email/resend` | 5/hora y 3/hora | IP y email |
+| `POST /api/v1/auth/password-reset` | 5/hora y 3/hora | IP y email |
+| `POST /api/v1/auth/password-reset/confirm` | 10/min | IP |
 | `POST /api/v1/me/password` | 5 cada 15 min | usuario |
 | Resto de la API autenticada | 300/min (Fase 5) | usuario |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |

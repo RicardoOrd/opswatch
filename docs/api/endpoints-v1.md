@@ -2,7 +2,7 @@
 
 Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
-**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los cuatro de miembros (OW-017) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
+**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los cuatro de miembros (OW-017) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
 
 ## Autenticación (`identity`)
 
@@ -12,6 +12,8 @@ Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-g
 | `POST` | `/api/v1/auth/login` | Pública | `200` y cookie de refresh | `400`, `401 invalid-credentials` (el mismo cuerpo exista o no el email, con contraseña incorrecta o cuenta deshabilitada), `403 email-not-verified` (contraseña correcta de una cuenta activa cuyo email no está verificado: sin tokens ni cookie), `429 rate-limited` (más de 10 por minuto desde una IP o más de 5 contra un email) | 1 |
 | `POST` | `/api/v1/auth/verify-email` | Pública | `204` (también si la cuenta ya estaba verificada) | `400 validation-error` (falta `token`), `400 invalid-token` (token usado, caducado, sustituido por otro, mal formado o de otro propósito: el mismo cuerpo siempre), `429 rate-limited` (más de 10 por minuto desde una IP) | 1 |
 | `POST` | `/api/v1/auth/verify-email/resend` | Pública | `202` sin cuerpo, siempre: exista o no la cuenta, esté o no verificada | `400 validation-error` (falta `email` o no es una dirección válida), `429 rate-limited` (más de 5 por hora desde una IP o más de 3 por hora para un mismo email, desde cualquier IP) | 1 |
+| `POST` | `/api/v1/auth/password-reset` | Pública | `202` sin cuerpo, siempre: exista o no la cuenta, esté o no verificada, esté o no deshabilitada | `400 validation-error` (falta `email` o no es una dirección válida), `429 rate-limited` (más de 5 por hora desde una IP o más de 3 por hora para un mismo email, desde cualquier IP) | 5 |
+| `POST` | `/api/v1/auth/password-reset/confirm` | Pública | `204` (cambia la contraseña, verifica el email si no lo estaba y revoca todos los refresh tokens del usuario) | `400 validation-error` (falta `token` o `newPassword`, o esta incumple la política: `password-policy`), `400 common-password` (error de `newPassword`; el token no se gasta), `400 invalid-token` (token usado, caducado, sustituido por otro, mal formado, de otro propósito o de una cuenta deshabilitada: el mismo cuerpo siempre), `429 rate-limited` (más de 10 por minuto desde una IP) | 5 |
 | `POST` | `/api/v1/auth/refresh` | Cookie | `200` y cookie nueva | `401 unauthenticated` (token ausente, desconocido, caducado, revocado o reutilizado, o cuenta deshabilitada), `403 access-denied` (`Origin` ausente o no permitido), `415` (sin `Content-Type: application/json`), `429 rate-limited` (más de 30 por minuto desde una IP) | 1 |
 | `POST` | `/api/v1/auth/logout` | Cookie | `204` y cookie borrada, también sin cookie o con un token desconocido | `403 access-denied` (`Origin` ausente o no permitido), `415` | 1 |
 | `GET` | `/api/v1/me` | JWT | `200` y `ETag` | `401` (token ausente, inválido o caducado) | 1 |
@@ -31,6 +33,14 @@ Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-g
 // POST /api/v1/auth/verify-email/resend
 { "email": "ana@example.com" }
 // 202, sin cuerpo, siempre
+
+// POST /api/v1/auth/password-reset
+{ "email": "ana@example.com" }
+// 202, sin cuerpo, siempre
+
+// POST /api/v1/auth/password-reset/confirm
+{ "token": "ort_…", "newPassword": "another long passphrase" }
+// 204. El refresh token anterior da 401 y el login con la contraseña vieja también
 
 // POST /api/v1/auth/login
 { "email": "ana@example.com", "password": "correct horse battery" }
@@ -65,6 +75,9 @@ Validaciones: `email` con formato válido, solo ASCII imprimible y hasta 254 car
 - **Cambio incompatible con la v0.4.0:** el registro daba `201` con la cuenta (`id`, `email`, `displayName`, `createdAt`) y `Location: /api/v1/me`, o `409 conflict`. Un cliente que lea el cuerpo o espere el `409` debe cambiar: ahora la cuenta se lee con `GET /api/v1/me` después de verificar el email e iniciar sesión.
 - **Verificación.** Sin verificar el email no hay sesión: `POST /api/v1/auth/login` con la contraseña correcta da `403 email-not-verified`, y con una incorrecta el `401` de siempre (quien no conoce la contraseña no averigua que la cuenta existe). El email de verificación lleva el token (`ovt_…`, de un solo uso, caduca a las 24 h) y explica cómo usarlo con `POST /api/v1/auth/verify-email`. Con `opswatch.web.base-url` puesta añade el enlace `<base-url>/verify-email#token=<token>`: el token va en el fragmento y no llega a ningún servidor en una petición.
 - `POST /api/v1/auth/verify-email/resend` pide otro email de verificación y siempre responde `202` sin cuerpo. Solo envía si la cuenta existe, está activa y su email no está verificado; el token nuevo sustituye al anterior, que da `400 invalid-token`. El tiempo de respuesta puede diferir unos milisegundos entre una cuenta que existe y una que no; los límites por IP y por email lo acotan ([T-06](../security/threat-model.md)).
+- **Reset de contraseña (OW-047).** `POST /api/v1/auth/password-reset` responde siempre `202` sin cuerpo y con los mismos headers. Solo publica el evento si la cuenta existe y está `ACTIVE`, **verificada o no**: el reset es la salida de una cuenta sin verificar (alguien la registró con un email ajeno; ver las decisiones de OW-037). El email lleva el token (`ort_…`, de un solo uso, caduca a los 30 minutos, `opswatch.identity.tokens.reset-password-ttl`) y explica `POST /api/v1/auth/password-reset/confirm`; con `opswatch.web.base-url` añade el enlace `<base-url>/reset-password#token=<token>`, con el token en el fragmento. Pedir otro reset sustituye al token anterior, que da `400 invalid-token`. El tiempo de respuesta puede diferir unos milisegundos entre una cuenta activa y otra que no existe; los límites por IP y por email lo acotan ([T-06](../security/threat-model.md)).
+- `POST /api/v1/auth/password-reset/confirm` valida la contraseña (política y `common-password`) **antes** de gastar el token, así que una contraseña rechazada deja el token como estaba. Un token mal formado se rechaza antes de calcular el bcrypt. Después, en una transacción: gasta el token, cambia el hash, verifica el email si no lo estaba, invalida los demás tokens de reset sin usar y revoca todas las sesiones del usuario (como `POST /api/v1/me/password`). Una cuenta deshabilitada da `400 invalid-token` y deshace el gasto del token. Los access tokens ya emitidos siguen valiendo hasta que caducan ([ADR-004](../adr/ADR-004-security-strategy.md)).
+- **Aviso de contraseña cambiada.** Tras el reset y tras `POST /api/v1/me/password`, la cuenta recibe un email sin token que dice que la contraseña cambió y que se cerraron las sesiones; si no fue la persona, le indica cómo restablecerla (`POST /api/v1/auth/password-reset` o, con `opswatch.web.base-url`, `<base-url>/reset-password`, sin token). El aviso de registro con un email existente explica lo mismo para quien no puede iniciar sesión.
 - El access token (RS256, 15 minutos) solo identifica al usuario: no lleva roles ni organizaciones ([ADR-004](../adr/ADR-004-security-strategy.md)). Un token rechazado da `401` con `WWW-Authenticate: Bearer error="invalid_token"`, sin decir por qué.
 - Un email inexistente, una contraseña incorrecta y una cuenta deshabilitada dan el mismo `401 invalid-credentials`, y tardan lo mismo: el email inexistente se compara con un hash señuelo del mismo coste.
 - El refresh token rota en cada uso. Presentar uno ya gastado revoca la sesión entera, también el token más reciente: dos pestañas que refrescan a la vez con la misma cookie cierran la sesión ([ADR-004](../adr/ADR-004-security-strategy.md)). El cliente debe serializar sus refresh.
@@ -366,7 +379,6 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Ruta | Fase |
 |---|---|
-| `POST /api/v1/auth/password-reset`, `POST /api/v1/auth/password-reset/confirm` (OW-047) | 5 |
 | `POST` y `GET /api/v1/organizations/{orgId}/invitations`, `DELETE /api/v1/invitations/{invitationId}`, `POST /api/v1/invitations/{invitationId}/resend`, `POST /api/v1/invitations/accept` con el token en el cuerpo (OW-038). Se retira `POST /api/v1/organizations/{orgId}/members` | 5 |
 | `POST /api/v1/notification-recipients/confirm`, `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046) | 5 |
 | `GET /api/v1/organizations/{orgId}/audit-log` (OW-040) | 5 |

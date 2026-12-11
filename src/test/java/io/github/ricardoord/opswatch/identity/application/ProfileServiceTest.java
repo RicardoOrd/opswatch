@@ -8,7 +8,9 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import io.github.ricardoord.opswatch.identity.PasswordChanged;
 import io.github.ricardoord.opswatch.identity.domain.RevocationReason;
 import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.identity.domain.UserRepository;
@@ -19,6 +21,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -34,13 +37,15 @@ class ProfileServiceTest {
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
     private final UserRepository users = mock(UserRepository.class);
     private final RefreshTokenService refreshTokens = mock(RefreshTokenService.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final ProfileService service = new ProfileService(
             users,
             passwordEncoder,
             new CommonPasswords(List.of("qwertyqwerty")),
             refreshTokens,
             TransactionOperations.withoutTransaction(),
-            Clock.fixed(Instant.parse("2026-09-29T12:00:00Z"), ZoneOffset.UTC));
+            Clock.fixed(Instant.parse("2026-09-29T12:00:00Z"), ZoneOffset.UTC),
+            events);
 
     private final User user =
             aUser().withPasswordHash(passwordEncoder.encode(PASSWORD)).build();
@@ -53,6 +58,7 @@ class ProfileServiceTest {
 
         assertThat(passwordEncoder.matches(NEW_PASSWORD, user.passwordHash())).isTrue();
         verify(refreshTokens).revokeAllOf(user.id(), RevocationReason.PASSWORD_CHANGED);
+        verify(events).publishEvent(new PasswordChanged(user.id()));
     }
 
     @Test
@@ -69,6 +75,7 @@ class ProfileServiceTest {
 
         assertThat(user.passwordHash()).isEqualTo(hash);
         verify(refreshTokens, never()).revokeAllOf(any(), any());
+        verifyNoInteractions(events);
     }
 
     @Test
@@ -86,6 +93,7 @@ class ProfileServiceTest {
         assertThat(user.passwordHash()).isEqualTo(hash);
         verify(users, never()).findById(any());
         verify(refreshTokens, never()).revokeAllOf(any(), any());
+        verifyNoInteractions(events);
     }
 
     @Test
@@ -101,5 +109,6 @@ class ProfileServiceTest {
 
         assertThat(changedMeanwhile.passwordHash()).isEqualTo(hashOfTheOtherChange);
         verify(refreshTokens, never()).revokeAllOf(any(), any());
+        verifyNoInteractions(events);
     }
 }

@@ -10,11 +10,14 @@ import io.github.ricardoord.opswatch.identity.domain.UserRepository;
 import io.github.ricardoord.opswatch.identity.security.AccountTokenProperties;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -25,13 +28,17 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionOperations;
 
 /** Issuing and spending account tokens against PostgreSQL: single use, expiry, invalidation and concurrency. */
 @IntegrationTest
 class AccountTokensIT {
 
     private static final int REPETITIONS = 50;
+    private static final int DEADLOCK_REPETITIONS = 20;
     private static final Duration TTL = Duration.ofHours(24);
+    private static final Duration RESET_TTL = Duration.ofMinutes(30);
 
     @Autowired
     private AccountTokens accountTokens;
@@ -47,6 +54,12 @@ class AccountTokensIT {
 
     @Autowired
     private IdGenerator ids;
+
+    @Autowired
+    private TransactionOperations transactions;
+
+    @Autowired
+    private Clock clock;
 
     @Test
     void issuesA256BitValueWithThePrefixOfItsPurposeAndStoresOnlyItsSha256() {
@@ -152,11 +165,76 @@ class AccountTokensIT {
     }
 
     @Test
-    void anUnknownAccountOrAPurposeNotIssuedYetIsAProgrammingError() {
+    void anUnknownAccountIsAProgrammingError() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> accountTokens.issue(UUID.randomUUID(), AccountTokenPurpose.VERIFY_EMAIL));
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> accountTokens.issue(user(), AccountTokenPurpose.RESET_PASSWORD));
+                .isThrownBy(() -> accountTokens.issue(UUID.randomUUID(), AccountTokenPurpose.RESET_PASSWORD));
+    }
+
+    @Test
+    void aResetTokenHasItsPrefixLivesThirtyMinutesAndIsNotAVerificationToken() {
+        UUID userId = user();
+
+        String token = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+
+        assertThat(token).matches("ort_[A-Za-z0-9_-]{43}");
+        Long seconds = jdbc.queryForObject(
+                "SELECT EXTRACT(EPOCH FROM (expires_at - created_at))::bigint FROM account_tokens WHERE token_hash = ?",
+                Long.class,
+                (Object) TokenHash.sha256(token));
+        Duration lifetime = Duration.ofSeconds(Objects.requireNonNull(seconds));
+        assertThat(lifetime).isEqualTo(Duration.ofMinutes(30));
+        assertInvalid(token, AccountTokenPurpose.VERIFY_EMAIL);
+        assertThat(accountTokens.consume(token, AccountTokenPurpose.RESET_PASSWORD))
+                .isEqualTo(userId);
+    }
+
+    @Test
+    void issuingAResetTokenLeavesTheVerificationTokensAlone() {
+        UUID userId = user();
+        String verification = accountTokens.issue(userId, AccountTokenPurpose.VERIFY_EMAIL);
+        String first = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+
+        String second = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+
+        assertInvalid(first, AccountTokenPurpose.RESET_PASSWORD);
+        assertThat(accountTokens.consume(second, AccountTokenPurpose.RESET_PASSWORD))
+                .isEqualTo(userId);
+        assertThat(accountTokens.consume(verification, AccountTokenPurpose.VERIFY_EMAIL))
+                .isEqualTo(userId);
+    }
+
+    @Test
+    void invalidateUnusedStopsTheUnusedTokensOfThatPurposeAndAccountOnly() {
+        UUID userId = user();
+        UUID otherUserId = user();
+        String spent = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+        accountTokens.consume(spent, AccountTokenPurpose.RESET_PASSWORD);
+        Instant spentAt = usedAt(spent);
+        // Two unused ones at once cannot be made with issue: it replaces. A second row inserted by hand stands for it
+        String unused = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+        String verification = accountTokens.issue(userId, AccountTokenPurpose.VERIFY_EMAIL);
+        String others = accountTokens.issue(otherUserId, AccountTokenPurpose.RESET_PASSWORD);
+        String insertedByHand = "ort_" + "H".repeat(43);
+        insertResetToken(userId, insertedByHand);
+
+        transactions.executeWithoutResult(
+                status -> accountTokens.invalidateUnused(userId, AccountTokenPurpose.RESET_PASSWORD));
+
+        assertInvalid(unused, AccountTokenPurpose.RESET_PASSWORD);
+        assertInvalid(insertedByHand, AccountTokenPurpose.RESET_PASSWORD);
+        assertThat(usedAt(spent)).as("a spent token is left as it was").isEqualTo(spentAt);
+        assertThat(accountTokens.consume(verification, AccountTokenPurpose.VERIFY_EMAIL))
+                .isEqualTo(userId);
+        assertThat(accountTokens.consume(others, AccountTokenPurpose.RESET_PASSWORD))
+                .isEqualTo(otherUserId);
+    }
+
+    @Test
+    void invalidateUnusedNeedsATransaction() {
+        assertThatThrownBy(() -> accountTokens.invalidateUnused(user(), AccountTokenPurpose.RESET_PASSWORD))
+                .isInstanceOf(IllegalTransactionStateException.class);
     }
 
     /** Without the condition in the {@code WHERE}, both would read the token as unused and both would win. */
@@ -226,6 +304,58 @@ class AccountTokensIT {
         }
     }
 
+    /**
+     * The lock order: an {@code issue} takes the account first and then its tokens, so a {@code consume} that is part
+     * of a transaction writing the account (a reset, a verification) has to take them in the same order. Spending the
+     * token first and writing the account later crosses with the issue of a new token and ends in a deadlock, which
+     * PostgreSQL breaks by failing one of the two with an exception that is not {@link InvalidTokenException}.
+     */
+    @Test
+    void aSpendInsideATransactionThatWritesTheAccountNeverDeadlocksWithAnIssueForTheSameAccount() throws Exception {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < DEADLOCK_REPETITIONS; i++) {
+                UUID userId = user();
+                String token = accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+                CountDownLatch start = new CountDownLatch(1);
+                Future<Boolean> spend = executor.submit(() -> {
+                    start.await();
+                    try {
+                        transactions.executeWithoutResult(status -> {
+                            accountTokens.consume(token, AccountTokenPurpose.RESET_PASSWORD);
+                            // What the caller does with the token: write the account
+                            jdbc.update("UPDATE users SET updated_at = updated_at WHERE id = ?", userId);
+                        });
+                        return true;
+                    } catch (InvalidTokenException ex) {
+                        // The issue got in first and replaced the token
+                        return false;
+                    }
+                });
+                Future<String> issue = executor.submit(() -> {
+                    start.await();
+                    return accountTokens.issue(userId, AccountTokenPurpose.RESET_PASSWORD);
+                });
+                start.countDown();
+
+                // Any other exception, a deadlock above all, comes out of get() and fails the test
+                spend.get(30, TimeUnit.SECONDS);
+                String latest = issue.get(30, TimeUnit.SECONDS);
+                assertThat(latest).as("repetition %d", i).startsWith("ort_");
+                // Whatever the order, one token can still be spent, and only one
+                assertThat(unusedResetTokens(userId)).as("repetition %d", i).isOne();
+            }
+        }
+    }
+
+    private int unusedResetTokens(UUID userId) {
+        // The clock of the application, not now() of the database: they are not the same one
+        Integer count =
+                jdbc.queryForObject("""
+                SELECT count(*) FROM account_tokens
+                WHERE user_id = ? AND purpose = 'RESET_PASSWORD' AND used_at IS NULL AND expires_at > ?""", Integer.class, userId, clock.instant().atOffset(ZoneOffset.UTC));
+        return count == null ? 0 : count;
+    }
+
     private void assertInvalid(String token, AccountTokenPurpose purpose) {
         assertThatThrownBy(() -> accountTokens.consume(token, purpose))
                 .as("%s as %s", token, purpose)
@@ -238,10 +368,10 @@ class AccountTokensIT {
 
     /** The application with a clock that only moves when the test says so. The database is the real one. */
     private AccountTokens withClock(MutableClock clock) {
-        return new AccountTokens(jdbcClient, new AccountTokenProperties(TTL), new IdGenerator(clock), clock);
+        return new AccountTokens(jdbcClient, new AccountTokenProperties(TTL, RESET_TTL), new IdGenerator(clock), clock);
     }
 
-    /** A password reset token: the application does not issue them until OW-047. */
+    /** A reset token with a value chosen by the test, next to the ones the application issues. */
     private void insertResetToken(UUID userId, String value) {
         jdbc.update("""
                 INSERT INTO account_tokens (id, user_id, purpose, token_hash, created_at, expires_at)

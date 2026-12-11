@@ -44,6 +44,17 @@ public class TestMailServer {
     }
 
     /**
+     * The messages received for an address with exactly that subject, oldest first. A test that only wants one of the
+     * emails an account gets (the registration sends a verification email even to an account the test then marks as
+     * verified) filters by subject instead of taking the first that arrived.
+     */
+    public static List<MimeMessage> messagesTo(String address, String subject) {
+        return messagesTo(address).stream()
+                .filter(message -> subjectOf(message).equals(subject))
+                .toList();
+    }
+
+    /**
      * Waits for the first message to an address. The mail is sent after the commit, by a listener on another thread.
      *
      * @throws org.awaitility.core.ConditionTimeoutException if none arrives in {@code timeout}
@@ -51,6 +62,15 @@ public class TestMailServer {
     public static MimeMessage awaitMessageTo(String address, Duration timeout) {
         Awaitility.await().atMost(timeout).until(() -> !messagesTo(address).isEmpty());
         return messagesTo(address).getFirst();
+    }
+
+    private static String subjectOf(MimeMessage message) {
+        try {
+            String subject = message.getSubject();
+            return subject == null ? "" : subject;
+        } catch (MessagingException ex) {
+            throw new IllegalStateException("Cannot read the subject of a message", ex);
+        }
     }
 
     private static boolean isAddressedTo(MimeMessage message, String address) {

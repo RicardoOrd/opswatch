@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 public final class TestEmails {
 
     private static final Pattern VERIFY_TOKEN = Pattern.compile("ovt_[A-Za-z0-9_-]{43}");
+    private static final Pattern RESET_TOKEN = Pattern.compile("ort_[A-Za-z0-9_-]{43}");
 
     private TestEmails() {}
 
@@ -21,6 +22,15 @@ public final class TestEmails {
         Matcher matcher = VERIFY_TOKEN.matcher(text(message));
         if (!matcher.find()) {
             throw new IllegalStateException("The email has no verification token: " + subject(message));
+        }
+        return matcher.group();
+    }
+
+    /** The password reset token of the email, from its text part. */
+    public static String resetToken(MimeMessage message) {
+        Matcher matcher = RESET_TOKEN.matcher(text(message));
+        if (!matcher.find()) {
+            throw new IllegalStateException("The email has no password reset token: " + subject(message));
         }
         return matcher.group();
     }

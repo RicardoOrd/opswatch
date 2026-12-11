@@ -1,5 +1,6 @@
 package io.github.ricardoord.opswatch.identity.application;
 
+import io.github.ricardoord.opswatch.identity.PasswordChanged;
 import io.github.ricardoord.opswatch.identity.domain.PasswordRules;
 import io.github.ricardoord.opswatch.identity.domain.RevocationReason;
 import io.github.ricardoord.opswatch.identity.domain.User;
@@ -14,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.spi.LoggingEventBuilder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -37,6 +39,7 @@ public class ProfileService {
     private final RefreshTokenService refreshTokens;
     private final TransactionOperations transactions;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public ProfileService(
             UserRepository users,
@@ -44,13 +47,15 @@ public class ProfileService {
             CommonPasswords commonPasswords,
             RefreshTokenService refreshTokens,
             TransactionOperations transactions,
-            Clock clock) {
+            Clock clock,
+            ApplicationEventPublisher events) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.commonPasswords = commonPasswords;
         this.refreshTokens = refreshTokens;
         this.transactions = transactions;
         this.clock = clock;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -76,8 +81,9 @@ public class ProfileService {
     }
 
     /**
-     * Replaces the password and ends every session of the user, in one transaction. The access tokens already issued
-     * stay valid until they expire (ADR-004).
+     * Replaces the password and ends every session of the user, in one transaction, and publishes
+     * {@link PasswordChanged} so that its owner gets a warning. The access tokens already issued stay valid until they
+     * expire (ADR-004).
      *
      * <p>Both bcrypt operations run outside the transaction, like registration and login, so they do not hold a
      * database connection.
@@ -107,6 +113,8 @@ public class ProfileService {
                 throw new OptimisticLockingFailureException("The password changed while this request was checking it");
             }
             user.changePassword(newHash, clock);
+            // In the transaction: the owner is warned after the commit, never for a change that rolled back
+            events.publishEvent(new PasswordChanged(userId));
             return refreshTokens.revokeAllOf(userId, RevocationReason.PASSWORD_CHANGED);
         });
         logEvent("auth.password.changed", userId, clientAddress)

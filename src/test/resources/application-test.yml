@@ -33,6 +33,9 @@ opswatch:
       verify-email-per-ip: 100000/1m
       resend-verification-per-ip: 100000/1h
       resend-verification-per-email: 100000/1h
+      password-reset-per-ip: 100000/1h
+      password-reset-per-email: 100000/1h
+      password-reset-confirm-per-ip: 100000/1m
   monitoring:
     engine:
       # Sin motor en el contexto compartido: haría peticiones reales por cada monitor que crean los tests (el DNS falso
