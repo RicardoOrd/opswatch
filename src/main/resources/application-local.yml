@@ -19,6 +19,11 @@ spring:
   mail:
     host: localhost
     port: 1025
+    properties:
+      # JavaMail pone el nombre de la máquina en el EHLO y en el Message-ID, y en Windows resolverlo tarda segundos:
+      # cada email llegaba a Mailpit unos 14 s tarde. Mailpit no mira ninguno de los dos (como GreenMail en los tests)
+      "[mail.smtp.localhost]": localhost
+      "[mail.from]": alerts@opswatch.test
 
 opswatch:
   security:
