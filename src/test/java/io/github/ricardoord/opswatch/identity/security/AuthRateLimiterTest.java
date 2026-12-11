@@ -38,7 +38,10 @@ class AuthRateLimiterTest {
                     RateLimit.valueOf("5/15m"),
                     RateLimit.valueOf("10/1m"),
                     RateLimit.valueOf("5/1h"),
-                    RateLimit.valueOf("3/1h")),
+                    RateLimit.valueOf("3/1h"),
+                    RateLimit.valueOf("5/1h"),
+                    RateLimit.valueOf("3/1h"),
+                    RateLimit.valueOf("10/1m")),
             clock);
 
     @Test
@@ -160,6 +163,72 @@ class AuthRateLimiterTest {
                             assertThat(pair.value).isEqualTo(EmailHash.of("victim@example.com"));
                         }));
         assertThat(output).contains("resend-verification-per-email").doesNotContain("victim@example.com");
+    }
+
+    @Test
+    void theSixthPasswordResetRequestInAnHourFromOneAddressIsRejected() {
+        for (int i = 0; i < 5; i++) {
+            limiter.checkPasswordReset(ADDRESS, "user" + i + "@example.com");
+        }
+
+        // A token every 12 minutes: 5 per hour
+        assertRejected(() -> limiter.checkPasswordReset(ADDRESS, "another@example.com"), 720);
+        assertAllowed(() -> limiter.checkPasswordReset("198.51.100.1", "another@example.com"));
+    }
+
+    @Test
+    void theFourthPasswordResetRequestInAnHourForOneEmailIsRejectedFromAnyAddressAndInAnyCase(CapturedOutput output) {
+        for (int i = 0; i < 3; i++) {
+            limiter.checkPasswordReset("203.0.113." + i, i % 2 == 0 ? "victim@example.com" : "  VICTIM@Example.com ");
+        }
+
+        Logger logger = (Logger) LoggerFactory.getLogger(AuthRateLimiter.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            // A token every 20 minutes: 3 per hour
+            assertRejected(() -> limiter.checkPasswordReset("198.51.100.1", "Victim@example.com"), 1200);
+        } finally {
+            logger.detachAppender(events);
+        }
+
+        assertThat(events.list)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getKeyValuePairs())
+                        .anySatisfy(pair -> {
+                            assertThat(pair.key).isEqualTo("event.reason");
+                            assertThat(pair.value).isEqualTo("password-reset-per-email");
+                        })
+                        .anySatisfy(pair -> {
+                            assertThat(pair.key).isEqualTo("user.email.hash");
+                            assertThat(pair.value).isEqualTo(EmailHash.of("victim@example.com"));
+                        }));
+        assertThat(output).contains("password-reset-per-email").doesNotContain("victim@example.com");
+    }
+
+    @Test
+    void aPasswordResetRequestRejectedByTheAddressLimitDoesNotCountAgainstTheEmail() {
+        for (int i = 0; i < 5; i++) {
+            limiter.checkPasswordReset(ADDRESS, "other" + i + "@example.com");
+        }
+        for (int i = 0; i < 20; i++) {
+            assertRejected(() -> limiter.checkPasswordReset(ADDRESS, "victim@example.com"), 720);
+        }
+
+        assertAllowed(() -> limiter.checkPasswordReset("198.51.100.1", "victim@example.com"));
+    }
+
+    @Test
+    void theEleventhPasswordResetConfirmationInAMinuteFromOneAddressIsRejected() {
+        for (int i = 0; i < 10; i++) {
+            limiter.checkPasswordResetConfirm(ADDRESS);
+        }
+
+        assertRejected(() -> limiter.checkPasswordResetConfirm(ADDRESS), 6);
+        assertAllowed(() -> limiter.checkPasswordResetConfirm("198.51.100.1"));
+        // The request and the confirmation are different limits
+        assertAllowed(() -> limiter.checkPasswordReset(ADDRESS, "ana@example.com"));
     }
 
     @Test

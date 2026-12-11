@@ -51,6 +51,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
   - `@IntegrationTest` trae `TestMailServer`, un GreenMail por JVM, así que cada registro manda un email de verificación. Léelo con `TestMailServer.awaitMessageTo(email, timeout)` y saca el token con `TestEmails.verificationToken`.
   - Una cuenta que solo tiene que iniciar sesión se crea con `TestAccounts.registerVerified`.
   - Un test que emite su propio token debe esperar antes el email del registro. Si no, el listener emite otro token después y el del test deja de valer.
+  - Una cuenta registrada por la API puede recibir el email de verificación aunque `registerVerified` la marque como verificada: depende de si el listener corre antes o después de la marca. Lee el email que buscas por asunto (`TestMailServer.messagesTo(email, asunto)`), no el primero que llegó.
 - **El reloj de Postgres no es el de la JVM.** El del contenedor va por detrás del de Windows. No compares `now()` de la base con un instante que la aplicación escribió con su `Clock`: compara valores que salgan del mismo reloj.
 - **Pares clave-valor del log** (`addKeyValue`): el patrón de consola no los imprime. Compruébalos sobre el evento con un `ListAppender` de Logback, como hace `AuthRateLimiterTest`, no buscándolos en `CapturedOutput`.
 - **Registro de eventos de Modulith** (esquema v2, `completion-mode=archive`). Al arrancar, cada contexto reenvía todas las publicaciones pendientes de la base: las filas que un test deja en `event_publication` las verá reenviadas el siguiente contexto. `EventPublicationRows` (test, `shared.events`) inserta filas y borra solo las suyas. Nada de producción borra de `event_publication`; la purga solo toca `event_publication_archive`.
@@ -65,6 +66,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 ## Trampas del código
 
 - **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. Detalle: [database-design](docs/database/database-design.md).
+- **Tokens de cuenta.** `AccountTokens` bloquea la fila de `users` antes que las de `account_tokens`, tanto en `issue` como en `consume`. Un método nuevo que gaste o invalide tokens dentro de una transacción que escribe la cuenta debe respetarlo, o se cruza con un `issue` y da deadlock.
 - **`shared.lock.LockSpace`.** Los números nunca se reutilizan ni se cambian: dos versiones de la aplicación conviven durante un despliegue.
 - **`PATCH` y records.** `@JsonSetter(nulls = Nulls.FAIL)` también rechaza el campo ausente, y un `PATCH` vacío falla. Para un campo que no admite nulo, `@JsonDeserialize(using = NotNullIfPresent.class)` (`shared.web`).
 - **Proxy y Tomcat 11.** `server.tomcat.remoteip.internal-proxies` con `/` se lee como lista CIDR y sin `/` como regex. `DeploymentGuardrails` exige proxies en CIDR y `server.forward-headers-strategy=native` en `staging` y `production`; sin ellos la aplicación no arranca.

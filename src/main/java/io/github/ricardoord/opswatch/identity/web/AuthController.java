@@ -3,6 +3,7 @@ package io.github.ricardoord.opswatch.identity.web;
 import io.github.ricardoord.opswatch.identity.application.AuthenticationService;
 import io.github.ricardoord.opswatch.identity.application.EmailVerificationService;
 import io.github.ricardoord.opswatch.identity.application.InvalidRefreshTokenException;
+import io.github.ricardoord.opswatch.identity.application.PasswordResetService;
 import io.github.ricardoord.opswatch.identity.application.RegistrationService;
 import io.github.ricardoord.opswatch.identity.application.SessionTokens;
 import io.github.ricardoord.opswatch.identity.security.AuthRateLimiter;
@@ -40,6 +41,7 @@ class AuthController {
     private final RegistrationService registration;
     private final AuthenticationService authentication;
     private final EmailVerificationService emailVerification;
+    private final PasswordResetService passwordReset;
     private final RefreshTokenCookies cookies;
     private final TrustedOrigins trustedOrigins;
     private final AuthRateLimiter rateLimiter;
@@ -48,12 +50,14 @@ class AuthController {
             RegistrationService registration,
             AuthenticationService authentication,
             EmailVerificationService emailVerification,
+            PasswordResetService passwordReset,
             RefreshTokenCookies cookies,
             TrustedOrigins trustedOrigins,
             AuthRateLimiter rateLimiter) {
         this.registration = registration;
         this.authentication = authentication;
         this.emailVerification = emailVerification;
+        this.passwordReset = passwordReset;
         this.cookies = cookies;
         this.trustedOrigins = trustedOrigins;
         this.rateLimiter = rateLimiter;
@@ -209,6 +213,79 @@ class AuthController {
         rateLimiter.checkResendVerification(httpRequest.getRemoteAddr(), email);
         emailVerification.resend(email, httpRequest.getRemoteAddr());
         return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/password-reset")
+    @Operation(
+            summary = "Ask for a password reset email",
+            description = "Answers the same whether the email has an account or not. An active account, verified or "
+                    + "not, gets an email with a token that works once for 30 minutes; a newer request replaces it. "
+                    + "A disabled account or an unknown email gets nothing")
+    @ApiResponse(responseCode = "202", description = "Accepted, always, with no body")
+    @ApiResponse(
+            responseCode = "400",
+            description = "Invalid email or malformed JSON",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "429",
+            description = "More than 5 requests in an hour from the same address, or more than 3 for the same email "
+                    + "from any address",
+            headers =
+                    @Header(
+                            name = HttpHeaders.RETRY_AFTER,
+                            description = RETRY_AFTER,
+                            schema = @Schema(type = "integer")),
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    ResponseEntity<Void> requestPasswordReset(
+            @Valid @RequestBody PasswordResetRequest request, HttpServletRequest httpRequest) {
+        String email = Objects.requireNonNull(request.email());
+        rateLimiter.checkPasswordReset(httpRequest.getRemoteAddr(), email);
+        passwordReset.request(email, httpRequest.getRemoteAddr());
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/password-reset/confirm")
+    @Operation(
+            summary = "Set a new password with the token that was sent by email",
+            description = "The token is single use and expires after 30 minutes. It also verifies the email of the "
+                    + "account and ends every session of the user. A password that is too weak or common is "
+                    + "rejected without spending the token")
+    @ApiResponse(responseCode = "204", description = "Password changed and every session ended")
+    @ApiResponse(
+            responseCode = "400",
+            description = "Missing fields, a password that breaks the policy (password-policy) or is a common one "
+                    + "(common-password), or malformed JSON (validation-error), or a token that is malformed, "
+                    + "unknown, used, expired or replaced by a newer one, or of a disabled account (invalid-token)",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "429",
+            description = "More than 10 attempts in a minute from the same address",
+            headers =
+                    @Header(
+                            name = HttpHeaders.RETRY_AFTER,
+                            description = RETRY_AFTER,
+                            schema = @Schema(type = "integer")),
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    ResponseEntity<Void> confirmPasswordReset(
+            @Valid @RequestBody ConfirmPasswordResetRequest request, HttpServletRequest httpRequest) {
+        rateLimiter.checkPasswordResetConfirm(httpRequest.getRemoteAddr());
+        passwordReset.confirm(
+                Objects.requireNonNull(request.token()),
+                Objects.requireNonNull(request.newPassword()),
+                httpRequest.getRemoteAddr());
+        return ResponseEntity.noContent().build();
     }
 
     /**

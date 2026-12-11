@@ -61,6 +61,8 @@ class EndpointAuthorizationMatrixIT {
             POST   /api/v1/auth/login                               200 200 200 200 200 200
             POST   /api/v1/auth/verify-email                        204 204 204 204 204 204
             POST   /api/v1/auth/verify-email/resend                 202 202 202 202 202 202
+            POST   /api/v1/auth/password-reset                      202 202 202 202 202 202
+            POST   /api/v1/auth/password-reset/confirm              204 204 204 204 204 204
             POST   /api/v1/auth/refresh                             200 200 200 200 200 200
             POST   /api/v1/auth/logout                              204 204 204 204 204 204
             GET    /api/v1/me                                       200 200 200 200 200 401
@@ -105,6 +107,7 @@ class EndpointAuthorizationMatrixIT {
 
     private static final Pattern ROW = Pattern.compile("(GET|POST|PATCH|DELETE)\\s+(\\S+)((?:\\s+\\d{3}){6})");
     private static final String PASSWORD = "correct horse battery";
+    private static final String NEW_PASSWORD = "another long passphrase";
     private static final String COOKIE = "opswatch_refresh";
     private static final Pattern COOKIE_VALUE = Pattern.compile(COOKIE + "=([^;]*)");
 
@@ -226,6 +229,17 @@ class EndpointAuthorizationMatrixIT {
                         mvc.post(),
                         "/api/v1/auth/verify-email/resend",
                         "{\"email\": \"%s\"}".formatted(uniqueEmail())));
+        requests.put(
+                "POST /api/v1/auth/password-reset",
+                (mvc, fixture) -> json(
+                        mvc.post(), "/api/v1/auth/password-reset", "{\"email\": \"%s\"}".formatted(uniqueEmail())));
+        requests.put(
+                "POST /api/v1/auth/password-reset/confirm",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/auth/password-reset/confirm",
+                        "{\"token\": \"%s\", \"newPassword\": \"%s\"}"
+                                .formatted(fixture.resetPasswordToken(), NEW_PASSWORD)));
         requests.put(
                 "POST /api/v1/auth/refresh",
                 (mvc, fixture) -> withRefreshCookie(mvc, fixture, mvc.post().uri("/api/v1/auth/refresh")));
@@ -429,6 +443,8 @@ class EndpointAuthorizationMatrixIT {
         insertUser(newcomerEmail, passwordHash);
         String verifyEmailToken =
                 accountTokens.issue(insertUnverifiedUser(passwordHash), AccountTokenPurpose.VERIFY_EMAIL);
+        String resetPasswordToken =
+                accountTokens.issue(insertUser(uniqueEmail(), passwordHash), AccountTokenPurpose.RESET_PASSWORD);
         UUID project = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO projects (id, organization_id, name, created_at, updated_at)
@@ -459,7 +475,8 @@ class EndpointAuthorizationMatrixIT {
                 subject,
                 subjectEmail,
                 newcomerEmail,
-                verifyEmailToken);
+                verifyEmailToken,
+                resetPasswordToken);
     }
 
     private UUID insertMonitor(UUID organization, UUID project, String name, boolean paused) {
@@ -507,6 +524,7 @@ class EndpointAuthorizationMatrixIT {
      * @param subject a {@code MEMBER} that the member endpoints change or remove
      * @param newcomerEmail a user with an account who is not a member yet
      * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
+     * @param resetPasswordToken a password reset token issued by {@link AccountTokens} to an account of its own
      */
     private record Fixture(
             UUID organization,
@@ -519,5 +537,6 @@ class EndpointAuthorizationMatrixIT {
             UUID subject,
             String subjectEmail,
             String newcomerEmail,
-            String verifyEmailToken) {}
+            String verifyEmailToken,
+            String resetPasswordToken) {}
 }

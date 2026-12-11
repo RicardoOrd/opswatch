@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-042. OW-046 y OW-047 nacieron en el refinamiento. OW-039 está **Hecha**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037. OW-039, OW-037 y OW-047 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1210,7 +1210,7 @@ Huecos y contradicciones corregidos:
     - **Los eventos solo llevan el `userId`.** El listener lee el email y genera el token al enviar, en su propia transacción corta, y envía con `@Transactional(propagation = NOT_SUPPORTED)`: el SMTP no retiene una conexión.
     - **`opswatch.web.base-url` vive en `shared.web`**, porque la usarán también OW-047 y OW-038.
     - **`opswatch.events.retry.enabled`:** `false` en el perfil `test` y en todo contexto de test sin ese perfil, como el motor y el worker.
-    - **Emails en inglés,** como los de notificaciones. El aviso a la cuenta existente no menciona el reset, que llega con OW-047.
+    - **Emails en inglés,** como los de notificaciones. El aviso a la cuenta existente no mencionaba el reset en OW-037; OW-047 lo añadió.
     - **El registro es un cambio incompatible con la v0.4.0** (`201`/`409` → `202`), igual que el paso de `opswatch.notification.email.from` a `opswatch.mail.from`: van en la nota de la release v0.5.0.
     - **Sin convivencia con la v0.4.0 al desplegar:** V11 marca como verificadas las cuentas que existen al migrar. Una instancia v0.4.0 que siguiera registrando después dejaría cuentas sin verificar y sin email de verificación. Va en la nota de la release.
     - **Una cuenta sin verificar que se vuelve a registrar** recibe el aviso de cuenta existente, no otro email de verificación. Si se lo mandara, alguien que creó la cuenta con un email ajeno y su propia contraseña conseguiría que la dueña del buzón la verificara (*pre-hijacking*). La salida segura es el reset de OW-047, que verifica el email y fija una contraseña nueva: OW-047 añade al aviso cómo restablecer la contraseña.
@@ -1232,23 +1232,36 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** catálogo de endpoints (el registro como cambio incompatible), catálogo de propiedades, `modules.md` (`shared.mail`), `events.md` (reintento de publicaciones), threat model (T-06) y ADR-004 (login con el email verificado).
 
 ### OW-047 · Reset de contraseña
-`feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
 - **Context:** sale de OW-037 al partirla (decisión de Ricardo del 2026-10-12). Reutiliza `shared.mail`, los tokens de un solo uso y el reintento de publicaciones. `POST /api/v1/me/password` (OW-045) ya revoca todas las sesiones y comprueba el hash dentro de la transacción.
 - **Objective:** quien olvidó su contraseña la cambia demostrando que controla su email, sin que el endpoint revele si la cuenta existe.
 - **Tasks:**
-  - [ ] `POST /api/v1/auth/password-reset` con `{ "email": "…" }` → siempre `202`. Con una cuenta `ACTIVE`, publica `PasswordResetRequested`; sin cuenta o con una deshabilitada, no hace nada. Ningún email sale antes del commit.
-  - [ ] Listener en `identity`: token `RESET_PASSWORD` que caduca a los 30 min (`opswatch.identity.tokens.reset-password-ttl`), email con el token y, con `opswatch.web.base-url`, el enlace `<base-url>/reset-password#token=<token>`.
-  - [ ] `POST /api/v1/auth/password-reset/confirm` con `{ "token": "…", "newPassword": "…" }` → `204`:
+  - [x] `POST /api/v1/auth/password-reset` con `{ "email": "…" }` → siempre `202`. Con una cuenta `ACTIVE`, publica `PasswordResetRequested`; sin cuenta o con una deshabilitada, no hace nada. Ningún email sale antes del commit.
+  - [x] Listener en `identity`: token `RESET_PASSWORD` que caduca a los 30 min (`opswatch.identity.tokens.reset-password-ttl`), email con el token y, con `opswatch.web.base-url`, el enlace `<base-url>/reset-password#token=<token>`.
+  - [x] `POST /api/v1/auth/password-reset/confirm` con `{ "token": "…", "newPassword": "…" }` → `204`:
     - valida la contraseña (longitud y OW-039) antes de gastar el token;
     - calcula el bcrypt fuera de la transacción y, dentro, comprueba el token con su fila bloqueada;
     - marca el token como usado, invalida los demás de reset, cambia el hash y **revoca todas las sesiones**, como OW-045;
     - si el email no estaba verificado, lo verifica: el reset demuestra que controla el buzón.
-  - [ ] La cuenta recibe un aviso de que su contraseña cambió, sin token, tanto con el reset como con `POST /api/v1/me/password`.
-  - [ ] El aviso de registro con un email existente (`registration-attempt`, OW-037) explica cómo restablecer la contraseña: es la salida de una cuenta sin verificar sin abrir el *pre-hijacking* (ver las decisiones de OW-037).
-  - [ ] Límites (valores de partida): la petición, 5/h por IP y 3/h por email; la confirmación, 10/min por IP.
-  - [ ] Eventos de seguridad de la petición y del cambio, con `EmailHash`.
-  - [ ] Filas nuevas en `EndpointAuthorizationMatrixIT`.
+  - [x] La cuenta recibe un aviso de que su contraseña cambió, sin token, tanto con el reset como con `POST /api/v1/me/password`.
+  - [x] El aviso de registro con un email existente (`registration-attempt`, OW-037) explica cómo restablecer la contraseña: es la salida de una cuenta sin verificar sin abrir el *pre-hijacking* (ver las decisiones de OW-037).
+  - [x] Límites (valores de partida): la petición, 5/h por IP y 3/h por email; la confirmación, 10/min por IP.
+  - [x] Eventos de seguridad de la petición y del cambio, con `EmailHash`.
+  - [x] Filas nuevas en `EndpointAuthorizationMatrixIT`.
+  - **Decisiones de la implementación:**
+    - **Orden de bloqueos de `AccountTokens.consume`: `users` antes que `account_tokens`.**
+      - Antes gastaba el token con un `UPDATE … RETURNING` (bloqueaba la fila del token) y después la transacción de quien llamaba escribía la fila de `users`. `issue` hace lo contrario: bloquea `users` (`FOR NO KEY UPDATE`) y luego actualiza los tokens sin usar del mismo propósito. Una verificación o un reset que coincidieran con un reenvío o una petición nueva de la misma cuenta podían quedar en deadlock.
+      - Ahora `consume` lee sin bloqueo de quién es el token (`SELECT user_id`), bloquea `users` y entonces ejecuta el `UPDATE … RETURNING` de siempre, que vuelve a comprobar `used_at`, `expires_at` y el hash bajo el bloqueo. Vale también para la verificación de OW-037, sin tocar `EmailVerificationService`. `AccountTokensIT` lo prueba con un `consume` dentro de una transacción que escribe la cuenta contra un `issue` simultáneo, 20 veces.
+      - `AccountTokens.invalidateUnused(userId, purpose)` es público y exige una transacción abierta (`MANDATORY`): quien lo llama ya bloqueó la cuenta con `consume` o `issue`.
+    - **Una cuenta deshabilitada da `invalid-token` y no gasta el token.** `confirm` gasta el token dentro de la transacción y, si la cuenta no existe o no está `ACTIVE`, lanza `InvalidTokenException`: el rollback lo deja sin usar. La respuesta es la misma que la de cualquier token inválido.
+    - **`RevocationReason.PASSWORD_CHANGED` también para el reset**, sin migración ni motivo nuevo: el evento de seguridad `auth.password.reset` distingue el reset del cambio con la sesión abierta.
+    - **El reset sirve a una cuenta sin verificar.** `request` publica el evento para toda cuenta `ACTIVE`, verificada o no, y `confirm` verifica el email (idempotente). Es la salida segura de una cuenta registrada con un email ajeno (*pre-hijacking*, decisiones de OW-037).
+    - **La contraseña se valida antes de gastar el token y el bcrypt va fuera de la transacción**, como en `ProfileService.changePassword`. Un token mal formado se rechaza antes del bcrypt.
+    - **Un reset que sale bien invalida los demás tokens `RESET_PASSWORD` sin usar** de la cuenta, además de revocar todas sus sesiones.
+    - **Los avisos enlazan a `<base-url>/reset-password` sin token ni fragmento** (el aviso de contraseña cambiada y el de registro con un email existente). Sin `opswatch.web.base-url` explican `POST /api/v1/auth/password-reset`. Solo el email del reset lleva el token, en el fragmento (`#token=`).
+    - **El aviso de contraseña cambiada sale por los dos caminos:** `PasswordChanged` lo publican el reset y `POST /api/v1/me/password`, dentro de su transacción, y lo envía `AccountEmailListener` después del commit. No lleva token. Los listeners nuevos son sobrecargas `on(...)` por tipo de evento: los existentes no se renombran.
+    - **Eventos de seguridad:** `auth.password.reset_requested` (con `event.outcome` `requested` o `no-active-account`), `auth.password.reset` y `auth.password.reset_failed`. Nunca llevan el token ni la contraseña.
 - **Acceptance Criteria:** la petición responde igual con un email registrado y con uno que no existe; el token del email cambia la contraseña una sola vez y cierra todas las sesiones (el refresh token anterior da `401`); un token caducado, usado o sustituido da `400 invalid-token`; una contraseña común da `400 common-password` y no gasta el token.
 - **Testing:** IT contra GreenMail; dos confirmaciones simultáneas con el mismo token (una gana y la otra da `400`); el aviso de contraseña cambiada en los dos caminos; la respuesta uniforme de la petición.
 - **Security considerations:** T-06 en el reset. Contra la toma de cuenta con un token filtrado: 30 min de vida, un solo uso, invalidación al pedir otro y revocación de todas las sesiones. El token nunca va en una URL que llegue al servidor.

@@ -1,5 +1,7 @@
 package io.github.ricardoord.opswatch.identity.application;
 
+import io.github.ricardoord.opswatch.identity.PasswordChanged;
+import io.github.ricardoord.opswatch.identity.PasswordResetRequested;
 import io.github.ricardoord.opswatch.identity.RegistrationAttemptedForExistingAccount;
 import io.github.ricardoord.opswatch.identity.VerificationEmailRequested;
 import io.github.ricardoord.opswatch.identity.domain.User;
@@ -22,8 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>If the SMTP server does not take the message, the exception goes up: the publication stays {@code FAILED} and
  * {@code EventPublicationRetryJob} runs the listener again. Delivery is at least once. The verification listener issues
  * a new token on every run, which cancels the one of an earlier email that may have gone out, so only the latest email
- * works. A listener that finds the account gone, disabled or already verified ends without sending: a reminder to
- * somebody who no longer needs it helps nobody.
+ * works. The password reset listener does the same. A listener that finds the account gone, disabled or already
+ * verified (or, for a reset, not active) ends without sending: a reminder to somebody who no longer needs it helps
+ * nobody.
  *
  * <p>{@code @ApplicationModuleListener} wraps each method in a transaction of its own; the {@code NOT_SUPPORTED} on the
  * methods takes that transaction away, because sending is an SMTP exchange of seconds that must not hold a connection.
@@ -69,6 +72,30 @@ class AccountEmailListener {
     void on(RegistrationAttemptedForExistingAccount event) {
         Optional<User> user = findAccount(event.userId());
         user.ifPresent(account -> mail.send(emails.registrationAttempt(account.email(), account.displayName())));
+    }
+
+    /**
+     * Like the verification, issues the token (which cancels the one of an earlier email) and sends it outside any
+     * transaction. For an active account whether it is verified or not: the reset is how an unverified account gets
+     * out of a registration that was not its owner's.
+     */
+    @ApplicationModuleListener
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void on(PasswordResetRequested event) {
+        Optional<User> user = findAccount(event.userId()).filter(account -> account.status() == UserStatus.ACTIVE);
+        if (user.isEmpty()) {
+            return;
+        }
+        String token = accountTokens.issue(event.userId(), AccountTokenPurpose.RESET_PASSWORD);
+        mail.send(emails.passwordReset(user.get().email(), user.get().displayName(), token));
+    }
+
+    /** Only sends: it carries no token, and goes to the account even if it has been disabled since. */
+    @ApplicationModuleListener
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void on(PasswordChanged event) {
+        Optional<User> user = findAccount(event.userId());
+        user.ifPresent(account -> mail.send(emails.passwordChanged(account.email(), account.displayName())));
     }
 
     private Optional<User> findAccount(UUID userId) {

@@ -37,6 +37,9 @@ public class AuthRateLimiter {
     private final Limit verifyEmailPerIp;
     private final Limit resendVerificationPerIp;
     private final Limit resendVerificationPerEmail;
+    private final Limit passwordResetPerIp;
+    private final Limit passwordResetPerEmail;
+    private final Limit passwordResetConfirmPerIp;
 
     public AuthRateLimiter(RateLimitProperties properties, Clock clock) {
         this.loginPerIp = new Limit("login-per-ip", properties.loginPerIp(), clock);
@@ -49,6 +52,10 @@ public class AuthRateLimiter {
                 new Limit("resend-verification-per-ip", properties.resendVerificationPerIp(), clock);
         this.resendVerificationPerEmail =
                 new Limit("resend-verification-per-email", properties.resendVerificationPerEmail(), clock);
+        this.passwordResetPerIp = new Limit("password-reset-per-ip", properties.passwordResetPerIp(), clock);
+        this.passwordResetPerEmail = new Limit("password-reset-per-email", properties.passwordResetPerEmail(), clock);
+        this.passwordResetConfirmPerIp =
+                new Limit("password-reset-confirm-per-ip", properties.passwordResetConfirmPerIp(), clock);
     }
 
     /**
@@ -91,6 +98,27 @@ public class AuthRateLimiter {
                 normalizedEmail,
                 clientAddress,
                 event -> event.addKeyValue("user.email.hash", EmailHash.of(normalizedEmail)));
+    }
+
+    /**
+     * Per client address first and then per email, whatever its case, like {@link #checkResendVerification}: whoever
+     * asks for the reset of an account again and again cannot fill its inbox. An attempt the address limit rejects
+     * does not count against the email.
+     *
+     * @throws RateLimitExceededException with the time until the next attempt is allowed
+     */
+    public void checkPasswordReset(String clientAddress, String email) {
+        passwordResetPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        String normalizedEmail = User.normalizeEmail(email);
+        passwordResetPerEmail.consume(
+                normalizedEmail,
+                clientAddress,
+                event -> event.addKeyValue("user.email.hash", EmailHash.of(normalizedEmail)));
+    }
+
+    /** @throws RateLimitExceededException with the time until the next attempt is allowed */
+    public void checkPasswordResetConfirm(String clientAddress) {
+        passwordResetConfirmPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */

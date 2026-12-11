@@ -5,8 +5,9 @@ package io.github.ricardoord.opswatch.identity.application;
  * token and a token presented for another purpose is rejected without reading the database.
  */
 public enum AccountTokenPurpose {
+    /** Proves control of the mailbox (OW-037). */
     VERIFY_EMAIL("ovt_"),
-    /** Not issued yet: password reset arrives with OW-047. */
+    /** Lets whoever holds it set a new password (OW-047). */
     RESET_PASSWORD("ort_");
 
     private final String prefix;

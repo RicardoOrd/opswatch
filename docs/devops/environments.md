@@ -87,6 +87,7 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.refresh-token.family-max-ttl` | `30d` | |
 | `opswatch.security.refresh-token.cookie-name` | `opswatch_refresh` | |
 | `opswatch.identity.tokens.verify-email-ttl` | `24h` | Vida del token de verificación de email (OW-037). Debe ser positiva |
+| `opswatch.identity.tokens.reset-password-ttl` | `30m` | Vida del token de reset de contraseña (OW-047): corta, porque quien lo tiene puede quedarse con la cuenta. Debe ser positiva |
 | `opswatch.security.password.bcrypt-strength` | `12` | `4` en `test` |
 | `opswatch.security.encryption.keys.<id>` | — (**secreto**) | AES-256 en Base64 (32 bytes). `<id>` de 0 a 255: es el byte `keyId` de cada texto cifrado. Varias para rotar |
 | `opswatch.security.encryption.active-key-id` | — | Clave con la que se cifra lo nuevo |
@@ -98,6 +99,9 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.rate-limit.verify-email-per-ip` | `10/1m` | Contra adivinar tokens de verificación (256 bits: no es viable, el límite frena el ruido). `100000/1m` en `test` |
 | `opswatch.security.rate-limit.resend-verification-per-ip` | `5/1h` | `POST /auth/verify-email/resend`: contra llenar el buzón de un tercero y contra medir qué emails tienen cuenta (T-06). `100000/1h` en `test`; `AuthRateLimitIT` prueba el real (OW-037) |
 | `opswatch.security.rate-limit.resend-verification-per-email` | `3/1h` | El mismo endpoint, por email normalizado y desde cualquier IP. `100000/1h` en `test` |
+| `opswatch.security.rate-limit.password-reset-per-ip` | `5/1h` | `POST /auth/password-reset`: contra llenar el buzón de un tercero y contra medir qué emails tienen cuenta (T-06). `100000/1h` en `test`; `AuthRateLimitIT` prueba el real (OW-047) |
+| `opswatch.security.rate-limit.password-reset-per-email` | `3/1h` | El mismo endpoint, por email normalizado y desde cualquier IP. `100000/1h` en `test` |
+| `opswatch.security.rate-limit.password-reset-confirm-per-ip` | `10/1m` | `POST /auth/password-reset/confirm`, contra adivinar tokens (256 bits: no es viable, el límite frena el ruido). `100000/1m` en `test` |
 | `opswatch.security.rate-limit.password-change-per-user` | `5/15m` | Contra adivinar la contraseña actual con un access token robado. Por usuario, así que en `test` conserva su valor: cada test crea su usuario |
 
 ### Cuotas
@@ -155,7 +159,7 @@ El transporte SMTP es de `shared.mail` y existe en **toda** instancia, con o sin
 | Propiedad | Por defecto |
 |---|---|
 | `opswatch.mail.from` | Sin valor por defecto: **obligatoria en todos los entornos** (OW-037). Admite nombre (`OpsWatch <alerts@example.com>`). `local` y `test` usan `OpsWatch <alerts@opswatch.test>`. En `staging` y `production`, sin ella la aplicación no arranca |
-| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta (`<base-url>/verify-email#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
+| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta (`<base-url>/verify-email#token=…`, `<base-url>/reset-password#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
 | `spring.mail.*` | Según el entorno (host, puerto, usuario, contraseña **secreta**, STARTTLS). En `local`, el Mailpit de Compose (`localhost:1025`; el servicio `app` usa `SPRING_MAIL_HOST=mailpit`) |
 | `spring.mail.properties.mail.smtp.connectiontimeout`, `timeout`, `writetimeout` | `5000`, `10000` y `10000` ms. Jakarta Mail espera sin límite si no se fijan (T-33, OW-036) |
 | `management.health.mail.enabled` | `false`: un SMTP caído no tiene que tumbar la readiness, las entregas lo reintentan (OW-036) |

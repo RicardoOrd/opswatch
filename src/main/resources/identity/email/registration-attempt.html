@@ -14,5 +14,13 @@
 <p style="margin: 0 0 16px;">
     If it was you, there is nothing to do: sign in with your account. If it was not you, your account was not changed.
 </p>
+<p style="margin: 0 0 16px;">
+    If you cannot sign in, because you forgot your password or because you never verified your email address, reset
+    your password. The reset also verifies your email address. With the API, send your email address to
+    <code>POST /api/v1/auth/password-reset</code>: <code>{"email": "your email address"}</code>.
+</p>
+<p style="margin: 0 0 16px;" th:if="${resetPageUrl != null}">
+    Or <a th:href="${resetPageUrl}" href="#">ask for the reset in the web client</a>.
+</p>
 </body>
 </html>

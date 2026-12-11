@@ -69,6 +69,10 @@ public record IncidentResolved(
 public record VerificationEmailRequested(UUID userId) {}
 
 public record RegistrationAttemptedForExistingAccount(UUID userId) {}
+
+public record PasswordResetRequested(UUID userId) {}
+
+public record PasswordChanged(UUID userId) {}
 ```
 
 Solo llevan el `userId`: ni el email, ni el token. El registro de eventos guarda una copia hasta que el listener completa, y ahí no deben quedar ni la dirección ni un secreto. El listener lee la cuenta al enviar y emite el token justo antes ([detalle](#identity-emails-de-cuenta-ow-037)).
@@ -104,6 +108,8 @@ public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
 | `IncidentAcknowledged` | `incident` | — (Fase 8: tiempo real) | — | Se publica ya por consistencia del catálogo |
 | `VerificationEmailRequested` | `identity` (el registro con un email nuevo y `POST /auth/verify-email/resend`) | `identity` | **Asíncrono, después del commit, con registro** | El email no puede salir antes del commit ni hacer esperar a la petición, y un SMTP caído tiene que dejar la publicación `FAILED` para el reintento (OW-037) |
 | `RegistrationAttemptedForExistingAccount` | `identity` (el registro con un email ya registrado, como mucho uno por cuenta y hora) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño del email (OW-037) |
+| `PasswordResetRequested` | `identity` (`POST /auth/password-reset`, solo para una cuenta activa, verificada o no) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el listener emite el token y envía el email; solo lleva el id de la cuenta (OW-047) |
+| `PasswordChanged` | `identity` (el reset de contraseña y `POST /me/password`, dentro de la transacción del cambio) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño de que su contraseña cambió, sin token; un cambio que se deshace no avisa (OW-047) |
 | `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
 | `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
 
@@ -193,6 +199,13 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Sin transacción al enviar.** `@ApplicationModuleListener` envuelve el método en una transacción nueva; los dos métodos llevan además `@Transactional(propagation = NOT_SUPPORTED)`, que la quita: un intercambio SMTP dura segundos y no debe retener una conexión. El registro sigue funcionando porque cuelga del `@TransactionalEventListener` de la anotación.
 - **Cuidado al renombrar:** la clase o los métodos del listener forman su `listener_id`, y renombrarlos con publicaciones pendientes las deja `FAILED` sin listener.
 - **Pruebas:** `AccountEmailListenerIT` (las decisiones), `AccountEmailDeliveryIT` (después del commit, en otro hilo y sin transacción; con el SMTP caído el email llega en el reintento con otro token y el primero da `invalid-token`) y `RegistrationApiIT` (un aviso por hora, el token en ninguna tabla ni log).
+
+### `identity`: reset de contraseña (OW-047)
+
+- **Publicación.** `PasswordResetService.request` publica `PasswordResetRequested` si la cuenta existe y está `ACTIVE`, verificada o no. `PasswordResetService.confirm` y `ProfileService.changePassword` publican `PasswordChanged` dentro de la transacción del cambio: si esta se deshace, no hay aviso.
+- **Listeners.** Dos métodos nuevos de `AccountEmailListener`, con las mismas anotaciones que los demás. `on(PasswordResetRequested)` lee la cuenta, termina sin enviar si no existe o no está `ACTIVE`, emite el token `RESET_PASSWORD` con `AccountTokens.issue` (que invalida los anteriores del mismo propósito) y envía el email. `on(PasswordChanged)` envía el aviso, sin token, si la cuenta existe. Si el envío falla, la publicación queda `FAILED` y el reintento vuelve a correr el listener: el reset emite otro token y solo cuenta el último.
+- **Orden de bloqueos.** `AccountTokens.issue` bloquea la fila de `users` y luego actualiza los tokens; `consume` hace lo mismo desde OW-047 (lee de quién es el token sin bloquear, bloquea `users` y entonces gasta el token). Si `consume` gastara primero el token, un reset que coincidiera con una nueva petición de la misma cuenta podría quedar en deadlock con el `issue` del listener.
+- **Cuidado al renombrar:** igual que en OW-037; los métodos nuevos son sobrecargas `on(...)` por tipo de evento.
 
 ## 5. Cuándo usar cada tipo de listener
 
