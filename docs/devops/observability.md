@@ -50,6 +50,7 @@ Contraseñas, hashes, tokens (access y refresh), cookies, valores de headers de 
 
 Se registran con `event.category=security` para poder filtrarlos:
 
+- `auth.register.requested` (`event.outcome` `new` o `existing`, email con hash e IP: el único sitio donde queda dicho cuál de los dos fue, nunca en la respuesta), `auth.email.verified` (usuario, email con hash e IP), `auth.email.verification_failed` (IP: un token inválido, usado, caducado o sustituido), `auth.email.verification_resent` (usuario, email con hash e IP; solo cuando se encoló un email) y `auth.login.unverified` (usuario, email con hash e IP: la contraseña correcta de una cuenta sin verificar). Nunca llevan el token (OW-037);
 - `auth.login.failed` (email con hash, IP), `auth.refresh.reuse_detected`, `auth.rate_limited` (límite, IP y, según el límite, el hash del email o el id del usuario; uno por ráfaga, no por petición rechazada);
 - `auth.password.changed` (usuario, IP y sesiones revocadas) y `auth.password.change_failed` (usuario e IP, con la contraseña actual incorrecta);
 - `authz.denied` (usuario, organización, permiso);

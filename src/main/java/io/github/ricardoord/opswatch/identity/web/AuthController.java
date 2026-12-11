@@ -5,7 +5,6 @@ import io.github.ricardoord.opswatch.identity.application.EmailVerificationServi
 import io.github.ricardoord.opswatch.identity.application.InvalidRefreshTokenException;
 import io.github.ricardoord.opswatch.identity.application.RegistrationService;
 import io.github.ricardoord.opswatch.identity.application.SessionTokens;
-import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.identity.security.AuthRateLimiter;
 import io.github.ricardoord.opswatch.identity.security.TrustedOrigins;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,7 +17,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import java.net.URI;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -36,9 +34,6 @@ import org.springframework.web.util.WebUtils;
 @RequestMapping("/api/v1/auth")
 @Tag(name = "Authentication")
 class AuthController {
-
-    /** The account of the caller once signed in: the only URL through which a user reads their own account. */
-    static final URI CURRENT_USER = URI.create("/api/v1/me");
 
     private static final String RETRY_AFTER = "Seconds until the next attempt is allowed";
 
@@ -65,18 +60,16 @@ class AuthController {
     }
 
     @PostMapping("/register")
-    @Operation(summary = "Create an account")
-    @ApiResponse(responseCode = "201", description = "Account created. It does not sign the user in")
+    @Operation(
+            summary = "Request an account",
+            description = "Answers the same whether the email is registered or not, so it cannot be used to find out "
+                    + "who has an account. A new email gets an account that cannot sign in until it verifies the "
+                    + "email, with the token sent there. An email that is registered gets a warning instead, at "
+                    + "most one per hour. Neither signs the user in")
+    @ApiResponse(responseCode = "202", description = "Accepted, always, with no body")
     @ApiResponse(
             responseCode = "400",
             description = "Invalid fields, malformed JSON or unknown properties",
-            content =
-                    @Content(
-                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-                            schema = @Schema(implementation = ProblemDetail.class)))
-    @ApiResponse(
-            responseCode = "409",
-            description = "The email is already registered, whatever its case",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
@@ -93,15 +86,15 @@ class AuthController {
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
                             schema = @Schema(implementation = ProblemDetail.class)))
-    ResponseEntity<UserResponse> register(
-            @Valid @RequestBody RegisterUserRequest request, HttpServletRequest httpRequest) {
+    ResponseEntity<Void> register(@Valid @RequestBody RegisterUserRequest request, HttpServletRequest httpRequest) {
         rateLimiter.checkRegistration(httpRequest.getRemoteAddr());
-        // Bean Validation has already rejected null fields
-        User user = registration.register(
+        // Bean Validation has already rejected null fields. The outcome is for the log, never for the caller
+        registration.register(
                 Objects.requireNonNull(request.email()),
                 Objects.requireNonNull(request.displayName()),
-                Objects.requireNonNull(request.password()));
-        return ResponseEntity.created(CURRENT_USER).body(UserResponse.from(user));
+                Objects.requireNonNull(request.password()),
+                httpRequest.getRemoteAddr());
+        return ResponseEntity.accepted().build();
     }
 
     @PostMapping("/login")
@@ -182,6 +175,40 @@ class AuthController {
         rateLimiter.checkVerifyEmail(httpRequest.getRemoteAddr());
         emailVerification.verify(Objects.requireNonNull(request.token()), httpRequest.getRemoteAddr());
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/verify-email/resend")
+    @Operation(
+            summary = "Ask for another verification email",
+            description = "Answers the same whether the email has an account or not. Only an active account with an "
+                    + "unverified email gets the email, and its earlier token stops working")
+    @ApiResponse(responseCode = "202", description = "Accepted, always, with no body")
+    @ApiResponse(
+            responseCode = "400",
+            description = "Invalid email or malformed JSON",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "429",
+            description = "More than 5 requests in an hour from the same address, or more than 3 for the same email "
+                    + "from any address",
+            headers =
+                    @Header(
+                            name = HttpHeaders.RETRY_AFTER,
+                            description = RETRY_AFTER,
+                            schema = @Schema(type = "integer")),
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    ResponseEntity<Void> resendVerification(
+            @Valid @RequestBody ResendVerificationRequest request, HttpServletRequest httpRequest) {
+        String email = Objects.requireNonNull(request.email());
+        rateLimiter.checkResendVerification(httpRequest.getRemoteAddr(), email);
+        emailVerification.resend(email, httpRequest.getRemoteAddr());
+        return ResponseEntity.accepted().build();
     }
 
     /**

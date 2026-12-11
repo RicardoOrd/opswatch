@@ -35,6 +35,8 @@ public class AuthRateLimiter {
     private final Limit refreshPerIp;
     private final Limit passwordChangePerUser;
     private final Limit verifyEmailPerIp;
+    private final Limit resendVerificationPerIp;
+    private final Limit resendVerificationPerEmail;
 
     public AuthRateLimiter(RateLimitProperties properties, Clock clock) {
         this.loginPerIp = new Limit("login-per-ip", properties.loginPerIp(), clock);
@@ -43,6 +45,10 @@ public class AuthRateLimiter {
         this.refreshPerIp = new Limit("refresh-per-ip", properties.refreshPerIp(), clock);
         this.passwordChangePerUser = new Limit("password-change-per-user", properties.passwordChangePerUser(), clock);
         this.verifyEmailPerIp = new Limit("verify-email-per-ip", properties.verifyEmailPerIp(), clock);
+        this.resendVerificationPerIp =
+                new Limit("resend-verification-per-ip", properties.resendVerificationPerIp(), clock);
+        this.resendVerificationPerEmail =
+                new Limit("resend-verification-per-email", properties.resendVerificationPerEmail(), clock);
     }
 
     /**
@@ -69,6 +75,22 @@ public class AuthRateLimiter {
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkVerifyEmail(String clientAddress) {
         verifyEmailPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+    }
+
+    /**
+     * Per client address first and then per email, whatever its case, like {@link #checkLogin}: whoever asks for the
+     * email of an account again and again cannot fill its inbox. An attempt the address limit rejects does not count
+     * against the email.
+     *
+     * @throws RateLimitExceededException with the time until the next attempt is allowed
+     */
+    public void checkResendVerification(String clientAddress, String email) {
+        resendVerificationPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        String normalizedEmail = User.normalizeEmail(email);
+        resendVerificationPerEmail.consume(
+                normalizedEmail,
+                clientAddress,
+                event -> event.addKeyValue("user.email.hash", EmailHash.of(normalizedEmail)));
     }
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */

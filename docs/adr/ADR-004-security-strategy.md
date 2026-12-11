@@ -51,6 +51,7 @@ Hay que autenticar a los usuarios de una API REST y autorizar cada acción dentr
 
 - **A2:** access token JWT **RS256** de **15 minutos** emitido con `JwtEncoder` y validado por **Spring Security OAuth2 Resource Server**, más un refresh token **opaco** (32 bytes aleatorios, guardado como SHA-256) en una cookie `HttpOnly; Secure; SameSite=Strict`, **rotado** en cada uso y con **detección de reutilización** por familia.
 - **Contraseñas con bcrypt** (coste 12) a través de `DelegatingPasswordEncoder`.
+- **Login solo con el email verificado (OW-037).** Una cuenta recién registrada no inicia sesión hasta demostrar que controla su email con un token de un solo uso (256 bits, guardado como SHA-256, 24 h). Con la contraseña correcta y el email sin verificar, el login da `403 email-not-verified`; con una incorrecta, el `401` de siempre. El registro responde `202` igual exista o no el email.
 - **Z2:** RBAC por membresía (`OWNER`, `ADMIN`, `MEMBER`, `VIEWER`) traducido a permisos en código y evaluado por `AccessControl` después de cargar cada recurso. **Sin roles en el JWT.** `404` a quien no es miembro y `403` al miembro sin permiso.
 
 ## 7. ¿Por qué?
@@ -60,6 +61,7 @@ Hay que autenticar a los usuarios de una API REST y autorizar cada acción dentr
 - Sin roles en el token, el problema de revocación de los JWT se limita a la **autenticación** (15 minutos como máximo) y no afecta a la **autorización** (inmediata).
 - El refresh opaco en la base de datos permite revocar sesiones de verdad (logout, cambio de contraseña, robo).
 - bcrypt no añade dependencias. `DelegatingPasswordEncoder` permite migrar a Argon2id sin forzar el cambio de contraseñas.
+- Sin verificar el email, cualquiera podría crear una cuenta con el de otra persona: ocuparlo antes que ella, o hacer pasar la cuenta por suya ante una organización que la invite. Verificarlo cierra eso, y con el `202` uniforme del registro cierra a la vez la enumeración de cuentas ([T-06](../security/threat-model.md)). Revelar el `403` solo con la contraseña correcta mantiene la respuesta del login igual para quien no la conoce.
 
 **Compromiso reconocido:** la recomendación actual para aplicaciones en el navegador favorece el patrón BFF (tokens solo en el servidor y una cookie de sesión en el navegador). El diseño elegido es un término medio: access token corto en memoria y refresh `HttpOnly` que rota. Si se introduce un gateway (Etapa 3), se evalúa pasar a BFF.
 

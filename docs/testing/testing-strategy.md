@@ -67,6 +67,7 @@ La lógica pura, sin Spring, sin base de datos y sin red:
 | `GuardedDnsResolver` | Resolver falso: IP mixtas, rebinding, IP literales que pasan por el resolver |
 | Módulos (`@ApplicationModuleTest`) | `incident` recibe `MonitorWentDown` y abre un incidente. `notification` recibe `IncidentOpened` y crea entregas. Idempotencia ante eventos duplicados |
 | Event Publication Registry | Una publicación incompleta se reenvía al reiniciar el contexto |
+| Emails de cuenta (OW-037) | El registro, la verificación y el reenvío contra el `TestMailServer` compartido, leyendo el token del email (`RegistrationApiIT`, `VerificationApiIT`). `AccountEmailListenerIT` llama a los listeners a mano con un transporte que registra. `AccountEmailDeliveryIT` (contexto propio, con el reintento de publicaciones activo y esperas de 1 s): el email sale después del commit, en otro hilo y sin transacción, y con el SMTP caído llega en el reintento con otro token |
 | Entregas | Worker con backoff contra GreenMail (`com.icegreen:greenmail-junit5`), que se para dentro del test para simular el SMTP caído: fallo, reintento, `SENT` al volver y `FAILED` tras 6 intentos. Webhooks contra WireMock: firma HMAC verificable y `3xx` como intento fallido |
 
 ### API
@@ -75,6 +76,23 @@ La lógica pura, sin Spring, sin base de datos y sin red:
 - Cada endpoint: caso feliz, validación (`400` con `errors[]`), `401`, `403`, `404` de otra organización, conflicto (`409` o `412`) donde aplique, y la forma exacta del JSON de respuesta, incluidos los campos que **no** deben aparecer (secretos).
 - **No** se usa `@WebMvcTest` con los servicios mockeados para la mayoría de endpoints: probaría el mapeo de Spring más que el comportamiento. Se reserva para casos de serialización o validación aislados.
 - MockMvc no pasa por Tomcat. Lo que depende del servidor real, como la IP del cliente que resuelve el `RemoteIpValve` a partir de `X-Forwarded-For`, se prueba con `RANDOM_PORT` y el `HttpClient` del JDK (`AuthRateLimitIT`). Todas las peticiones de MockMvc llegan desde 127.0.0.1: por eso el perfil `test` sube los límites de rate limiting, y `AuthRateLimitIT` prueba los reales en su propio contexto.
+
+### Leer un email en un test de integración
+
+`@IntegrationTest` importa `TestMailServer` (OW-037): un GreenMail por JVM, como el contenedor de PostgreSQL, que publica `spring.mail.host` y `spring.mail.port` y no se para entre tests. El `MailTransport` de cualquier contexto con el perfil `test` envía a él. Los `@ApplicationModuleTest` y `AuthRateLimitIT` no lo importan: apuntan al puerto 1 y no envían nada (los registros que hace `AuthRateLimitIT` solo dejan publicaciones pendientes).
+
+```java
+String email = uniqueEmail();                       // un destinatario por test: el servidor es compartido
+register(email);                                    // el email sale después del commit, en otro hilo
+MimeMessage message = TestMailServer.awaitMessageTo(email, Duration.ofSeconds(60));
+String token = TestEmails.verificationToken(message);   // de identity: lee la parte de texto
+```
+
+- `TestMailServer.messagesTo(address)` devuelve lo recibido por esa dirección, el más antiguo primero. Para comprobar que **no** llega nada, `Awaitility.await().during(…).untilAsserted(…)`, nunca un `sleep`.
+- `TestEmails` (`src/test/.../identity`) lee el texto, el HTML, el asunto y el token de verificación de un `MimeMessage` multipart.
+- Un test que necesita un fallo del SMTP usa `@MockitoSpyBean MailTransport` que lanza `MailSendException` la primera vez y llama al método real después: es un contexto propio, y si activa `opswatch.events.retry.enabled` lo cierra con `@DirtiesContext`, porque un contexto en caché seguiría reenviando las publicaciones fallidas de los demás tests.
+- El perfil `test` fija `mail.smtp.localhost` y `mail.from` en las propiedades de Jakarta Mail: sin ellas, el EHLO y el sufijo del `Message-ID` resuelven el nombre de la máquina, y en una máquina de desarrollo cada envío tarda segundos.
+- **Un test que fabrica una cuenta sin verificar y emite sus propios tokens** espera antes el email del registro (`awaitMessageTo`): el listener emite su token al enviar y sustituiría al del test si llega después.
 
 ### Pruebas de seguridad
 

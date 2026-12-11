@@ -12,4 +12,6 @@ public record RateLimitProperties(
         @DefaultValue("5/1h") RateLimit registerPerIp,
         @DefaultValue("30/1m") RateLimit refreshPerIp,
         @DefaultValue("5/15m") RateLimit passwordChangePerUser,
-        @DefaultValue("10/1m") RateLimit verifyEmailPerIp) {}
+        @DefaultValue("10/1m") RateLimit verifyEmailPerIp,
+        @DefaultValue("5/1h") RateLimit resendVerificationPerIp,
+        @DefaultValue("3/1h") RateLimit resendVerificationPerEmail) {}
