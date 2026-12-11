@@ -2,7 +2,7 @@
 # Imagen de la aplicación (docs/devops/docker.md). Imágenes base fijadas por digest; Dependabot las actualiza.
 
 # ---------- build ----------
-FROM eclipse-temurin:25-jdk-alpine@sha256:3fd2d245c4e0eba615fe366a71b8bd25f5db7104f53e4026b24bf508b880bd2a AS build
+FROM eclipse-temurin:25-jdk-alpine@sha256:22edbb1021420ae6e248519d1af07577742314d67d4c60fcbb2e285b7e47fa78 AS build
 WORKDIR /workspace
 
 # Primero las dependencias: esta capa se cachea mientras el pom no cambie
@@ -18,7 +18,11 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -Dmaven.test.skip=t
 RUN java -Djarmode=tools -jar target/opswatch.jar extract --layers --destination target/extracted
 
 # ---------- runtime ----------
-FROM eclipse-temurin:25-jre-alpine@sha256:3c0a9084927a221ccd1d007fcaf614465672c0af37aaa834c5184483afe56d61 AS runtime
+FROM eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89 AS runtime
+
+# Los paquetes de Alpine se corrigen antes que la imagen de Temurin: sin esto, Trivy falla durante los días en que la
+# imagen fijada lleva paquetes con CVEs ya corregidas en Alpine. La imagen depende del día en que se construye
+RUN apk upgrade --no-cache
 
 RUN addgroup -S -g 10001 opswatch && adduser -S -u 10001 -G opswatch -H -s /sbin/nologin opswatch
 
