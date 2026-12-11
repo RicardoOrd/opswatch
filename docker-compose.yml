@@ -1,7 +1,7 @@
 # Entorno local (docs/devops/docker.md). Las variables salen de .env: scripts/dev-keys.sh lo crea.
 #   docker compose up -d --wait postgres         solo la base de datos; la aplicación desde el IDE
 #   docker compose --profile app up -d --build   todo en contenedores
-#   docker compose --profile mail up -d mailpit  SMTP de pruebas para las notificaciones; los emails, en localhost:8025
+#   docker compose --profile mail up -d mailpit  SMTP de pruebas (notificaciones y emails de cuenta); los emails, en localhost:8025
 name: opswatch
 
 services:
@@ -36,7 +36,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: local
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-opswatch}
-      # Mailpit, si se levanta con --profile mail; sin él, las entregas fallan y se reintentan
+      # Mailpit, si se levanta con --profile mail; sin él, los emails fallan y se reintentan
       SPRING_MAIL_HOST: mailpit
     ports:
       - "127.0.0.1:8080:8080"

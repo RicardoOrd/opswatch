@@ -78,7 +78,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 ### `shared`
 
 - **Es dueño de:** nada persistente.
-- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales) y el mantenimiento del registro de eventos (purga del archivo y gauge de pendientes), que sirve a todos los módulos con listeners asíncronos.
+- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales), el transporte de email (`shared.mail`: `MailTransport`, `MailMessage`, `MailProperties` y el ayudante de plantillas `MailTemplateEngines`, OW-037) y el mantenimiento del registro de eventos (purga del archivo, gauge de pendientes y reintento de las publicaciones fallidas), que sirve a todos los módulos con listeners asíncronos.
 
 ## 4. Reglas de dependencia
 
@@ -137,7 +137,8 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── web/          RequestIdFilter, PageResponse, PageQuery, CursorPage, CursorQuery
 │   ├── security/     CurrentUser, CurrentUserArgumentResolver
 │   ├── crypto/       SecretCipher (AES-256-GCM con key id)
-│   ├── events/       EventPublicationPurgeJob, IncompleteEventPublicationsMonitor
+│   ├── events/       EventPublicationPurgeJob, IncompleteEventPublicationsMonitor, EventPublicationRetryJob
+│   ├── mail/         MailTransport, MailMessage, MailProperties, MailSendException (transporte SMTP, OW-037)
 │   ├── lock/         AdvisoryLocks, LockSpace (un número por espacio, nunca repetido)
 │   ├── ratelimit/    KeyedRateLimiter, RateLimit (límites en memoria por clave, OW-036)
 │   └── time/         ClockConfiguration
@@ -296,6 +297,7 @@ Entra, si lo necesitan al menos dos módulos y no contiene reglas de negocio:
 - la paginación;
 - el `Clock`;
 - el cifrado simétrico de secretos;
+- el transporte de email: el servidor SMTP y el remitente son de la instalación, y cada módulo conserva sus plantillas;
 - `CurrentUser`;
 - el filtro de request id.
 

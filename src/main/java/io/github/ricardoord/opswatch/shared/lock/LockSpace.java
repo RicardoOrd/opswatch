@@ -11,7 +11,12 @@ public enum LockSpace {
     /** Monitors of an organization: the key is the organization (OW-021). */
     MONITORS_OF_ORGANIZATION(2),
     /** Notification channels of an organization: the key is the organization (OW-035). */
-    CHANNELS_OF_ORGANIZATION(3);
+    CHANNELS_OF_ORGANIZATION(3),
+    /**
+     * Resubmission of the failed event publications: one key for the whole database, taken by
+     * {@code EventPublicationRetryJob} as a session lock (OW-037).
+     */
+    EVENT_PUBLICATION_RETRY(4);
 
     private final int number;
 

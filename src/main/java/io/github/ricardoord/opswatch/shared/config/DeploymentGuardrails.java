@@ -67,6 +67,20 @@ public class DeploymentGuardrails implements SmartInitializingSingleton {
             }
         }
 
+        // Every instance sends emails (the registration, the notices), so the transport needs its server and sender.
+        // The binding of MailProperties would also fail, but only with a message about one property of the bean
+        for (String required : List.of("spring.mail.host", "opswatch.mail.from")) {
+            if (!StringUtils.hasText(environment.getProperty(required))) {
+                violations.add(required + " must be set");
+            }
+        }
+
+        // The link of an account email carries a token in its fragment: only over TLS. Empty means no link
+        String webBaseUrl = environment.getProperty("opswatch.web.base-url", "");
+        if (StringUtils.hasText(webBaseUrl) && !webBaseUrl.startsWith("https://")) {
+            violations.add("opswatch.web.base-url must be an https URL when it is set");
+        }
+
         // The rate limits key on the client address. With "framework" any client could choose it in X-Forwarded-For,
         // and with Tomcat's default proxies any private address could, including every other container of the host
         String forwardHeaders = environment.getProperty("server.forward-headers-strategy", "");
