@@ -1,4 +1,21 @@
 # Perfil de los tests automáticos (docs/devops/environments.md#perfiles). Solo las diferencias con application.yml.
+spring:
+  mail:
+    # Obligatorio en todos los entornos (OW-037). @IntegrationTest lo sustituye por el GreenMail de TestMailServer; los
+    # contextos que no lo importan (los @ApplicationModuleTest) no envían nada
+    host: 127.0.0.1
+    port: 1
+    properties:
+      # Sin estas dos Jakarta Mail resuelve el nombre de la máquina: para el EHLO y para el sufijo del Message-ID
+      # (InternetAddress.getLocalAddress). En esta máquina de desarrollo cada resolución tarda segundos. GreenMail no
+      # mira ni uno ni otro
+      "[mail.smtp.localhost]": localhost
+      "[mail.from]": alerts@opswatch.test
+logging:
+  level:
+    # GreenMail escribe «Created user login <email> with password <email>» en INFO al recibir el primer mensaje de cada
+    # destinatario: los tests que comprueban que un log no lleva el email lo verían como una fuga de la aplicación
+    com.icegreen.greenmail: WARN
 opswatch:
   security:
     password:
@@ -13,6 +30,9 @@ opswatch:
       login-per-email: 100000/1m
       register-per-ip: 100000/1m
       refresh-per-ip: 100000/1m
+      verify-email-per-ip: 100000/1m
+      resend-verification-per-ip: 100000/1h
+      resend-verification-per-email: 100000/1h
   monitoring:
     engine:
       # Sin motor en el contexto compartido: haría peticiones reales por cada monitor que crean los tests (el DNS falso
@@ -23,5 +43,11 @@ opswatch:
       # Sin worker en el contexto compartido: enviaría las entregas que crean los incidentes de los demás tests. Los tests
       # de entrega construyen el suyo contra GreenMail (OW-036)
       enabled: false
-    email:
-      from: "OpsWatch <alerts@opswatch.test>"
+  mail:
+    # El remitente de todos los emails (OW-037). Obligatorio en todos los entornos
+    from: "OpsWatch <alerts@opswatch.test>"
+  events:
+    retry:
+      # Sin reintento en el contexto compartido: reenviaría las publicaciones fallidas que dejan otros tests en la base
+      # compartida. EventPublicationRetryJobIT construye el suyo
+      enabled: false

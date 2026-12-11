@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.ricardoord.opswatch.shared.error.RateLimitExceededException;
 import io.github.ricardoord.opswatch.shared.ratelimit.RateLimit;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -31,7 +35,10 @@ class AuthRateLimiterTest {
                     RateLimit.valueOf("5/1m"),
                     RateLimit.valueOf("5/1h"),
                     RateLimit.valueOf("30/1m"),
-                    RateLimit.valueOf("5/15m")),
+                    RateLimit.valueOf("5/15m"),
+                    RateLimit.valueOf("10/1m"),
+                    RateLimit.valueOf("5/1h"),
+                    RateLimit.valueOf("3/1h")),
             clock);
 
     @Test
@@ -98,6 +105,61 @@ class AuthRateLimiterTest {
         // A token every 3 minutes
         assertRejected(() -> limiter.checkPasswordChange(user, "198.51.100.1"), 180);
         assertAllowed(() -> limiter.checkPasswordChange(UUID.randomUUID(), ADDRESS));
+    }
+
+    @Test
+    void theEleventhEmailVerificationInAMinuteFromOneAddressIsRejected() {
+        for (int i = 0; i < 10; i++) {
+            limiter.checkVerifyEmail(ADDRESS);
+        }
+
+        assertRejected(() -> limiter.checkVerifyEmail(ADDRESS), 6);
+        assertAllowed(() -> limiter.checkVerifyEmail("198.51.100.1"));
+    }
+
+    @Test
+    void theSixthVerificationResendInAnHourFromOneAddressIsRejected() {
+        for (int i = 0; i < 5; i++) {
+            limiter.checkResendVerification(ADDRESS, "user" + i + "@example.com");
+        }
+
+        // A token every 12 minutes: 5 per hour
+        assertRejected(() -> limiter.checkResendVerification(ADDRESS, "another@example.com"), 720);
+        assertAllowed(() -> limiter.checkResendVerification("198.51.100.1", "another@example.com"));
+    }
+
+    @Test
+    void theFourthVerificationResendInAnHourForOneEmailIsRejectedFromAnyAddressAndInAnyCase(CapturedOutput output) {
+        for (int i = 0; i < 3; i++) {
+            limiter.checkResendVerification(
+                    "203.0.113." + i, i % 2 == 0 ? "victim@example.com" : "  VICTIM@Example.com ");
+        }
+
+        // The hash travels as a key-value pair of the event, which the plain console pattern does not print: read the
+        // event itself
+        Logger logger = (Logger) LoggerFactory.getLogger(AuthRateLimiter.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            // A token every 20 minutes: 3 per hour
+            assertRejected(() -> limiter.checkResendVerification("198.51.100.1", "Victim@example.com"), 1200);
+        } finally {
+            logger.detachAppender(events);
+        }
+
+        assertThat(events.list)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getKeyValuePairs())
+                        .anySatisfy(pair -> {
+                            assertThat(pair.key).isEqualTo("event.reason");
+                            assertThat(pair.value).isEqualTo("resend-verification-per-email");
+                        })
+                        .anySatisfy(pair -> {
+                            assertThat(pair.key).isEqualTo("user.email.hash");
+                            assertThat(pair.value).isEqualTo(EmailHash.of("victim@example.com"));
+                        }));
+        assertThat(output).contains("resend-verification-per-email").doesNotContain("victim@example.com");
     }
 
     @Test

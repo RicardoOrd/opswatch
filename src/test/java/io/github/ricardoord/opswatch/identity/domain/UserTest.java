@@ -113,6 +113,22 @@ class UserTest {
     }
 
     @Test
+    void startsWithoutAVerifiedEmail() {
+        assertThat(aUser().build().emailVerifiedAt()).isNull();
+    }
+
+    @Test
+    void verifiesTheEmailOnceAndKeepsTheFirstMoment() {
+        User user = aUser().build();
+
+        user.verifyEmail(LATER);
+        user.verifyEmail(Clock.fixed(Instant.parse("2026-10-01T12:00:00Z"), ZoneOffset.UTC));
+
+        assertThat(user.emailVerifiedAt()).isEqualTo(LATER.instant());
+        assertThat(user.updatedAt()).isEqualTo(LATER.instant());
+    }
+
+    @Test
     void usersWithTheSameIdAreEqual() {
         User user = aUser().build();
         User sameId = User.register(user.id(), "other@example.com", "Other", "{bcrypt}hash", Clock.systemUTC());

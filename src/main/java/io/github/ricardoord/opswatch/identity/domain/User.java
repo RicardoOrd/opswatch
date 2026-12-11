@@ -110,6 +110,15 @@ public class User {
         this.updatedAt = now(clock);
     }
 
+    /** The owner proved that they control the email. Idempotent: a second call keeps the first moment. */
+    public void verifyEmail(Clock clock) {
+        if (emailVerifiedAt == null) {
+            Instant now = now(clock);
+            this.emailVerifiedAt = now;
+            this.updatedAt = now;
+        }
+    }
+
     /** PostgreSQL keeps microseconds: truncating here makes the returned value match what a later read returns. */
     private static Instant now(Clock clock) {
         return clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -153,6 +162,11 @@ public class User {
 
     public UserStatus status() {
         return status;
+    }
+
+    /** Null until the owner verifies the email (OW-037). */
+    public @Nullable Instant emailVerifiedAt() {
+        return emailVerifiedAt;
     }
 
     public Instant createdAt() {

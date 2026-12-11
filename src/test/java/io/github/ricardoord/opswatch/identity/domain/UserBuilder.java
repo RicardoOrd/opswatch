@@ -23,6 +23,7 @@ public final class UserBuilder {
     private String displayName = "Ana";
     private String passwordHash = "{bcrypt}$2a$04$not.a.real.hash.only.test.data";
     private UserStatus status = UserStatus.ACTIVE;
+    private boolean verified = false;
 
     private UserBuilder() {}
 
@@ -49,6 +50,12 @@ public final class UserBuilder {
         return this;
     }
 
+    /** Accounts start without a verified email, as a registration leaves them. */
+    public UserBuilder verified() {
+        this.verified = true;
+        return this;
+    }
+
     public UserBuilder disabled() {
         this.status = UserStatus.DISABLED;
         return this;
@@ -58,6 +65,9 @@ public final class UserBuilder {
         User user = User.register(id, email, displayName, passwordHash, CLOCK);
         // No use case disables an account yet: the field is set directly
         ReflectionTestUtils.setField(user, "status", status);
+        if (verified) {
+            user.verifyEmail(CLOCK);
+        }
         return user;
     }
 }

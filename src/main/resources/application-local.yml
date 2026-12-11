@@ -14,11 +14,16 @@ spring:
     url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/${POSTGRES_DB:opswatch}
     username: ${POSTGRES_USER:opswatch}
     password: ${POSTGRES_PASSWORD}
-  # Mailpit de Compose (docker compose --profile mail up -d): los emails se ven en http://localhost:8025. Sin él, las
-  # entregas fallan y se reintentan
+  # Mailpit de Compose (docker compose --profile mail up -d): los emails se ven en http://localhost:8025. Sin él, los
+  # emails fallan: las entregas y los emails de cuenta se reintentan
   mail:
     host: localhost
     port: 1025
+    properties:
+      # JavaMail pone el nombre de la máquina en el EHLO y en el Message-ID, y en Windows resolverlo tarda segundos:
+      # cada email llegaba a Mailpit unos 14 s tarde. Mailpit no mira ninguno de los dos (como GreenMail en los tests)
+      "[mail.smtp.localhost]": localhost
+      "[mail.from]": alerts@opswatch.test
 
 opswatch:
   security:
@@ -30,9 +35,8 @@ opswatch:
       keys:
         "0": ${encryption-dev-key}
       active-key-id: 0
-  notification:
-    email:
-      from: "OpsWatch <alerts@opswatch.test>"
+  mail:
+    from: "OpsWatch <alerts@opswatch.test>"
 
 logging:
   level:

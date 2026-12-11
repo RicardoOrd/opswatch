@@ -37,6 +37,10 @@ import org.springframework.security.web.FilterChainProxy;
         properties = {
             "opswatch.monitoring.engine.enabled=false",
             "opswatch.notification.delivery.enabled=false",
+            // The retry would resubmit the failed publications of the shared database, as the engine would check
+            "opswatch.events.retry.enabled=false",
+            // Required in every environment (OW-037)
+            "opswatch.mail.from=OpsWatch <alerts@opswatch.test>",
             // An SMTP server that is not there: the application must stay healthy and ready without it
             "spring.mail.host=127.0.0.1",
             "spring.mail.port=1"

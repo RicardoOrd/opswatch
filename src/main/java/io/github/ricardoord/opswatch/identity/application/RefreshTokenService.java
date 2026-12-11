@@ -8,9 +8,6 @@ import io.github.ricardoord.opswatch.identity.domain.UserRepository;
 import io.github.ricardoord.opswatch.identity.domain.UserStatus;
 import io.github.ricardoord.opswatch.identity.security.RefreshTokenProperties;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -117,11 +114,7 @@ public class RefreshTokenService {
 
     /** The stored form of a token value. */
     static byte[] hash(String value) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is always available", ex);
-        }
+        return TokenHash.sha256(value);
     }
 
     private String newValue() {

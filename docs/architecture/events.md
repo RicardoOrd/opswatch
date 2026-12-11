@@ -1,6 +1,6 @@
 # Eventos internos
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
+Estado: diseño inicial · Última revisión: 2026-12-11 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
 
 ## 1. Para qué hay eventos
 
@@ -63,6 +63,16 @@ public record IncidentResolved(
         String monitorName, Instant openedAt, Instant resolvedAt, Resolution resolution) {}
 ```
 
+### `identity`
+
+```java
+public record VerificationEmailRequested(UUID userId) {}
+
+public record RegistrationAttemptedForExistingAccount(UUID userId) {}
+```
+
+Solo llevan el `userId`: ni el email, ni el token. El registro de eventos guarda una copia hasta que el listener completa, y ahí no deben quedar ni la dirección ni un secreto. El listener lee la cuenta al enviar y emite el token justo antes ([detalle](#identity-emails-de-cuenta-ow-037)).
+
 ### `organization`
 
 ```java
@@ -92,6 +102,8 @@ public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
 | `IncidentOpened` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Efecto lateral con I/O externo y reintentos |
 | `IncidentResolved` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Ídem |
 | `IncidentAcknowledged` | `incident` | — (Fase 8: tiempo real) | — | Se publica ya por consistencia del catálogo |
+| `VerificationEmailRequested` | `identity` (el registro con un email nuevo y `POST /auth/verify-email/resend`) | `identity` | **Asíncrono, después del commit, con registro** | El email no puede salir antes del commit ni hacer esperar a la petición, y un SMTP caído tiene que dejar la publicación `FAILED` para el reintento (OW-037) |
+| `RegistrationAttemptedForExistingAccount` | `identity` (el registro con un email ya registrado, como mucho uno por cuenta y hora) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño del email (OW-037) |
 | `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
 | `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
 
@@ -156,7 +168,12 @@ class IncidentEventsListener {
 
 - **Purga:** `EventPublicationPurgeJob` (en `shared.events`, con el cron de retención) llama a `CompletedEventPublications.deletePublicationsOlderThan`. En modo `archive`, Spring Modulith 2.1.1 lo ejecuta contra `event_publication_archive` y solo sobre filas completadas (comprobado en su código). Ningún proceso borra de `event_publication`: lo que hay ahí es trabajo pendiente y no caduca. `EventPublicationPurgeJobIT` lo comprueba con una publicación pendiente de hace un año que sobrevive a la purga.
 - **Vigilancia:** `IncompleteEventPublicationsMonitor` cuenta las pendientes cada `opswatch.events.incomplete-check-interval` (30 s), publica el gauge `opswatch_event_publications_incomplete` y escribe un `WARN` (`event.action=event_publications.overdue`) mientras alguna lleve más de `opswatch.events.incomplete-alert-after` (15 min). Cuenta y fechas, nunca el payload.
-- **Reenvío al arrancar:** reenvía **todas** las pendientes, también las que otra instancia tenga en vuelo y las de un listener que ya no existe. Estas últimas Spring Modulith las deja como `FAILED` y lo registra como error: renombrar o borrar un listener con publicaciones pendientes exige migrarlas o completarlas antes.
+- **Reenvío al arrancar:** reenvía **todas** las pendientes, también las que otra instancia tenga en vuelo y las de un listener que ya no existe. Estas últimas Spring Modulith las deja como `FAILED` y lo registra como error: renombrar o borrar un listener con publicaciones pendientes exige migrarlas o completarlas antes. Este camino (`spring.modulith.events.republish-outstanding-events-on-restart`) no pasa por el job de reintento: no respeta las esperas, ni `max-attempts`, ni el lock, así que en cada arranque también reenvía las `FAILED` que agotaron sus intentos y las que otra instancia tenga en vuelo (`PROCESSING`). La entrega sigue siendo at-least-once y los listeners lo soportan: un email de cuenta repetido lleva otro token, que invalida el anterior.
+- **Reintento (OW-037):** `EventPublicationRetryJob` (en `shared.events`) reenvía las publicaciones `FAILED` con esperas crecientes, con `FailedEventPublications.resubmit(ResubmissionOptions)` de Spring Modulith 2.1.1. Corre en todas las instancias cada `opswatch.events.retry.interval` (1 min) y reenvía una publicación si tiene menos de `opswatch.events.retry.max-attempts` intentos (`completion_attempts`, que cuenta el original: 5 son cuatro reintentos) y su último intento (`last_resubmission_date`, que Spring Modulith fija a la fecha de publicación al guardarla y a la del reclamo en cada reenvío) es más antiguo que la espera que le toca, `opswatch.events.retry.backoff` (1 min, 5 min, 30 min y 2 h; la última vale para los intentos que sigan). Nunca reenvía una `PROCESSING` ni una `RESUBMITTED`: otra instancia, o este mismo proceso, la tiene en vuelo. Las que agotan los intentos se quedan en `event_publication` para el operador, con el `WARN` del monitor. `opswatch.events.retry.enabled=false` lo apaga (el perfil `test` lo hace).
+  - **Varias instancias:** el reclamo de Spring Modulith (`JdbcEventPublicationRepositoryV2.markResubmitted`: `UPDATE … SET status = 'RESUBMITTED', completion_attempts = completion_attempts + 1 … WHERE id = ? AND status != 'RESUBMITTED'`) es atómico mientras la publicación está `RESUBMITTED`, pero lee, filtra y reclama en pasos separados y no exige `status = 'FAILED'`: una instancia con una lectura anterior al reclamo de otra reenvía de nuevo una publicación que el listener ya dejó en `PROCESSING` o `FAILED`, sin esperar. Por eso cada ejecución toma el advisory lock `LockSpace.EVENT_PUBLICATION_RETRY` (4) durante toda la lectura, el filtro y los reclamos; la instancia que lo encuentra tomado se salta ese turno. Es un lock de transacción (`pg_try_advisory_xact_lock`) en una transacción propia, sobre una conexión que el job pide al pool y que nunca se asocia a la gestión de transacciones de Spring. Esa transacción solo retiene el lock, y los reclamos de Spring Modulith se confirman en sus propias conexiones. Al terminar la transacción se libera el lock, pase lo que pase. Un lock de sesión necesitaría un `unlock` explícito, y si fallara la conexión volvería al pool con el lock tomado: todas las instancias se saltarían el turno sin que nadie lo notara.
+  - **Límite de lectura:** Spring Modulith lee las `opswatch.events.retry.batch-size` (500) `FAILED` más antiguas **antes** del filtro del job, y las que agotaron los intentos cuentan: con más de ese número agotadas, las más nuevas no se reintentarían hasta que el operador las atienda.
+  - **Los listeners soportan el reenvío:** es el mismo caso que el reenvío al arrancar, y la entrega es at-least-once (los de `monitoring` y `notification` son idempotentes, ver abajo).
+  - **Pruebas:** `EventPublicationRetryJobIT` (una reciente no se reenvía, una vencida sí, una `PROCESSING` nunca, una sin intentos se queda, dos ejecuciones a la vez reenvían una vez y una con el lock ajeno no hace nada) y `EventPublicationRetryJobTest` (las esperas y el filtro).
 
 La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 
@@ -168,6 +185,14 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Listener:** `IncidentEventsListener` escucha `IncidentOpened` e `IncidentResolved` y añade una entrega `PENDING` por canal habilitado de la organización que cubre el proyecto (los de todos los proyectos y los de ese). Toma los canales con `FOR KEY SHARE`: uno que se borra a la vez espera y borra sus entregas con él.
 - **Worker:** `DeliveryWorker` reclama con `FOR UPDATE OF d SKIP LOCKED`, cuenta el intento y aparta la entrega durante `opswatch.notification.delivery.lease`; envía cada una en un hilo virtual, fuera de toda transacción, y registra el resultado solo si la entrega sigue en ese intento. Lee el incidente con `IncidentDirectory`: la entrega no guarda el contenido.
 - **Pruebas:** `NotificationModuleIT` (`@ApplicationModuleTest` con `Scenario`, también el evento repetido), `DeliveryRestartIT` (reinicio con la publicación pendiente, como `ProjectCleanupRestartIT`) y `DeliveryWorkerIT` (de la caída del monitor al email, contra GreenMail).
+
+### `identity`: emails de cuenta (OW-037)
+
+- **Publicación.** `RegistrationService` publica dentro de la transacción del registro: `VerificationEmailRequested` con un email nuevo, y `RegistrationAttemptedForExistingAccount` con uno registrado. En el segundo caso solo si la escritura de `registration_notices` (`INSERT … ON CONFLICT (user_id) DO UPDATE … WHERE notified_at <= ahora − 1 h`) cambió la fila: la decisión de «un aviso por cuenta y hora» la toma la base, así que vale entre instancias y de dos peticiones simultáneas solo una publica. `EmailVerificationService.resend` publica el primero si la cuenta existe, está `ACTIVE` y sin verificar.
+- **Listener.** `AccountEmailListener` (`@ApplicationModuleListener`). El de verificación lee la cuenta, termina sin hacer nada si no existe, no está `ACTIVE` o ya está verificada, emite el token con `AccountTokens.issue` (su propia transacción corta, que invalida los anteriores) y envía el email. El del aviso solo envía. Si el envío falla, la excepción sube: la publicación queda `FAILED` y `EventPublicationRetryJob` la reenvía; el listener emite otro token, así que el del email que pudo salir antes deja de servir y solo cuenta el último.
+- **Sin transacción al enviar.** `@ApplicationModuleListener` envuelve el método en una transacción nueva; los dos métodos llevan además `@Transactional(propagation = NOT_SUPPORTED)`, que la quita: un intercambio SMTP dura segundos y no debe retener una conexión. El registro sigue funcionando porque cuelga del `@TransactionalEventListener` de la anotación.
+- **Cuidado al renombrar:** la clase o los métodos del listener forman su `listener_id`, y renombrarlos con publicaciones pendientes las deja `FAILED` sin listener.
+- **Pruebas:** `AccountEmailListenerIT` (las decisiones), `AccountEmailDeliveryIT` (después del commit, en otro hilo y sin transacción; con el SMTP caído el email llega en el reintento con otro token y el primero da `invalid-token`) y `RegistrationApiIT` (un aviso por hora, el token en ninguna tabla ni log).
 
 ## 5. Cuándo usar cada tipo de listener
 

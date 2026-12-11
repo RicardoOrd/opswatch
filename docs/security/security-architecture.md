@@ -126,7 +126,10 @@ sequenceDiagram
 | Credential stuffing desde una IP | Límite de 10 intentos por minuto por IP |
 | Enumeración de usuarios por el mensaje | El mismo `401 invalid-credentials` para un email inexistente y para una contraseña errónea |
 | Enumeración por tiempo de respuesta | Si el email no existe, se compara contra un hash bcrypt señuelo para igualar el tiempo |
-| Enumeración en el registro | V1 responde `409` si el email ya existe, con rate limit (5 registros por hora por IP). **Riesgo aceptado** hasta la Fase 5 (OW-037), cuando el registro responda siempre `202` y la cuenta tenga que verificar su email para iniciar sesión |
+| Enumeración en el registro | El registro responde siempre `202`, sin cuerpo ni `Location`, exista o no el email (OW-037, [T-06](threat-model.md)). Los dos caminos calculan el bcrypt de la contraseña recibida, y los emails salen después del commit. La diferencia de milisegundos en las escrituras es un residual aceptado en T-06. El dueño de un email registrado recibe un aviso, como mucho uno por hora y cuenta, decidido en la base de datos (`registration_notices`). Rate limit de 5 registros por hora por IP |
+| Enumeración en el login por una cuenta sin verificar | `403 email-not-verified` solo con la contraseña correcta; con una incorrecta, el `401` de siempre: quien no conoce la contraseña no averigua que la cuenta existe |
+| Enumeración en el reenvío de la verificación | `POST /auth/verify-email/resend` responde siempre `202` sin cuerpo y solo envía a una cuenta activa sin verificar. Límites de 5 por hora por IP y 3 por hora por email. Residual aceptado: la diferencia de tiempo de un `INSERT` (milisegundos) |
+| Acceso de una cuenta cuyo email no es de quien la creó | El login exige el email verificado. El token de verificación (`ovt_…`, 256 bits, de un solo uso, 24 h) solo existe en memoria y en el email: la base guarda su SHA-256 y el evento solo el `userId`. Un token nuevo invalida los anteriores |
 | Bloqueo de cuenta como denegación de servicio | No se bloquean cuentas: se limita la tasa. Un atacante no puede dejar fuera a la víctima |
 | Robo del refresh token | Rotación, detección de reutilización (revoca la familia), `HttpOnly` y `Secure` |
 
@@ -232,6 +235,8 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/auth/login` | 10/min y 5/min | IP y email |
 | `POST /api/v1/auth/register` | 5/hora | IP |
 | `POST /api/v1/auth/refresh` | 30/min | IP |
+| `POST /api/v1/auth/verify-email` | 10/min | IP |
+| `POST /api/v1/auth/verify-email/resend` | 5/hora y 3/hora | IP y email |
 | `POST /api/v1/me/password` | 5 cada 15 min | usuario |
 | Resto de la API autenticada | 300/min (Fase 5) | usuario |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |

@@ -21,6 +21,9 @@ class RateLimitPropertiesTest {
         assertThat(properties.registerPerIp()).isEqualTo(RateLimit.valueOf("5/1h"));
         assertThat(properties.refreshPerIp()).isEqualTo(RateLimit.valueOf("30/1m"));
         assertThat(properties.passwordChangePerUser()).isEqualTo(RateLimit.valueOf("5/15m"));
+        assertThat(properties.verifyEmailPerIp()).isEqualTo(RateLimit.valueOf("10/1m"));
+        assertThat(properties.resendVerificationPerIp()).isEqualTo(RateLimit.valueOf("5/1h"));
+        assertThat(properties.resendVerificationPerEmail()).isEqualTo(RateLimit.valueOf("3/1h"));
     }
 
     @Test
