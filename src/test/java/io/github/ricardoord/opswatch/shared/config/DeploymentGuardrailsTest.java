@@ -16,6 +16,8 @@ class DeploymentGuardrailsTest {
         "opswatch.security.jwt.issuer=https://opswatch.example.com",
         "server.forward-headers-strategy=native",
         "server.tomcat.remoteip.internal-proxies=172.30.0.2/32",
+        "spring.mail.host=smtp.example.com",
+        "opswatch.mail.from=OpsWatch <alerts@example.com>",
     };
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner().withBean(DeploymentGuardrails.class);
@@ -59,6 +61,36 @@ class DeploymentGuardrailsTest {
                 .run(context -> assertThat(context.getStartupFailure())
                         .hasMessageContaining("spring.datasource.url must be set")
                         .hasMessageContaining("spring.datasource.password must be set"));
+    }
+
+    @Test
+    void requiresTheMailServerAndTheSender() {
+        // Every instance sends emails: without them the registration could not reach anyone
+        production()
+                .withPropertyValues("springdoc.swagger-ui.enabled=false")
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasMessageContaining("spring.mail.host must be set")
+                        .hasMessageContaining("opswatch.mail.from must be set"));
+    }
+
+    @Test
+    void acceptsNoWebBaseUrlOrAnHttpsOne() {
+        production()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues("springdoc.swagger-ui.enabled=false", "opswatch.web.base-url=")
+                .run(context -> assertThat(context).hasNotFailed());
+        production()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues(
+                        "springdoc.swagger-ui.enabled=false", "opswatch.web.base-url=https://opswatch.example.com")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    void requiresAnHttpsWebBaseUrlWhenItIsSet() {
+        // The link of an account email carries a token in its fragment
+        assertFailsWith(
+                "opswatch.web.base-url must be an https URL", "opswatch.web.base-url=http://opswatch.example.com");
     }
 
     @Test

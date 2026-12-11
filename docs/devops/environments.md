@@ -134,7 +134,7 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 
 | Propiedad | Por defecto |
 |---|---|
-| `opswatch.notification.delivery.enabled` | `true`. `false` en el perfil `test` (el contexto compartido enviaría las entregas de los demás tests) y en una instancia que solo sirva la API. Sin worker no hay `EmailSender`, y no se exigen `email.from` ni `spring.mail.host` (OW-036) |
+| `opswatch.notification.delivery.enabled` | `true`. `false` en el perfil `test` (el contexto compartido enviaría las entregas de los demás tests) y en una instancia que solo sirva la API. Sin worker no hay `EmailSender`; el transporte de email sí existe en toda instancia ([Correo](#correo), OW-037) |
 | `opswatch.notification.delivery.poll-interval` | `5s` |
 | `opswatch.notification.delivery.batch-size` | `50` |
 | `opswatch.notification.delivery.max-attempts` | `6` |
@@ -143,7 +143,15 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.notification.webhook.timeout` | `5s`, sobre el envío entero: conectar, TLS, enviar y recibir el código. Un receptor más lento es un intento fallido (T-33, OW-043) |
 | `opswatch.notification.webhook.user-agent` | `OpsWatch-Webhook/<versión del pom> (+https://github.com/RicardoOrd/opswatch)`. En `application.yml`: Maven pone la versión al copiar los recursos. No puede quedar vacío (OW-043) |
 | `opswatch.notification.test.rate-limit` | `5/1m` por canal |
-| `opswatch.notification.email.from` | Sin valor por defecto: **obligatoria** con el worker activo. Admite nombre (`OpsWatch <alerts@example.com>`). `local` y `test` usan `OpsWatch <alerts@opswatch.test>` (OW-036) |
+
+### Correo
+
+El transporte SMTP es de `shared.mail` y existe en **toda** instancia, con o sin el worker de entregas: el registro y los emails de cuenta lo usan (OW-037). Las plantillas son de cada módulo.
+
+| Propiedad | Por defecto |
+|---|---|
+| `opswatch.mail.from` | Sin valor por defecto: **obligatoria en todos los entornos** (OW-037). Admite nombre (`OpsWatch <alerts@example.com>`). `local` y `test` usan `OpsWatch <alerts@opswatch.test>`. En `staging` y `production`, sin ella la aplicación no arranca |
+| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta (`<base-url>/verify-email#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. En `staging` y `production`, si está puesta, empieza por `https://` |
 | `spring.mail.*` | Según el entorno (host, puerto, usuario, contraseña **secreta**, STARTTLS). En `local`, el Mailpit de Compose (`localhost:1025`; el servicio `app` usa `SPRING_MAIL_HOST=mailpit`) |
 | `spring.mail.properties.mail.smtp.connectiontimeout`, `timeout`, `writetimeout` | `5000`, `10000` y `10000` ms. Jakarta Mail espera sin límite si no se fijan (T-33, OW-036) |
 | `management.health.mail.enabled` | `false`: un SMTP caído no tiene que tumbar la readiness, las entregas lo reintentan (OW-036) |
@@ -154,6 +162,11 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 |---|---|---|
 | `opswatch.events.incomplete-check-interval` | `30s` | Cada cuánto se recalcula `opswatch_event_publications_incomplete` |
 | `opswatch.events.incomplete-alert-after` | `15m` | Una publicación pendiente durante más tiempo produce un `WARN` en cada comprobación |
+| `opswatch.events.retry.enabled` | `true` | `false` en el perfil `test` (el contexto compartido reenviaría las publicaciones fallidas que dejan otros tests) y en `ApplicationStartupIT` |
+| `opswatch.events.retry.interval` | `1m` | Cada cuánto corre `EventPublicationRetryJob` ([reintento](../architecture/events.md#4-semántica-transaccional)) |
+| `opswatch.events.retry.backoff` | `1m,5m,30m,2h` | Lo que espera una publicación `FAILED` antes del intento siguiente: la primera tras el intento original, la segunda tras el primer reintento y así; la última vale para los que sigan |
+| `opswatch.events.retry.max-attempts` | `5` | Intentos en total, el original incluido (`completion_attempts`): cuatro reintentos. Con 5 se queda para el operador |
+| `opswatch.events.retry.batch-size` | `500` | Cuántas `FAILED` (las más antiguas) mira cada ejecución. Las que agotaron los intentos cuentan: con más que este número, las nuevas no se reintentan |
 
 ### Retención
 
@@ -210,6 +223,8 @@ Con el perfil `staging` o `production`, la aplicación falla al arrancar si:
 - `opswatch.security.password.bcrypt-strength` es menor que 12 (el coste 4 del perfil `test` nunca llega a un despliegue);
 - `opswatch.security.jwt.issuer` no es una URL `https`;
 - `server.forward-headers-strategy` no es `native`, o `server.tomcat.remoteip.internal-proxies` no es un CIDR: sin ellos, el rate limiting vería una IP que el cliente puede elegir;
+- falta `spring.mail.host` u `opswatch.mail.from`: cada instancia envía emails (OW-037);
+- `opswatch.web.base-url` está puesta y no empieza por `https://`: el enlace de un email de cuenta lleva un token;
 - Swagger UI está activado en `production` sin la propiedad explícita que lo permite (`opswatch.api.docs-public=true`).
 
 En **cualquier** perfil, también en `local`, la aplicación no arranca sin `opswatch.security.jwt.private-key` ni `opswatch.security.jwt.issuer`, ni con una clave RSA de menos de 2048 bits (validación de `JwtProperties` y `JwtKeys`, OW-013). Lo mismo con la clave de cifrado (OW-022): sin la clave de `opswatch.security.encryption.active-key-id`, con una clave que no mida 32 bytes o con un id fuera de 0 a 255, no arranca. El mensaje nombra la propiedad, nunca la clave. Se comprueba al construir `SecretCipher` y no al enlazar las propiedades: un fallo de enlace lo informa Spring Boot con el valor de la última propiedad enlazada, que sería una clave.

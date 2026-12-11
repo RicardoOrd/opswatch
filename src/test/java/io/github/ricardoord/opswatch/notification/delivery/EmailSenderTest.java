@@ -8,6 +8,8 @@ import com.icegreen.greenmail.util.ServerSetupTest;
 import io.github.ricardoord.opswatch.incident.IncidentSummary;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfig;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryEventType;
+import io.github.ricardoord.opswatch.shared.mail.MailProperties;
+import io.github.ricardoord.opswatch.shared.mail.SmtpMailTransport;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
 import jakarta.mail.Address;
 import jakarta.mail.AuthenticationFailedException;
@@ -51,11 +53,7 @@ class EmailSenderTest {
 
     @BeforeEach
     void startSending() {
-        sender = new EmailSender(
-                mailSender(SMTP.getSmtp().getPort()),
-                new EmailTemplates(),
-                new EmailProperties("OpsWatch <alerts@opswatch.test>"),
-                new MutableClock(NOW));
+        sender = emailSender(mailSender(SMTP.getSmtp().getPort()), "OpsWatch <alerts@opswatch.test>");
     }
 
     @Test
@@ -102,8 +100,7 @@ class EmailSenderTest {
         JavaMailSenderImpl closed = mailSender(SMTP.getSmtp().getPort());
         SMTP.stop();
         try {
-            EmailSender down = new EmailSender(
-                    closed, new EmailTemplates(), new EmailProperties("alerts@opswatch.test"), new MutableClock(NOW));
+            EmailSender down = emailSender(closed, "alerts@opswatch.test");
 
             assertThatThrownBy(() -> down.send(opened("Payments API"), RECIPIENTS))
                     .isInstanceOfSatisfying(
@@ -144,6 +141,11 @@ class EmailSenderTest {
         assertThat(reason)
                 .isEqualTo("SMTP server rejected the message or a recipient")
                 .doesNotContain("oncall");
+    }
+
+    private static EmailSender emailSender(JavaMailSenderImpl mail, String from) {
+        return new EmailSender(
+                new SmtpMailTransport(mail, new MailProperties(from), new MutableClock(NOW)), new EmailTemplates());
     }
 
     private static Notice opened(String monitorName) {

@@ -2,6 +2,7 @@ package io.github.ricardoord.opswatch.notification.delivery;
 
 import io.github.ricardoord.opswatch.incident.IncidentSummary;
 import io.github.ricardoord.opswatch.incident.Resolution;
+import io.github.ricardoord.opswatch.shared.mail.MailTemplateEngines;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -10,17 +11,14 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 import org.thymeleaf.TemplateEngine;
 import org.thymeleaf.context.Context;
-import org.thymeleaf.templatemode.TemplateMode;
-import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver;
 
 /**
- * Renders a notice as an email, in text and in HTML, with the templates of {@code notification/email/}. Thymeleaf core
- * with an engine of its own: no starter, no {@code ViewResolver}, nothing of the web layer.
+ * Renders a notice as an email, in text and in HTML, with the templates of {@code notification/email/} and the engine of
+ * {@link MailTemplateEngines}.
  *
  * <p>The HTML templates write every value with {@code th:text}, which escapes it (T-34): a monitor name is typed by a
  * user. The subject is a header, so it never keeps a line break or another control character.
@@ -41,9 +39,7 @@ class EmailTemplates {
     private final TemplateEngine engine;
 
     EmailTemplates() {
-        this.engine = new TemplateEngine();
-        engine.addTemplateResolver(resolver(TemplateMode.HTML, ".html", 1));
-        engine.addTemplateResolver(resolver(TemplateMode.TEXT, ".txt", 2));
+        this.engine = MailTemplateEngines.forLocation(LOCATION);
     }
 
     EmailContent render(Notice notice) {
@@ -122,17 +118,6 @@ class EmailTemplates {
             return minutes + " min " + rest + " s";
         }
         return rest + " s";
-    }
-
-    private static ClassLoaderTemplateResolver resolver(TemplateMode mode, String suffix, int order) {
-        ClassLoaderTemplateResolver resolver = new ClassLoaderTemplateResolver(EmailTemplates.class.getClassLoader());
-        resolver.setPrefix(LOCATION);
-        resolver.setTemplateMode(mode);
-        resolver.setResolvablePatterns(Set.of("*" + suffix));
-        resolver.setCharacterEncoding("UTF-8");
-        resolver.setCacheable(true);
-        resolver.setOrder(order);
-        return resolver;
     }
 
     /** @param text and {@code html} are the same message, for the client to pick */

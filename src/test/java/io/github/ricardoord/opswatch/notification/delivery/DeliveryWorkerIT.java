@@ -24,6 +24,8 @@ import io.github.ricardoord.opswatch.notification.domain.ClaimedDelivery;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryEventType;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryQueue;
 import io.github.ricardoord.opswatch.notification.domain.NotificationChannelRepository;
+import io.github.ricardoord.opswatch.shared.mail.MailProperties;
+import io.github.ricardoord.opswatch.shared.mail.SmtpMailTransport;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -135,7 +137,8 @@ class DeliveryWorkerIT {
         smtp.start();
         rows = new NotificationRows(jdbc);
         EmailSender sender = new EmailSender(
-                mailSender(), new EmailTemplates(), new EmailProperties("OpsWatch <alerts@opswatch.test>"), clock);
+                new SmtpMailTransport(mailSender(), new MailProperties("OpsWatch <alerts@opswatch.test>"), clock),
+                new EmailTemplates());
         worker = new DeliveryWorker(
                 queue, channels, configs, incidents, List.of(sender), PROPERTIES, transactions, meters, clock);
     }
