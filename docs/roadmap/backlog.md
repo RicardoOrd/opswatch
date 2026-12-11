@@ -1163,39 +1163,57 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** `security-architecture.md` dice qué lista se usa, cómo se regenera y cuánto ocupa; el catálogo de endpoints recoge `common-password`.
 
 ### OW-037 · Emails de cuenta, verificación de email y registro sin enumeración
-`feature` `security` `architecture` · P1 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`feature` `security` `architecture` · P1 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
 - **Context:** T-06 ([threat model](../security/threat-model.md)). El registro responde `409` a un email registrado, y el login acepta cualquier cuenta `ACTIVE`, verificada o no. El envío de emails vive en `notification.delivery`, y `identity` no puede depender de `notification` ([módulos](../architecture/modules.md#4-reglas-de-dependencia)). OW-047, OW-038 y OW-046 reutilizan lo que construye esta issue.
 - **Objective:** un registro que responde igual exista o no el email, cuentas que no inician sesión hasta verificar su email, y la infraestructura para enviar emails de cuenta.
 - **Tasks:**
   - **`shared.mail`** (decisión de Ricardo del 2026-10-12):
-    - [ ] el transporte sale de `EmailSender` a `shared.mail`: mensaje multipart, `From` (`opswatch.mail.from`, que sustituye a `opswatch.notification.email.from`), `Auto-Submitted`, envío y la clasificación de errores sin destinatarios. `EmailSender` lo usa sin cambiar de comportamiento: sus tests pasan sin tocar sus casos;
-    - [ ] las plantillas siguen siendo de cada módulo, con Thymeleaf como en OW-036;
-    - [ ] el transporte existe en toda instancia, no solo con el worker de entregas: el registro envía emails. `spring.mail.host` y `opswatch.mail.from` pasan a ser obligatorias siempre, y `DeploymentGuardrails` lo comprueba en `staging` y `production`.
+    - [x] el transporte sale de `EmailSender` a `shared.mail`: mensaje multipart, `From` (`opswatch.mail.from`, que sustituye a `opswatch.notification.email.from`), `Auto-Submitted`, envío y la clasificación de errores sin destinatarios. `EmailSender` lo usa sin cambiar de comportamiento: sus tests pasan sin tocar sus casos;
+    - [x] las plantillas siguen siendo de cada módulo, con Thymeleaf como en OW-036;
+    - [x] el transporte existe en toda instancia, no solo con el worker de entregas: el registro envía emails. `spring.mail.host` y `opswatch.mail.from` pasan a ser obligatorias siempre, y `DeploymentGuardrails` lo comprueba en `staging` y `production`.
   - **Reintento de las publicaciones fallidas** (`shared.events`):
-    - [ ] `EventPublicationRetryJob` reenvía con `IncompleteEventPublications` las publicaciones `FAILED` con menos de `opswatch.events.retry.max-attempts` intentos (`completion_attempts`), cuando su último intento es más antiguo que la espera que les toca (1 min, 5 min, 30 min y 2 h por defecto). Las que agotan los intentos se quedan para el operador, con el aviso de `IncompleteEventPublicationsMonitor`;
-    - [ ] nunca reenvía una publicación `PROCESSING`: puede tenerla en vuelo otra instancia;
-    - [ ] vale para todos los listeners asíncronos: comprobar que los de `monitoring` y `notification` soportan un reenvío (borran monitor a monitor y crean entregas con `ON CONFLICT`).
+    - [x] `EventPublicationRetryJob` reenvía con `FailedEventPublications` las publicaciones `FAILED` con menos de `opswatch.events.retry.max-attempts` intentos (`completion_attempts`), cuando su último intento es más antiguo que la espera que les toca (1 min, 5 min, 30 min y 2 h por defecto). Las que agotan los intentos se quedan para el operador, con el aviso de `IncompleteEventPublicationsMonitor`;
+    - [x] nunca reenvía una publicación `PROCESSING`: puede tenerla en vuelo otra instancia;
+    - [x] vale para todos los listeners asíncronos: comprobar que los de `monitoring` y `notification` soportan un reenvío (borran monitor a monitor y crean entregas con `ON CONFLICT`).
   - **Tokens de un solo uso** (`identity`):
-    - [ ] migración `identity_create_account_tokens`: `id`, `user_id`, `purpose` (`VERIFY_EMAIL`, `RESET_PASSWORD`), `token_hash` (SHA-256, único), `created_at`, `expires_at` y `used_at`;
-    - [ ] 32 bytes de `SecureRandom` en Base64URL, con un prefijo por propósito (`ovt_` y `ort_`) para que un escáner de secretos los reconozca. Solo se guarda el hash. Un token nuevo invalida los anteriores sin usar del mismo propósito, y uno usado, caducado o invalidado da el mismo `400 invalid-token`;
-    - [ ] el de verificación caduca a las 24 h (`opswatch.identity.tokens.verify-email-ttl`). La purga diaria borra los usados o caducados hace más de 7 días.
+    - [x] migración `identity_create_account_tokens`: `id`, `user_id`, `purpose` (`VERIFY_EMAIL`, `RESET_PASSWORD`), `token_hash` (SHA-256, único), `created_at`, `expires_at` y `used_at`;
+    - [x] 32 bytes de `SecureRandom` en Base64URL, con un prefijo por propósito (`ovt_` y `ort_`) para que un escáner de secretos los reconozca. Solo se guarda el hash. Un token nuevo invalida los anteriores sin usar del mismo propósito, y uno usado, caducado o invalidado da el mismo `400 invalid-token`;
+    - [x] el de verificación caduca a las 24 h (`opswatch.identity.tokens.verify-email-ttl`). La purga diaria borra los usados o caducados hace más de 7 días.
   - **Registro sin enumeración:**
-    - [ ] `POST /api/v1/auth/register` responde **siempre** `202`, sin cuerpo y sin `Location`, exista o no el email. **Cambio incompatible** con la v0.4.0, que daba `201` con la cuenta o `409`: va en la nota de la release;
-    - [ ] con un email nuevo, crea la cuenta sin verificar y publica `VerificationEmailRequested` en la misma transacción;
-    - [ ] con un email registrado, no toca la cuenta y publica `RegistrationAttemptedForExistingAccount`. La cuenta recibe un aviso: alguien intentó registrarse con su email, y si fue ella puede iniciar sesión o restablecer la contraseña. Como mucho, un aviso por cuenta y hora;
-    - [ ] los dos caminos tardan lo mismo: el del email registrado también calcula el bcrypt de la contraseña recibida, y ningún email sale antes del commit;
-    - [ ] dos registros simultáneos con el mismo email acaban como el del email registrado: `202`.
+    - [x] `POST /api/v1/auth/register` responde **siempre** `202`, sin cuerpo y sin `Location`, exista o no el email. **Cambio incompatible** con la v0.4.0, que daba `201` con la cuenta o `409`: va en la nota de la release;
+    - [x] con un email nuevo, crea la cuenta sin verificar y publica `VerificationEmailRequested` en la misma transacción;
+    - [x] con un email registrado, no toca la cuenta y publica `RegistrationAttemptedForExistingAccount`. La cuenta recibe un aviso: alguien intentó registrarse con su email, y si fue ella puede iniciar sesión o restablecer la contraseña. Como mucho, un aviso por cuenta y hora;
+    - [x] los dos caminos tardan lo mismo: el del email registrado también calcula el bcrypt de la contraseña recibida, y ningún email sale antes del commit;
+    - [x] dos registros simultáneos con el mismo email acaban como el del email registrado: `202`.
   - **Verificación:**
-    - [ ] listener `@ApplicationModuleListener` de `VerificationEmailRequested` en `identity`: guarda el token nuevo en una transacción corta y envía el email fuera de ella. Si el envío falla, lanza: la publicación queda `FAILED` y el reintento manda otro email con otro token;
-    - [ ] el email trae el token y explica cómo usarlo (`POST /api/v1/auth/verify-email`). Con `opswatch.web.base-url`, añade el enlace `<base-url>/verify-email#token=<token>` (decisión de Ricardo del 2026-10-12);
-    - [ ] `POST /api/v1/auth/verify-email` con `{ "token": "…" }` → `204` y `email_verified_at`; un token inválido da `400 invalid-token`. Público, con límite por IP;
-    - [ ] `POST /api/v1/auth/verify-email/resend` con `{ "email": "…" }` → siempre `202`. Solo envía si la cuenta existe y no está verificada. Límite por IP y por email;
-    - [ ] login: con la contraseña correcta y el email sin verificar, `403 email-not-verified`, sin tokens (decisión de Ricardo del 2026-10-12). Con la contraseña incorrecta, el `401` de siempre: solo quien conoce la contraseña sabe que la cuenta existe;
-    - [ ] la migración pone `email_verified_at = created_at` en las cuentas que ya existen.
-  - [ ] Límites nuevos en `RateLimitProperties` y en la tabla de [rate limiting](../security/security-architecture.md#8-rate-limiting) (valores de partida: verificación 10/min por IP; reenvío 5/h por IP y 3/h por email).
-  - [ ] Eventos de seguridad del registro, la verificación y el reenvío, con `EmailHash` en lugar del email.
-  - [ ] Filas nuevas en `EndpointAuthorizationMatrixIT`.
+    - [x] listener `@ApplicationModuleListener` de `VerificationEmailRequested` en `identity`: guarda el token nuevo en una transacción corta y envía el email fuera de ella. Si el envío falla, lanza: la publicación queda `FAILED` y el reintento manda otro email con otro token;
+    - [x] el email trae el token y explica cómo usarlo (`POST /api/v1/auth/verify-email`). Con `opswatch.web.base-url`, añade el enlace `<base-url>/verify-email#token=<token>` (decisión de Ricardo del 2026-10-12);
+    - [x] `POST /api/v1/auth/verify-email` con `{ "token": "…" }` → `204` y `email_verified_at`; un token inválido da `400 invalid-token`. Público, con límite por IP;
+    - [x] `POST /api/v1/auth/verify-email/resend` con `{ "email": "…" }` → siempre `202`. Solo envía si la cuenta existe y no está verificada. Límite por IP y por email;
+    - [x] login: con la contraseña correcta y el email sin verificar, `403 email-not-verified`, sin tokens (decisión de Ricardo del 2026-10-12). Con la contraseña incorrecta, el `401` de siempre: solo quien conoce la contraseña sabe que la cuenta existe;
+    - [x] la migración pone `email_verified_at = created_at` en las cuentas que ya existen.
+  - [x] Límites nuevos en `RateLimitProperties` y en la tabla de [rate limiting](../security/security-architecture.md#8-rate-limiting) (valores de partida: verificación 10/min por IP; reenvío 5/h por IP y 3/h por email).
+  - [x] Eventos de seguridad del registro, la verificación y el reenvío, con `EmailHash` en lugar del email.
+  - [x] Filas nuevas en `EndpointAuthorizationMatrixIT`.
+  - **Decisiones de la implementación:**
+    - **`FailedEventPublications.resubmit(ResubmissionOptions)` y no `IncompleteEventPublications`.** Es la API de Spring Modulith 2.x para reenviar solo las `FAILED`, con un filtro por publicación.
+      - Su reclamo (`JdbcEventPublicationRepositoryV2.markResubmitted`) usa `WHERE status != 'RESUBMITTED'`, no `= 'FAILED'`. Una instancia con una lectura vieja podría reclamar otra vez una publicación en vuelo.
+      - Por eso el job toma un advisory lock **de transacción** (`LockSpace.EVENT_PUBLICATION_RETRY`, 4). Va en una transacción propia, sobre una conexión que no gestiona Spring: los reclamos se confirman por su lado y el lock se suelta al cerrarla, sin un `unlock` que pueda fallar y dejarlo tomado. Así quedó tras la revisión; la primera versión usaba uno de sesión.
+      - El reenvío al arrancar (`republish-outstanding-events-on-restart`, de OW-034) no pasa por el job: no respeta las esperas, ni `max-attempts`, ni el lock. Es at-least-once y los listeners lo soportan.
+      - `opswatch.events.retry.batch-size` (500) existe porque Modulith lee las `FAILED` más antiguas con límite antes de filtrar.
+    - **Un aviso por cuenta y hora, en la transacción del registro:** tabla `registration_notices` y `INSERT … ON CONFLICT … DO UPDATE … WHERE notified_at <= now - 1h`. Solo se publica el evento si la fila cambia.
+      - No es una columna de `users`: `User` tiene `@Version` y Hibernate escribe todas sus columnas, así que un cambio de nombre en paralelo pisaría la marca.
+    - **Invalidar un token es caducarlo** (`expires_at = now`): da el mismo `invalid-token` y lo borra la purga.
+      - `consume` es un único `UPDATE … RETURNING`.
+      - `issue` serializa por la fila del usuario (`FOR NO KEY UPDATE`).
+    - **Los eventos solo llevan el `userId`.** El listener lee el email y genera el token al enviar, en su propia transacción corta, y envía con `@Transactional(propagation = NOT_SUPPORTED)`: el SMTP no retiene una conexión.
+    - **`opswatch.web.base-url` vive en `shared.web`**, porque la usarán también OW-047 y OW-038.
+    - **`opswatch.events.retry.enabled`:** `false` en el perfil `test` y en todo contexto de test sin ese perfil, como el motor y el worker.
+    - **Emails en inglés,** como los de notificaciones. El aviso a la cuenta existente no menciona el reset, que llega con OW-047.
+    - **El registro es un cambio incompatible con la v0.4.0** (`201`/`409` → `202`), igual que el paso de `opswatch.notification.email.from` a `opswatch.mail.from`: van en la nota de la release v0.5.0.
+    - **Sin convivencia con la v0.4.0 al desplegar:** V11 marca como verificadas las cuentas que existen al migrar. Una instancia v0.4.0 que siguiera registrando después dejaría cuentas sin verificar y sin email de verificación. Va en la nota de la release.
+    - **Una cuenta sin verificar que se vuelve a registrar** recibe el aviso de cuenta existente, no otro email de verificación. Si se lo mandara, alguien que creó la cuenta con un email ajeno y su propia contraseña conseguiría que la dueña del buzón la verificara (*pre-hijacking*). La salida segura es el reset de OW-047, que verifica el email y fija una contraseña nueva: OW-047 añade al aviso cómo restablecer la contraseña.
 - **Acceptance Criteria:**
   - el registro con un email nuevo y con uno registrado da la misma respuesta (estado, headers y cuerpo), y los dos calculan un bcrypt;
   - el email nuevo recibe un token con el que verifica la cuenta, y después inicia sesión. Antes de verificar, el login correcto da `403 email-not-verified` y el incorrecto `401`;
@@ -1227,6 +1245,7 @@ Huecos y contradicciones corregidos:
     - marca el token como usado, invalida los demás de reset, cambia el hash y **revoca todas las sesiones**, como OW-045;
     - si el email no estaba verificado, lo verifica: el reset demuestra que controla el buzón.
   - [ ] La cuenta recibe un aviso de que su contraseña cambió, sin token, tanto con el reset como con `POST /api/v1/me/password`.
+  - [ ] El aviso de registro con un email existente (`registration-attempt`, OW-037) explica cómo restablecer la contraseña: es la salida de una cuenta sin verificar sin abrir el *pre-hijacking* (ver las decisiones de OW-037).
   - [ ] Límites (valores de partida): la petición, 5/h por IP y 3/h por email; la confirmación, 10/min por IP.
   - [ ] Eventos de seguridad de la petición y del cambio, con `EmailHash`.
   - [ ] Filas nuevas en `EndpointAuthorizationMatrixIT`.

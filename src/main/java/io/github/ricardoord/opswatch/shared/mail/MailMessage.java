@@ -49,4 +49,11 @@ public record MailMessage(
     public MailMessage(List<String> to, String subject, String text, @Nullable String html) {
         this(to, subject, text, html, Map.of());
     }
+
+    /** Never the recipients nor the body: an account email carries a single-use token. */
+    @Override
+    public String toString() {
+        return "MailMessage[to=<" + to.size() + " recipients>, subject=" + subject
+                + ", text=<redacted>, html=<redacted>]";
+    }
 }

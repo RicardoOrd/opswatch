@@ -46,12 +46,15 @@ import org.springframework.stereotype.Component;
  *       again from either state, and resends it with no wait, on a filter it applied to stale data.
  * </ul>
  *
- * <p>So the claim alone is not enough, and every run takes a session advisory lock of
+ * <p>So the claim alone is not enough, and every run takes the advisory lock of
  * {@link LockSpace#EVENT_PUBLICATION_RETRY} for the whole of its read, filter and claims. The instance that finds it
- * taken skips its turn: the other one is doing the same work, and the next turn sees the claims already made. The lock is
- * of the session, not of a transaction: Spring Modulith's claims must commit on their own, and a listener that runs in
- * the caller's thread would otherwise wait for a row that its own caller holds. If the instance dies, PostgreSQL releases
- * it with the connection.
+ * taken skips its turn: the other one is doing the same work, and the next turn sees the claims already made.
+ *
+ * <p>The lock belongs to a transaction of its own, on a connection taken straight from the pool and never bound to
+ * Spring's transaction management: Spring Modulith's claims run on other connections and commit on their own, and that
+ * transaction holds nothing but the lock. Ending it releases the lock whatever happens. A session lock would need an
+ * explicit unlock, and if that failed the connection would go back to the pool still holding it: every later turn on
+ * that connection would win and every other instance would skip, with nobody noticing.
  */
 @Component
 @ConditionalOnBooleanProperty(name = "opswatch.events.retry.enabled", matchIfMissing = true)
@@ -92,14 +95,16 @@ public class EventPublicationRetryJob {
      */
     public int retry() {
         try (Connection connection = dataSource.getConnection()) {
-            if (!tryLock(connection)) {
-                log.debug("Another instance is resubmitting the failed event publications");
-                return 0;
-            }
+            connection.setAutoCommit(false);
             try {
+                if (!tryLock(connection)) {
+                    log.debug("Another instance is resubmitting the failed event publications");
+                    return 0;
+                }
                 return resubmitDue();
             } finally {
-                unlock(connection);
+                // Ends the transaction, and with it the lock: there is no unlock that could fail and leave it taken
+                connection.rollback();
             }
         } catch (SQLException ex) {
             throw new IllegalStateException("The retry of the failed event publications could not take its lock", ex);
@@ -142,20 +147,12 @@ public class EventPublicationRetryJob {
     }
 
     private static boolean tryLock(Connection connection) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_try_advisory_lock(?, ?)")) {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_try_advisory_xact_lock(?, ?)")) {
             statement.setInt(1, LockSpace.EVENT_PUBLICATION_RETRY.number());
             statement.setInt(2, LOCK_KEY);
             try (ResultSet result = statement.executeQuery()) {
                 return result.next() && result.getBoolean(1);
             }
-        }
-    }
-
-    private static void unlock(Connection connection) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_advisory_unlock(?, ?)")) {
-            statement.setInt(1, LockSpace.EVENT_PUBLICATION_RETRY.number());
-            statement.setInt(2, LOCK_KEY);
-            statement.execute();
         }
     }
 }
