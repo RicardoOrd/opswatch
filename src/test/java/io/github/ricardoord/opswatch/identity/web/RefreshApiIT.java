@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.TestJwtKeys;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -204,15 +205,7 @@ class RefreshApiIT {
 
     private String registered() {
         String email = uniqueEmail();
-        String body = """
-                {"email": "%s", "displayName": "Ana", "password": "%s"}
-                """.formatted(email, PASSWORD);
-        MvcTestResult result = mvc.post()
-                .uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(body)
-                .exchange();
-        assertThat(result).hasStatus(201);
+        TestAccounts.registerVerified(mvc, jdbc, email, "Ana", PASSWORD);
         return email;
     }
 

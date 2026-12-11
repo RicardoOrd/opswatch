@@ -34,6 +34,7 @@ public class AuthRateLimiter {
     private final Limit registerPerIp;
     private final Limit refreshPerIp;
     private final Limit passwordChangePerUser;
+    private final Limit verifyEmailPerIp;
 
     public AuthRateLimiter(RateLimitProperties properties, Clock clock) {
         this.loginPerIp = new Limit("login-per-ip", properties.loginPerIp(), clock);
@@ -41,6 +42,7 @@ public class AuthRateLimiter {
         this.registerPerIp = new Limit("register-per-ip", properties.registerPerIp(), clock);
         this.refreshPerIp = new Limit("refresh-per-ip", properties.refreshPerIp(), clock);
         this.passwordChangePerUser = new Limit("password-change-per-user", properties.passwordChangePerUser(), clock);
+        this.verifyEmailPerIp = new Limit("verify-email-per-ip", properties.verifyEmailPerIp(), clock);
     }
 
     /**
@@ -62,6 +64,11 @@ public class AuthRateLimiter {
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkRegistration(String clientAddress) {
         registerPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+    }
+
+    /** @throws RateLimitExceededException with the time until the next attempt is allowed */
+    public void checkVerifyEmail(String clientAddress) {
+        verifyEmailPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */

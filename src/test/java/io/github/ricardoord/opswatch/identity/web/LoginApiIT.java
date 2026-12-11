@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -82,6 +83,48 @@ class LoginApiIT {
     }
 
     @Test
+    void refusesTheRightPasswordOfAnUnverifiedAccountWith403AndNoSession(CapturedOutput output) {
+        String email = registeredUnverified();
+
+        MvcTestResult result = login(email, PASSWORD);
+
+        assertThat(result).hasStatus(403).hasContentType(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("email-not-verified");
+        assertThat(result).bodyJson().doesNotHavePath("$.accessToken");
+        assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        Integer sessions = jdbc.queryForObject(
+                "SELECT count(*) FROM refresh_tokens WHERE user_id = (SELECT id FROM users WHERE email = ?)",
+                Integer.class,
+                email);
+        assertThat(sessions).isZero();
+        assertThat(output).contains("Login refused: email not verified").doesNotContain(email);
+    }
+
+    @Test
+    void answersAnUnverifiedAccountWithAWrongPasswordOrDisabledWithTheUsual401() {
+        String unverified = registeredUnverified();
+        String unverifiedAndDisabled = registeredUnverified();
+        jdbc.update("UPDATE users SET status = 'DISABLED' WHERE email = ?", unverifiedAndDisabled);
+
+        for (MvcTestResult result :
+                List.of(login(unverified, "wrong password"), login(unverifiedAndDisabled, PASSWORD))) {
+            assertThat(result).hasStatus(401).hasContentType(MediaType.APPLICATION_PROBLEM_JSON);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("invalid-credentials");
+            assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        }
+    }
+
+    @Test
+    void anAccountThatVerifiesItsEmailCanSignIn() {
+        String email = registeredUnverified();
+        assertThat(login(email, PASSWORD)).hasStatus(403);
+
+        TestAccounts.verify(jdbc, email);
+
+        assertThat(login(email, PASSWORD)).hasStatus(200);
+    }
+
+    @Test
     void takesAboutAsLongForAnUnknownEmailAsForAWrongPassword() {
         String email = registered("Ana");
         String unknown = uniqueEmail();
@@ -150,7 +193,7 @@ class LoginApiIT {
                 .bodyJson()
                 .extractingPath("$.paths['/api/v1/auth/login'].post.responses")
                 .asMap()
-                .containsKeys("200", "400", "401");
+                .containsKeys("200", "400", "401", "403", "429");
         assertThat(result)
                 .bodyJson()
                 .extractingPath("$.paths['/api/v1/me'].get.responses")
@@ -167,15 +210,21 @@ class LoginApiIT {
 
     private String registered(String displayName) {
         String email = uniqueEmail();
-        String body = """
-                {"email": "%s", "displayName": "%s", "password": "%s"}
-                """.formatted(email, displayName, PASSWORD);
+        TestAccounts.registerVerified(mvc, jdbc, email, displayName, PASSWORD);
+        return email;
+    }
+
+    /** Registered through the API and left as it is: the email is not verified. */
+    private String registeredUnverified() {
+        String email = uniqueEmail();
         MvcTestResult result = mvc.post()
                 .uri("/api/v1/auth/register")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(body)
+                .content("""
+                        {"email": "%s", "displayName": "Ana", "password": "%s"}
+                        """.formatted(email, PASSWORD))
                 .exchange();
-        assertThat(result).hasStatus(201);
+        assertThat(result).hasStatus2xxSuccessful();
         return email;
     }
 

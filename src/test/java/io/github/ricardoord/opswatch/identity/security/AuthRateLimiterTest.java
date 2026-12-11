@@ -31,7 +31,8 @@ class AuthRateLimiterTest {
                     RateLimit.valueOf("5/1m"),
                     RateLimit.valueOf("5/1h"),
                     RateLimit.valueOf("30/1m"),
-                    RateLimit.valueOf("5/15m")),
+                    RateLimit.valueOf("5/15m"),
+                    RateLimit.valueOf("10/1m")),
             clock);
 
     @Test
@@ -98,6 +99,16 @@ class AuthRateLimiterTest {
         // A token every 3 minutes
         assertRejected(() -> limiter.checkPasswordChange(user, "198.51.100.1"), 180);
         assertAllowed(() -> limiter.checkPasswordChange(UUID.randomUUID(), ADDRESS));
+    }
+
+    @Test
+    void theEleventhEmailVerificationInAMinuteFromOneAddressIsRejected() {
+        for (int i = 0; i < 10; i++) {
+            limiter.checkVerifyEmail(ADDRESS);
+        }
+
+        assertRejected(() -> limiter.checkVerifyEmail(ADDRESS), 6);
+        assertAllowed(() -> limiter.checkVerifyEmail("198.51.100.1"));
     }
 
     @Test

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
+import io.github.ricardoord.opswatch.identity.TestAccounts;
 import io.github.ricardoord.opswatch.organization.OrganizationDeleted;
 import io.github.ricardoord.opswatch.organization.Role;
 import java.util.ArrayList;
@@ -270,14 +271,8 @@ class OrganizationApiIT {
 
     private Caller signedIn() {
         String email = uniqueEmail();
-        MvcTestResult registration = mvc.post()
-                .uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                        {"email": "%s", "displayName": "Ana", "password": "%s"}
-                        """.formatted(email, PASSWORD))
-                .exchange();
-        assertThat(registration).hasStatus(201);
+        String registeredId =
+                TestAccounts.registerVerified(mvc, jdbc, email, "Ana", PASSWORD).toString();
         MvcTestResult login = mvc.post()
                 .uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -286,7 +281,7 @@ class OrganizationApiIT {
                         """.formatted(email, PASSWORD))
                 .exchange();
         assertThat(login).hasStatus(200);
-        return new Caller(read(login, "$.accessToken"), read(registration, "$.id"));
+        return new Caller(read(login, "$.accessToken"), registeredId);
     }
 
     /** Memberships other than the creator's arrive with OW-017: until then, straight into the table. */
