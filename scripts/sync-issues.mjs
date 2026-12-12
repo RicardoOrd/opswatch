@@ -158,7 +158,10 @@ for (const e of entries) {
   if (!run) continue;
 
   if (edits.length) {
-    const args = ['issue', 'edit', String(issue.number), '--repo', repo, '--title', e.title, '--body-file', '-', '--milestone', e.milestone];
+    const args = ['issue', 'edit', String(issue.number), '--repo', repo, '--title', e.title, '--body-file', '-'];
+    // Only when it changes: gh looks milestones up by title among the open ones, so editing an issue of a closed
+    // milestone (a finished release) would fail on its own, unchanged milestone
+    if (edits.includes('milestone')) args.push('--milestone', e.milestone);
     if (add.length) args.push('--add-label', add.join(','));
     if (remove.length) args.push('--remove-label', remove.join(','));
     gh(args, body);
