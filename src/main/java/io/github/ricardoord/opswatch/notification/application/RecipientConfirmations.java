@@ -1,5 +1,8 @@
 package io.github.ricardoord.opswatch.notification.application;
 
+import io.github.ricardoord.opswatch.notification.RecipientConfirmed;
+import io.github.ricardoord.opswatch.notification.RecipientOptedIn;
+import io.github.ricardoord.opswatch.notification.RecipientOptedOut;
 import io.github.ricardoord.opswatch.notification.domain.ConfirmationStatus;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmation;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository;
@@ -30,9 +33,11 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +46,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * Whether an address of an email channel agreed to receive the notices (T-35). A channel only sends to an address that
@@ -88,6 +94,7 @@ public class RecipientConfirmations {
     private final RecipientProperties properties;
     private final ApplicationEventPublisher events;
     private final IdGenerator ids;
+    private final TransactionOperations transactions;
     private final Clock clock;
     private final UnsubscribeTokens unsubscribeTokens;
     private final KeyedRateLimiter confirmPerIp;
@@ -103,6 +110,7 @@ public class RecipientConfirmations {
             RecipientProperties properties,
             ApplicationEventPublisher events,
             IdGenerator ids,
+            TransactionOperations transactions,
             Clock clock,
             UnsubscribeTokens unsubscribeTokens) {
         this.confirmations = confirmations;
@@ -113,6 +121,7 @@ public class RecipientConfirmations {
         this.properties = properties;
         this.events = events;
         this.ids = ids;
+        this.transactions = transactions;
         this.clock = clock;
         this.unsubscribeTokens = unsubscribeTokens;
         this.confirmPerIp = new KeyedRateLimiter(properties.confirmPerIp(), clock);
@@ -284,7 +293,12 @@ public class RecipientConfirmations {
         }
         byte[] tokenHash = OpaqueTokens.sha256(token);
         Instant now = now();
-        Optional<RecipientConfirmation> confirmed = confirmations.confirm(tokenHash, now);
+        Optional<RecipientConfirmation> confirmed = inTransaction(() -> {
+            Optional<RecipientConfirmation> row = confirmations.confirm(tokenHash, now);
+            row.ifPresent(found ->
+                    events.publishEvent(new RecipientConfirmed(found.id(), found.organizationId(), clock.instant())));
+            return row;
+        });
         if (confirmed.isEmpty()) {
             String reason = confirmations.hasExpiredToken(tokenHash, now) ? "expired" : "unknown";
             throw failed(new InvalidRecipientTokenException(reason), clientAddress);
@@ -313,7 +327,17 @@ public class RecipientConfirmations {
         KeyedRateLimiter limiter = kind == UnsubscribeTokens.Kind.ONE_CLICK ? oneClickPerIp : unsubscribePerIp;
         limiter.consume(ClientAddressKey.of(clientAddress), () -> logRateLimitedByAddress(clientAddress));
         UUID id = verified(token, kind, clientAddress);
-        Optional<RecipientConfirmation> optedOut = confirmations.optOut(id, now());
+        Optional<RecipientConfirmation> optedOut = inTransaction(() -> {
+            Optional<RecipientConfirmation> row = confirmations.optOut(id, now());
+            row.ifPresent(found -> events.publishEvent(new RecipientOptedOut(
+                    found.id(),
+                    found.organizationId(),
+                    kind == UnsubscribeTokens.Kind.ONE_CLICK
+                            ? RecipientOptedOut.Via.ONE_CLICK
+                            : RecipientOptedOut.Via.LINK,
+                    clock.instant())));
+            return row;
+        });
         if (optedOut.isEmpty()) {
             // Nothing changed: either there is no such confirmation, or it was already opted out
             if (confirmations.find(id).isEmpty()) {
@@ -344,7 +368,12 @@ public class RecipientConfirmations {
     public void resubscribe(String token, String clientAddress) {
         unsubscribePerIp.consume(ClientAddressKey.of(clientAddress), () -> logRateLimitedByAddress(clientAddress));
         UUID id = verified(token, UnsubscribeTokens.Kind.LINK, clientAddress);
-        Optional<RecipientConfirmation> optedIn = confirmations.optIn(id, now());
+        Optional<RecipientConfirmation> optedIn = inTransaction(() -> {
+            Optional<RecipientConfirmation> row = confirmations.optIn(id, now());
+            row.ifPresent(found ->
+                    events.publishEvent(new RecipientOptedIn(found.id(), found.organizationId(), clock.instant())));
+            return row;
+        });
         if (optedIn.isEmpty()) {
             if (confirmations.find(id).isEmpty()) {
                 throw unsubscribeFailed("unknown", clientAddress);
@@ -497,6 +526,14 @@ public class RecipientConfirmations {
                 .addKeyValue("client.address", clientAddress)
                 .log("Recipient opt-out token rejected");
         return new InvalidRecipientTokenException(reason);
+    }
+
+    /**
+     * The statement that changes the row and the publication of the event are one transaction: the audit log writes its
+     * entry in it, and a failed entry undoes the change.
+     */
+    private <T> T inTransaction(Supplier<T> work) {
+        return Objects.requireNonNull(transactions.execute(transaction -> work.get()));
     }
 
     /** PostgreSQL keeps microseconds: truncating makes what is written match what a later read returns. */

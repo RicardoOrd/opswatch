@@ -1,11 +1,18 @@
 package io.github.ricardoord.opswatch.notification.application;
 
-import io.github.ricardoord.opswatch.notification.domain.NotificationChannelRepository;
+import io.github.ricardoord.opswatch.notification.ChannelDeleted;
+import io.github.ricardoord.opswatch.notification.domain.NotificationChannelCleanup;
+import io.github.ricardoord.opswatch.notification.domain.NotificationChannelCleanup.DeletedChannel;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository;
 import io.github.ricardoord.opswatch.organization.OrganizationDeleted;
 import io.github.ricardoord.opswatch.organization.ProjectDeleted;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Component;
 
@@ -16,6 +23,10 @@ import org.springframework.stereotype.Component;
  * stops before this finishes, the next start runs it again. Delivery is at least once, and a second run finds nothing
  * left to delete.
  *
+ * <p>Each channel it deletes publishes its {@link ChannelDeleted} in that same transaction, with the actor and the
+ * instant of the deletion that provoked it, so that the audit log keeps what disappeared and who made it disappear. A
+ * second run deletes nothing and publishes nothing.
+ *
  * <p>Renaming this class or its methods leaves the pending publications without a listener: Spring Modulith marks them
  * {@code FAILED} on the next start. Complete or migrate them first.
  */
@@ -24,21 +35,33 @@ class ChannelCleanupListener {
 
     private static final Logger log = LoggerFactory.getLogger(ChannelCleanupListener.class);
 
-    private final NotificationChannelRepository channels;
+    private final NotificationChannelCleanup channels;
     private final RecipientConfirmationRepository confirmations;
+    private final ApplicationEventPublisher events;
 
-    ChannelCleanupListener(NotificationChannelRepository channels, RecipientConfirmationRepository confirmations) {
+    ChannelCleanupListener(
+            NotificationChannelCleanup channels,
+            RecipientConfirmationRepository confirmations,
+            ApplicationEventPublisher events) {
         this.channels = channels;
         this.confirmations = confirmations;
+        this.events = events;
     }
 
-    /** The channels limited to the project; those of every project stay. */
+    /**
+     * The channels limited to the project; those of every project stay. When the project went with its organization,
+     * the channels say so.
+     */
     @ApplicationModuleListener
     void on(ProjectDeleted event) {
-        int deleted = channels.deleteByProjectId(event.projectId());
+        List<DeletedChannel> deleted = channels.deleteByProjectId(event.projectId());
+        ChannelDeleted.Cause cause = event.cause() == ProjectDeleted.Cause.ORGANIZATION_DELETED
+                ? ChannelDeleted.Cause.ORGANIZATION_DELETED
+                : ChannelDeleted.Cause.PROJECT_DELETED;
+        publish(deleted, cause, event.occurredAt(), event.deletedBy());
         log.atDebug()
                 .addKeyValue("project.id", event.projectId())
-                .log("Deleted {} channels of deleted project {}", deleted, event.projectId());
+                .log("Deleted {} channels of deleted project {}", deleted.size(), event.projectId());
     }
 
     /**
@@ -47,14 +70,29 @@ class ChannelCleanupListener {
      */
     @ApplicationModuleListener
     void on(OrganizationDeleted event) {
-        int deleted = channels.deleteByOrganizationId(event.organizationId());
+        List<DeletedChannel> deleted = channels.deleteByOrganizationId(event.organizationId());
+        publish(deleted, ChannelDeleted.Cause.ORGANIZATION_DELETED, event.occurredAt(), event.deletedBy());
         int deletedConfirmations = confirmations.deleteByOrganizationId(event.organizationId());
         log.atDebug()
                 .addKeyValue("organization.id", event.organizationId())
                 .log(
                         "Deleted {} channels and {} recipient confirmations of deleted organization {}",
-                        deleted,
+                        deleted.size(),
                         deletedConfirmations,
                         event.organizationId());
+    }
+
+    private void publish(
+            List<DeletedChannel> deleted, ChannelDeleted.Cause cause, Instant occurredAt, @Nullable UUID deletedBy) {
+        for (DeletedChannel channel : deleted) {
+            events.publishEvent(new ChannelDeleted(
+                    channel.id(),
+                    channel.organizationId(),
+                    channel.name(),
+                    channel.type().name(),
+                    cause,
+                    occurredAt,
+                    deletedBy));
+        }
     }
 }
