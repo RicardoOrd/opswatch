@@ -1,6 +1,6 @@
 # Módulos
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisiones: [ADR-001](../adr/ADR-001-modular-monolith.md), [ADR-003](../adr/ADR-003-spring-modulith.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Decisiones: [ADR-001](../adr/ADR-001-modular-monolith.md), [ADR-003](../adr/ADR-003-spring-modulith.md)
 
 ## 1. Criterios para definir un módulo
 
@@ -22,8 +22,9 @@ Un paquete de primer nivel se convierte en módulo si cumple todo lo siguiente:
 | `notification` | Se mantiene | Integra con sistemas externos, tiene reintentos y es candidato a servicio |
 | `shared` | **Se mantiene, restringido** | Solo contiene infraestructura técnica transversal sin reglas de negocio (ver sección 8) |
 | — | **Nuevo: `egress`** | La protección SSRF es código crítico que usan dos módulos: `monitoring` para los checks y `notification` para los webhooks. Tenerlo en un solo sitio significa probarlo una vez y auditarlo una vez. Dentro de `monitoring` obligaría a `notification` a depender del motor de checks |
+| — | **Nuevo: `audit`** (OW-040) | Quién hizo qué en una organización es un dato con reglas propias: se escribe en la transacción de cada acción, no se edita, se lee solo con un permiso propio y caduca a los 365 días. Repartirlo entre los módulos que actúan dejaría tres formatos y tres purgas. Como módulo aparte, ninguno depende de él: quitarlo solo hace perder el registro |
 
-Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `monitoring`, `incident` y `notification`.
+Resultado: **ocho módulos**: `shared`, `egress`, `identity`, `organization`, `monitoring`, `incident`, `notification` y `audit`.
 
 ## 3. Responsabilidades
 
@@ -40,7 +41,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 - **Es dueño de:** `organizations`, `memberships`, `projects` e `invitations`.
 - **Hace:** CRUD de organizaciones y proyectos, gestión de miembros y roles, invitaciones (crear, reenviar, revocar y aceptar: la única forma de sumar miembros, OW-038), invariante del último `OWNER` y **decisiones de autorización**.
 - **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), `OrganizationDirectory` (`verifiedMemberEmails`: los emails de los miembros con la cuenta activa y el email verificado, y `nameOf`: el nombre de una organización no borrada; OW-046), los enums `Role` y `Permission`.
-- **Publica:** `ProjectDeleted`, `OrganizationDeleted` e `InvitationEmailRequested`.
+- **Publica:** `ProjectDeleted`, `OrganizationDeleted` e `InvitationEmailRequested`, y los de las acciones sensibles que escucha `audit` (OW-040): `OrganizationRenamed`, `InvitationCreated`, `InvitationRevoked`, `MemberJoined`, `MemberRoleChanged` y `MemberRemoved`. `OrganizationDeleted` y `ProjectDeleted` llevan además quién borró y, el segundo, el nombre y la causa ([eventos](events.md)).
 - **Escucha:** `InvitationEmailRequested`, su propio evento: el listener (`InvitationEmailListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción. Pasar por un evento y no llamar al envío desde el servicio mantiene el SMTP fuera de la transacción que bloquea la organización, y deja el reintento al registro de publicaciones ([eventos](events.md)).
 - **Usa:** `UserDirectory` de `identity`, `shared.mail` para enviar y `shared.token` para generar y resumir los tokens.
 - **Por qué `OrganizationDirectory`:** `notification` necesita saber qué direcciones son de miembros verificados para decidir a quién envía, y `identity` no está entre sus dependencias permitidas. La pregunta pasa por `organization`, que sí conoce a los miembros y se apoya en `UserDirectory.verifiedEmailsOf` para resolver sus cuentas con una sola consulta, en lugar de una por miembro.
@@ -50,7 +51,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 - **Es dueño de:** `monitors`, `monitor_state` y `monitor_checks`.
 - **Hace:** CRUD de monitores, pausa y reanudación, programación de checks, ejecución, evaluación del resultado, máquina de estados del monitor, historial, uptime y percentiles, y retención de checks.
 - **API pública:** `MonitorDirectory` (resúmenes de monitores para otros módulos) y los eventos.
-- **Publica:** `MonitorWentDown`, `MonitorRecovered`, `MonitorPaused` y `MonitorDeleted`.
+- **Publica:** `MonitorWentDown`, `MonitorRecovered`, `MonitorPaused`, `MonitorResumed` y `MonitorDeleted`. `MonitorResumed` solo lo escucha `audit`; `MonitorDeleted` lleva el nombre y la causa para el audit log (OW-040).
 - **Escucha:** `ProjectDeleted`.
 
 ### `incident`
@@ -66,9 +67,19 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 
 - **Es dueño de:** `notification_channels`, `notification_deliveries`, `recipient_confirmations` y `channel_recipients`.
 - **Hace:** CRUD de canales (email y webhook), creación de entregas a partir de eventos de incidentes, envío con reintentos y backoff, firma HMAC de webhooks y la confirmación de los destinatarios de los canales de email (OW-046): pedirla, enviarla, confirmarla, purgar las que nadie usa y decidir, antes de cada envío, a qué direcciones se puede enviar; y su baja (OW-049): los tokens `ous_` y `ouc_` (`UnsubscribeTokens`), `OPTED_OUT` y un mensaje por destinatario.
-- **Publica:** `RecipientConfirmationRequested`, interno: no es API de otros módulos.
+- **Publica:** `RecipientConfirmationRequested`, interno: no es API de otros módulos. Y, solo para `audit` (OW-040): `ChannelCreated`, `ChannelUpdated`, `ChannelDeleted`, `ChannelSecretRotated`, `RecipientConfirmed`, `RecipientOptedOut` y `RecipientOptedIn`. `ChannelDeleted` lo publica también `ChannelCleanupListener`, un evento por cada canal que borra con su proyecto o su organización.
 - **Escucha:** `IncidentOpened` e `IncidentResolved`, y `RecipientConfirmationRequested`, su propio evento: el listener (`RecipientConfirmationListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción ([eventos](events.md)).
 - **Usa:** `AccessControl`, `ProjectDirectory` y `OrganizationDirectory` de `organization`, `TargetPolicy` de `egress`, `IncidentDirectory` de `incident`, y de `shared`, `shared.mail` para enviar, `shared.crypto.Fingerprints` para buscar direcciones sin descifrarlas y `shared.ratelimit.ClientAddressKey` para el límite por IP de `confirm`.
+
+### `audit`
+
+- **Es dueño de:** `audit_log_entries`.
+- **Hace:** deja una entrada por cada acción sensible de una organización (quién, qué, sobre qué y cuándo), la sirve a quien tiene `AUDIT_READ` (`OWNER` y `ADMIN`) y purga las de más de 365 días (OW-040). El catálogo de acciones es cerrado y está en Java (`AuditAction`): una acción nueva no necesita migración. Los `details` de cada una son un record propio, de modo que ninguna URL, secreto, dirección de email ni token puede llegar a la tabla.
+- **API pública:** ninguna. Nadie depende de `audit`, y solo se llega a él por `GET /api/v1/organizations/{orgId}/audit-log` ([endpoints](../api/endpoints-v1.md#audit-log-audit)).
+- **Publica:** nada.
+- **Escucha:** los eventos de las acciones sensibles de `organization`, `monitoring` y `notification` (la lista y el motivo, en [eventos](events.md#audit-el-audit-log-ow-040)). Lo hace `AuditEventsListener` con `@EventListener` síncrono y `@Transactional(MANDATORY)`, **no** con `@ApplicationModuleListener`: la entrada se escribe en la transacción de la acción. Si la acción se revierte, la entrada también, y si la entrada no se puede escribir, la acción falla (fail-closed). Con `MANDATORY`, un evento publicado fuera de una transacción hace fallar la acción en lugar de dejar una entrada que no es atómica con ella.
+- **Usa:** `AccessControl` de `organization` (`AUDIT_READ`), `UserDirectory` de `identity` (el nombre de quien hizo cada acción, en lote para toda la página, como `incident`) y de `shared`, `IdGenerator`, `RequestIdFilter` y el cursor `(instante, id)` de la paginación.
+- **Sin FK:** `audit_log_entries` no referencia `organizations` ni `users`. La entrada sobrevive a la organización, que se borra de forma lógica, hasta la purga, y no pierde quién actuó si algún día se borran cuentas ([por qué](../database/database-design.md#sin-clave-foránea-a-propósito-audit_log_entries)).
 
 ### `egress`
 
@@ -102,17 +113,23 @@ flowchart BT
     notification --> organization
     notification --> egress
     notification --> shared
+    audit --> organization
+    audit --> monitoring
+    audit --> notification
+    audit --> identity
+    audit --> shared
 ```
 
 | Módulo | Puede depender de | No puede depender de |
 |---|---|---|
 | `shared` | — | ningún módulo |
 | `egress` | `shared` | ningún módulo de negocio |
-| `identity` | `shared` | `organization`, `monitoring`, `incident`, `notification` |
-| `organization` | `identity`, `shared` | `monitoring`, `incident`, `notification` |
-| `monitoring` | `organization`, `egress`, `shared` | `incident`, `notification`, `identity` |
-| `incident` | `monitoring`, `organization`, `identity` (solo `UserDirectory`), `shared` | `notification` |
-| `notification` | `incident`, `organization`, `egress`, `shared` | `monitoring`, `identity` |
+| `identity` | `shared` | `organization`, `monitoring`, `incident`, `notification`, `audit` |
+| `organization` | `identity`, `shared` | `monitoring`, `incident`, `notification`, `audit` |
+| `monitoring` | `organization`, `egress`, `shared` | `incident`, `notification`, `identity`, `audit` |
+| `incident` | `monitoring`, `organization`, `identity` (solo `UserDirectory`), `shared` | `notification`, `audit` |
+| `notification` | `incident`, `organization`, `egress`, `shared` | `monitoring`, `identity`, `audit` |
+| `audit` | `organization`, `monitoring`, `notification`, `identity`, `shared` | `incident`, `egress` |
 
 Consecuencias que importan:
 
@@ -120,6 +137,7 @@ Consecuencias que importan:
 - **`organization` no conoce a `monitoring`.** Cuando se borra un proyecto, publica `ProjectDeleted` y `monitoring` reacciona.
 - **Nadie lee las tablas de otro módulo.** Si `incident` necesita el nombre de un monitor, lo recibe en el evento o lo pide a `MonitorDirectory`.
 - **El usuario actual no exige depender de `identity`.** `CurrentUser` vive en `shared` y solo lee el `sub` del JWT del `SecurityContext`.
+- **Nadie depende de `audit`; él depende de los que auditan.** Es el único módulo que escucha a otros tres a la vez, y por eso los eventos viajan en la dirección contraria a la de la dependencia: `organization`, `monitoring` y `notification` publican lo que pasó y no saben quién lo registra. Quitar `audit` no cambia el comportamiento de ninguna acción, solo deja de haber registro.
 - **`incident` lee nombres de `identity`** con `UserDirectory`, para mostrar quién hizo cada cosa en el timeline de un incidente (OW-033, decisión de Ricardo del 2026-10-05). Solo lectura, como `organization`. Pasar por `organization` dejaría sin nombre a quien ya no es miembro, y el timeline es historial.
 
 ## 5. Estructura interna de un módulo
@@ -136,7 +154,7 @@ src/main/java/io/github/ricardoord/opswatch/
 ├── OpsWatchApplication.java
 ├── shared/                          (módulo abierto)
 │   ├── error/        DomainException, NotFoundException, ConflictException, ProblemDetailsHandler
-│   ├── web/          RequestIdFilter, PageResponse, PageQuery, CursorPage, CursorQuery
+│   ├── web/          RequestIdFilter, PageResponse, PageQuery, CursorPage, CursorQuery, Keyset, KeysetQuery (cursor por instante e id, OW-040)
 │   ├── security/     CurrentUser, CurrentUserArgumentResolver, EmailHash
 │   ├── token/        OpaqueTokens (token con prefijo, SHA-256 y comprobación de forma, OW-038)
 │   ├── crypto/       SecretCipher (AES-256-GCM con key id), Fingerprints y FingerprintProperties (HMAC-SHA256 con clave propia, OW-046)
@@ -163,13 +181,16 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── OrganizationDirectory.java                       ← API pública (OW-046; DefaultOrganizationDirectory en application)
 │   ├── ProjectDeleted.java, OrganizationDeleted.java,
 │   │   InvitationEmailRequested.java                    ← eventos publicados
+│   ├── OrganizationRenamed.java, InvitationCreated.java, InvitationRevoked.java,
+│   │   MemberJoined.java, MemberRoleChanged.java, MemberRemoved.java   ← eventos publicados (los escucha audit, OW-040)
 │   ├── domain/       Organization, Membership, Invitation, Project, repositorios (InvitationRepository, con JDBC)
 │   ├── application/  OrganizationService, MembershipService, InvitationService, ProjectService, DefaultAccessControl,
 │   │                 InvitationEmailListener, InvitationEmails, InvitationPurgeJob
 │   └── web/          OrganizationController, MemberController, InvitationController, ProjectController, DTOs
 ├── monitoring/
 │   ├── MonitorWentDown.java, MonitorRecovered.java,
-│   │   MonitorPaused.java, MonitorDeleted.java          ← eventos publicados
+│   │   MonitorPaused.java, MonitorResumed.java,
+│   │   MonitorDeleted.java                              ← eventos publicados
 │   ├── FailureReason.java                               ← tipo de la firma de MonitorWentDown
 │   ├── MonitorDirectory.java, MonitorSummary.java       ← API pública
 │   ├── domain/       Monitor, MonitorState, MonitorStatus, MonitorSettings, MonitorSnapshot,
@@ -188,16 +209,22 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── application/  IncidentLifecycle, IncidentService, MonitorEventsListener, IncidentMetrics,
 │   │                 DefaultIncidentDirectory
 │   └── web/          IncidentController, DTOs
-└── notification/
-    ├── domain/       NotificationChannel, NotificationDelivery, RecipientConfirmation, ConfirmationStatus,
-    │                 DeliveryQueue (JDBC), repositorios (RecipientConfirmationRepository, con JDBC)
-    ├── application/  ChannelService, ChannelConfigs, ChannelCleanupListener, IncidentEventsListener,
-    │                 DeliveryService, DeliveryRetentionJob, DeliveryProperties, RecipientConfirmations,
-    │                 RecipientConfirmationRequested, RecipientConfirmationListener, RecipientConfirmationEmails,
-    │                 RecipientConfirmationPurgeJob, RecipientProperties
-    ├── delivery/     DeliveryWorker, ChannelSender, EmailSender, EmailTemplates, WebhookSender, WebhookSigner,
-    │                 WebhookPayloads, SendDeadline
-    └── web/          ChannelController, RecipientConfirmationController, DTOs
+├── notification/
+│   ├── ChannelCreated.java, ChannelUpdated.java, ChannelDeleted.java, ChannelSecretRotated.java,
+│   │   RecipientConfirmed.java, RecipientOptedOut.java, RecipientOptedIn.java   ← eventos publicados (los escucha audit, OW-040)
+│   ├── domain/       NotificationChannel, NotificationDelivery, RecipientConfirmation, ConfirmationStatus,
+│   │                 DeliveryQueue (JDBC), repositorios (RecipientConfirmationRepository, con JDBC)
+│   ├── application/  ChannelService, ChannelConfigs, ChannelCleanupListener, IncidentEventsListener,
+│   │                 DeliveryService, DeliveryRetentionJob, DeliveryProperties, RecipientConfirmations,
+│   │                 RecipientConfirmationRequested, RecipientConfirmationListener, RecipientConfirmationEmails,
+│   │                 RecipientConfirmationPurgeJob, RecipientProperties
+│   ├── delivery/     DeliveryWorker, ChannelSender, EmailSender, EmailTemplates, WebhookSender, WebhookSigner,
+│   │                 WebhookPayloads, SendDeadline
+│   └── web/          ChannelController, RecipientConfirmationController, DTOs
+└── audit/                                               (OW-040; sin API pública: nadie depende de él)
+    ├── domain/       AuditAction (el catálogo), AuditLogEntry, AuditLogRepository (JDBC: solo INSERT, la página y la purga)
+    ├── application/  AuditEventsListener, AuditDetails, AuditLogQueries, AuditLogItem, AuditLogRetentionJob, AuditLogRetentionProperties
+    └── web/          AuditLogController y su respuesta
 ```
 
 Convenciones:
@@ -292,6 +319,7 @@ Los listeners asíncronos (`@ApplicationModuleListener`) usan el Event Publicati
 | Consultar datos de otro módulo en el momento | Llamada síncrona a una interfaz pública | `incident` pide nombres de monitores a `MonitorDirectory`. `monitoring` pregunta a `AccessControl` |
 | Reaccionar a algo que ocurrió en otro módulo | Evento | `MonitorWentDown` → `incident` abre un incidente |
 | Mantener una invariante entre dos módulos en la misma transacción | Evento con listener síncrono | Estado del monitor ↔ incidente activo ([ADR-005](../adr/ADR-005-internal-events.md)) |
+| Dejar constancia de una acción sensible de forma atómica con ella | Evento con listener síncrono y `MANDATORY` | `OrganizationRenamed` → `audit` escribe su entrada en la transacción del cambio de nombre |
 | Efecto lateral con I/O externo | Evento con listener asíncrono y registro persistente | Enviar un email cuando se abre un incidente |
 
 Prohibido: repositorios de otro módulo, entidades de otro módulo en firmas públicas, SQL sobre tablas ajenas y joins JPA entre entidades de módulos distintos. Entre módulos, las relaciones se modelan por **id** (`UUID projectId`), no con `@ManyToOne`.

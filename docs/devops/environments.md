@@ -1,6 +1,6 @@
 # Entornos, configuración y secretos
 
-Estado: diseño inicial · Última revisión: 2026-10-02
+Estado: diseño inicial · Última revisión: 2026-12-12
 
 ## Perfiles
 
@@ -213,6 +213,7 @@ Un canal de email solo envía a una dirección confirmada o de un miembro con el
 |---|---|
 | `opswatch.retention.checks` | `30d` (`CheckRetentionJob`, OW-029: los checks más antiguos se borran; la ventana más larga de las estadísticas mide lo mismo) |
 | `opswatch.retention.deliveries` | `90d` |
+| `opswatch.retention.audit-log` | `365d` (`AuditLogRetentionJob`, OW-040: borra las entradas del audit log con más antigüedad, por `occurred_at`. Cero o negativo se rechaza al arrancar (`must be positive`). El valor por defecto está en `@DefaultValue` de `AuditLogRetentionProperties`, no en `application.yml`, como las demás retenciones) |
 | `opswatch.retention.refresh-tokens-grace` | `7d` |
 | `opswatch.retention.account-tokens-grace` | `7d` (`AccountTokenPurgeJob`, OW-037: borra los tokens de cuenta usados o caducados hace más; uno sustituido por otro cuenta como caducado) |
 | `opswatch.retention.event-publications` | `7d` (solo el archivo de publicaciones completadas) |

@@ -1,6 +1,6 @@
 # Migraciones con Flyway
 
-Estado: diseño inicial · Última revisión: 2026-09-28
+Estado: diseño inicial · Última revisión: 2026-12-12
 
 ## Ubicación y nombres
 
@@ -19,7 +19,8 @@ src/main/resources/db/migration/
 ├── V11__identity_create_account_tokens.sql                         (OW-037)
 ├── V12__organization_create_invitations.sql                        (OW-038)
 ├── V13__notification_create_recipient_confirmations.sql            (OW-046)
-└── V14__notification_add_recipient_opt_out.sql                     (OW-049)
+├── V14__notification_add_recipient_opt_out.sql                     (OW-049)
+└── V15__audit_create_audit_log_entries.sql                         (OW-040)
 ```
 
 Son las migraciones reales, en el orden en que se aplicaron. **El número se asigna al implementar cada una**, y por eso las issues nombran la migración sin número. La V12 (OW-038) crea `invitations`: el token solo como `token_hash` (SHA-256, nulo hasta el primer envío), un índice único parcial que permite una sola invitación pendiente por organización y email, un `CHECK` que impide aceptada y revocada a la vez, y los índices de la purga. Es aditiva: no toca otras tablas, y la versión anterior de la aplicación la ignora. La V13 (OW-046) crea `recipient_confirmations` (una confirmación por organización y dirección: la dirección cifrada, buscada por una huella con clave, y el token solo como `token_hash`) y `channel_recipients` (qué canales usan cada confirmación, con `ON DELETE CASCADE` en las dos claves). También es aditiva: no toca `notification_channels`, y la versión anterior de la aplicación la ignora (pero entonces envía a todas las direcciones, como antes de OW-046). Detalles de la V13:
@@ -34,6 +35,13 @@ La V14 (OW-049) añade la baja de los destinatarios a `recipient_confirmations`:
   - sustituye `ck_recipient_confirmations_status` por `CHECK (status IN ('PENDING', 'CONFIRMED', 'OPTED_OUT'))` (borra y vuelve a crear la restricción, con el mismo nombre);
   - un `CHECK` nuevo, `ck_recipient_confirmations_opted_out`, exige `opted_out_at` en las `OPTED_OUT`;
   - es aditiva: una instancia anterior que conviva durante un despliegue nunca escribe `OPTED_OUT`. No hace falta relleno. Lo que sí puede pasar en esa ventana es que una instancia anterior **lea** una fila `OPTED_OUT`. Si edita un canal con una dirección dada de baja, falla con `500`, porque su enum no conoce el valor. Y como no excluye las bajas de los miembros, puede enviar un aviso a un miembro dado de baja. La ventana dura lo que el despliegue, y se acepta.
+
+La V15 (OW-040) crea `audit_log_entries`, la tabla del audit log:
+  - sin FK, ni a `organizations` ni a `users`: la entrada sobrevive a la organización hasta la purga y no pierde quién actuó si algún día se borran cuentas ([por qué](database-design.md#sin-clave-foránea-a-propósito-audit_log_entries));
+  - `CHECK` solo de forma: `action` con `^[a-z]+\.[a-z_]+$`, `target_type` con `^[a-z]+$`, `details` un objeto JSON y `request_id` de hasta 64 caracteres. El catálogo de acciones es cerrado en Java (`AuditAction`), así que una acción nueva no necesita migración;
+  - `details` es `jsonb NOT NULL DEFAULT '{}'`, y `actor_user_id` y `request_id` son nulos si no hubo usuario o petición;
+  - dos índices: `(organization_id, occurred_at DESC, id DESC)` para leer, con el `id` para desempatar las entradas de una misma transacción (el que pedía el backlog, `(organization_id, occurred_at DESC, id)`, no sirve para ese orden), y `(occurred_at)` para la purga;
+  - es aditiva y no toca otras tablas: una instancia anterior que conviva durante un despliegue no conoce la tabla y no la toca. Lo que no hace es escribir entradas, así que mientras dure el despliegue sus acciones no dejan rastro. Se acepta esa ventana.
 
 - Formato: `V<n>__<módulo>_<descripción_en_snake_case>.sql`.
 - `<n>` es un entero secuencial global. El módulo en el nombre indica quién es el dueño de la migración sin necesidad de abrirla.

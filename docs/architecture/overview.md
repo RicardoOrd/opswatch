@@ -1,6 +1,6 @@
 # Visión general de la arquitectura
 
-Estado: diseño inicial · Última revisión: 2026-09-28
+Estado: diseño inicial · Última revisión: 2026-12-12
 
 ## 1. Propósito
 
@@ -127,6 +127,7 @@ flowchart LR
         monitoring["monitoring<br/>monitores, scheduler,<br/>checks, uptime"]
         incident["incident<br/>incidentes, timeline"]
         notification["notification<br/>canales, entregas"]
+        audit["audit<br/>audit log de acciones sensibles"]
         egress["egress<br/>HTTP saliente con<br/>protección SSRF"]
         shared["shared<br/>errores, paginación,<br/>Clock, cifrado"]
     end
@@ -139,9 +140,13 @@ flowchart LR
     notification --> incident
     notification --> organization
     notification --> egress
+    audit --> organization
+    audit --> monitoring
+    audit --> notification
+    audit --> identity
 ```
 
-Todos los módulos dependen de `shared`; esas flechas se omiten para que el diagrama se lea. Las flechas indican dependencia de código. Los eventos fluyen en la misma dirección: `incident` escucha eventos de `monitoring`, y `monitoring` no conoce a `incident`.
+Todos los módulos dependen de `shared`; esas flechas se omiten para que el diagrama se lea. Las flechas indican dependencia de código. Los eventos fluyen en la misma dirección: `incident` escucha eventos de `monitoring`, y `monitoring` no conoce a `incident`. `audit` escucha los de `organization`, `monitoring` y `notification`, y ninguno de ellos lo conoce.
 
 ## 10. Despliegue de V1
 

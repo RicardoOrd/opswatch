@@ -1,6 +1,6 @@
 # Guía de diseño de la API
 
-Estado: diseño inicial · Última revisión: 2026-09-28 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
 
 ## 1. Principios
 
@@ -170,7 +170,7 @@ GET /api/v1/projects/{projectId}/monitors?page=0&size=20&sort=name,asc
 
 ### Por cursor (keyset): series temporales
 
-Se usa para `monitor_checks`, que puede tener cientos de miles de filas por monitor. `OFFSET` degrada de forma lineal.
+Se usa para `monitor_checks`, que puede tener cientos de miles de filas por monitor, y para el audit log. `OFFSET` degrada de forma lineal.
 
 ```text
 GET /api/v1/monitors/{monitorId}/checks?limit=50&cursor=eyJjIjoiMjAyNi0wOS0yOFQxMDowMzowMFoifQ
@@ -189,6 +189,17 @@ GET /api/v1/monitors/{monitorId}/checks?limit=50&cursor=eyJjIjoiMjAyNi0wOS0yOFQx
 - `nextCursor` es `null` cuando no hay más.
 - `limit` fuera de rango → `400 invalid-parameter`, como `size` en el offset.
 - En el código, el controlador declara un parámetro `CursorQuery` (OW-028): `CursorQueryArgumentResolver` lee y comprueba `limit` y `cursor`, y entrega el cursor ya decodificado. El cursor de una serie temporal (`TimeCursor`) solo lleva el instante del último elemento devuelto, `{"c":"<instante>"}`: como la consulta siempre filtra por el recurso autorizado, uno cambiado a mano no llega a datos de otro. La respuesta es `CursorPage<T>`, que se construye pidiendo `limit + 1` filas: la de más solo dice que hay otra página.
+
+**Cursor de dos componentes: listas donde varias filas comparten instante (OW-040).** El cursor de solo instante exige que la posición sea única: `CursorPage.of` lo comprueba. En el audit log no lo es, porque las entradas de una misma transacción comparten `occurredAt` (borrar una organización con sus proyectos), y paginar solo por el instante se saltaría filas. Para esas listas hay un segundo cursor, con su propio parámetro de controlador:
+
+```text
+GET /api/v1/organizations/{orgId}/audit-log?limit=50&cursor=eyJjIjoi…
+```
+
+- `KeysetQuery(limit, after)` (en `shared.web`) es el equivalente de `CursorQuery`; `after` es un `Keyset(instante, id)`. Su resolvedor de argumentos aplica los mismos límites y los mismos errores: `limit` de 50 por defecto y 200 como máximo, `400 invalid-parameter` fuera de rango.
+- El cursor sigue siendo opaco, Base64URL sin relleno de `{"c":"<instante>","i":"<uuid>"}`: el instante y el id de la última fila devuelta. La validación es estricta, como la de `TimeCursor`: largo máximo y forma exacta, y un id que no es un UUID da `400 invalid-parameter`. No lleva nada más, así que uno cambiado a mano solo se mueve dentro de lo que la consulta ya autorizó.
+- Orden fijo: instante descendente y, a igualdad, `id` descendente. La consulta compara filas, `(occurred_at, id) < (:at, :id)`, y el índice lleva las mismas dos columnas en el mismo orden ([consultas críticas](../database/database-design.md#10-consultas-críticas-y-su-índice)).
+- `CursorPage.ofKeyset(rows, limit, position)` construye la página con la posición como `Keyset`. Es un método con otro nombre y no una sobrecarga de `CursorPage.of`: la lambda de la posición encajaría en las dos y la llamada sería ambigua. `CursorQuery` y `TimeCursor` no cambian: `monitor_checks` sigue con el cursor de solo instante, porque su PK `(monitor_id, checked_at)` garantiza un instante único por monitor.
 
 ## 10. Ordenación
 

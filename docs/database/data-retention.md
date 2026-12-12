@@ -1,6 +1,6 @@
 # Retención y crecimiento de datos
 
-Estado: diseño inicial · Última revisión: 2026-10-05 (OW-029) · Decisión: [ADR-008](../adr/ADR-008-check-results-storage.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 (OW-040) · Decisión: [ADR-008](../adr/ADR-008-check-results-storage.md)
 
 ## Crecimiento esperado de `monitor_checks`
 
@@ -29,12 +29,13 @@ Lectura:
 | `monitor_state` | Mientras exista el monitor | Se purga junto con el monitor borrado |
 | `incidents`, `incident_timeline` | Indefinida mientras exista la organización | — |
 | `notification_deliveries` | 90 días (`opswatch.retention.deliveries`), sea cual sea su estado | `DeliveryRetentionJob`, diario y en lotes con `SKIP LOCKED`, como la purga de checks (OW-036). Por `created_at`, sin índice: la tabla es pequeña frente a `monitor_checks` |
+| `audit_log_entries` (el audit log, OW-040) | **365 días** (`opswatch.retention.audit-log`), por `occurred_at` | `AuditLogRetentionJob`, diario con `opswatch.retention.cron` y en lotes de `opswatch.retention.batch-size` (10 000), cada lote en su transacción, con `FOR UPDATE SKIP LOCKED` y sin advisory lock, como `DeliveryRetentionJob`. Las entradas de una organización borrada **no** se borran con ella: se conservan hasta cumplir los 365 días, para soporte, aunque la API ya no las lea (`404`). Ningún otro proceso borra de esta tabla |
 | `refresh_tokens` | Hasta 7 días después de caducar o revocarse | Job diario |
 | `invitations` | 30 días después de caducar, aceptarse o revocarse (`opswatch.organization.invitations.retention`) | `InvitationPurgeJob`, diario con `opswatch.retention.cron` y en lotes de 1000, cada lote en su transacción. Una invitación pendiente sin caducar no se toca. Sin advisory lock: borrar es idempotente, y dos instancias solo se reparten el trabajo. Las de una organización borrada se purgan igual, por su caducidad (OW-038) |
 | `recipient_confirmations` (confirmaciones de los destinatarios de los canales de email) | Mientras algún canal las liste. Una que ningún canal usa se borra cuando su última petición (o su creación, si nunca se pidió) tiene más de `opswatch.notification.recipients.request-interval` (24 h) | `RecipientConfirmationPurgeJob`, diario con `opswatch.retention.cron` (por defecto `0 30 3 * * *`, UTC) y en lotes de 1000, cada lote en su transacción. Sin advisory lock: borrar es idempotente. Cada lote son dos sentencias: un `SELECT … FOR UPDATE SKIP LOCKED` de las huérfanas viejas y un `DELETE` de esos ids que repite las condiciones. Con una sola sentencia, en `READ COMMITTED` el `NOT EXISTS` no ve una referencia confirmada después de su snapshot, y el `ON DELETE CASCADE` se llevaría la referencia de un canal que acaba de añadir la dirección. Se espera 24 h para que quitar una dirección y volver a añadirla no salte el límite de una petición cada 24 h. **También se borra una `CONFIRMED`** que ningún canal usa: si la dirección vuelve a un canal pasado ese tiempo, hay que confirmarla otra vez. **Nunca se borra una `OPTED_OUT`** (OW-049), ni siquiera huérfana y vieja: las bajas son una lista de supresión y se guardan hasta que se borra la organización. Si se borraran, quitar la dirección de los canales y volver a añadirla reabriría los envíos a quien pidió no recibirlos. Solo el borrado de la organización (`OrganizationDeleted`) las quita. Borrar un canal borra sus filas de `channel_recipients` en cascada; borrar la organización borra sus confirmaciones al momento (OW-046) |
 | `event_publication_archive` (publicaciones completadas) | 7 días (`opswatch.retention.event-publications`) | Job que purga solo el archivo. Las pendientes de `event_publication` nunca se purgan |
 | Monitores borrados lógicamente | Sus checks se purgan en el siguiente ciclo del job y la fila de `monitors` se conserva mientras la referencien incidentes | Job diario |
-| Organizaciones borradas | Purga física a los 30 días | Después de V1 |
+| Organizaciones borradas | Purga física a los 30 días | Después de V1. No toca `audit_log_entries`, que no tiene FK a la organización y sigue su propia retención |
 
 ### Job de purga de checks
 
@@ -58,6 +59,25 @@ WHERE ctid = ANY (ARRAY(
 - El índice BRIN sobre `checked_at` localiza las filas viejas sin recorrer la tabla.
 - Métricas: `opswatch_retention_deleted_rows_total{table}` y `opswatch_retention_duration_seconds{table}`.
 - El borrado por `ctid` evita depender de una PK simple, que `monitor_checks` no tiene. Si el patrón diera problemas, la alternativa es borrar por `(monitor_id, checked_at)` con un rango de tiempo acotado.
+
+### Purga del audit log
+
+```sql
+-- Se repite hasta que un lote vuelve con menos filas que el lote. Cada lote es una transacción corta.
+DELETE FROM audit_log_entries
+WHERE id = ANY (ARRAY(
+    SELECT id
+    FROM audit_log_entries
+    WHERE occurred_at < :cutoff       -- ahora − opswatch.retention.audit-log
+    LIMIT :batchSize                  -- 10 000 por defecto
+    FOR UPDATE SKIP LOCKED
+));
+```
+
+- Lo localiza `ix_audit_log_entries_occurred`. La tabla crece con las acciones de las personas, no con el tráfico de los monitores: es pequeña frente a `monitor_checks`.
+- El corte es estricto (`<`): una entrada con exactamente 365 días no se borra, y la que tiene más, sí.
+- Las métricas son las de siempre, con `table=audit_log_entries`: `opswatch_retention_deleted_rows_total` y `opswatch_retention_duration_seconds`.
+- Los 365 días son una decisión de negocio de Ricardo (refinamiento de la v0.5.0, 2026-10-12). Lo borrado no se recupera: no hay archivado.
 
 ### Cálculo del uptime en V1
 

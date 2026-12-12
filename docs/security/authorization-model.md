@@ -1,6 +1,6 @@
 # Modelo de autorización multi-tenant
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
 
 ## 1. Modelo
 
@@ -17,7 +17,7 @@ User  ←→  Membership (role)  ←→  Organization  →  Project  →  Monito
 | Rol | Pensado para |
 |---|---|
 | `OWNER` | Dueños de la organización: todo, incluida la gestión de otros `OWNER` y `ADMIN` y el borrado de la organización |
-| `ADMIN` | Administración diaria: proyectos, canales de notificación, miembros `MEMBER` y `VIEWER` |
+| `ADMIN` | Administración diaria: proyectos, canales de notificación, miembros `MEMBER` y `VIEWER`, y la lectura del audit log |
 | `MEMBER` | Operación: crear y editar monitores, reconocer incidentes |
 | `VIEWER` | Solo lectura |
 
@@ -32,7 +32,8 @@ public enum Permission {
     PROJECT_READ, PROJECT_WRITE,
     MONITOR_READ, MONITOR_WRITE,
     INCIDENT_READ, INCIDENT_ACKNOWLEDGE,
-    CHANNEL_READ, CHANNEL_WRITE
+    CHANNEL_READ, CHANNEL_WRITE,
+    AUDIT_READ
 }
 ```
 
@@ -54,8 +55,11 @@ public enum Permission {
 | `INCIDENT_ACKNOWLEDGE` | Reconocer incidentes | ✓ | ✓ | ✓ | |
 | `CHANNEL_READ` | Ver canales, con destinatarios y URL enmascarados | ✓ | ✓ | ✓ | |
 | `CHANNEL_WRITE` | Crear, editar, borrar y probar canales, rotar el secreto y reenviar la confirmación de los destinatarios (`POST …/recipients/resend`) | ✓ | ✓ | | |
+| `AUDIT_READ` | Leer el audit log de la organización (`GET /api/v1/organizations/{orgId}/audit-log`, OW-040) | ✓ | ✓ | | |
 
 Nadie puede leer, con ningún rol, los valores de los headers de los monitores ni el secreto de firma de los webhooks después de crearlos: son **de solo escritura**.
+
+`AUDIT_READ` es de `OWNER` y `ADMIN` (decisión de Ricardo del 2026-10-12): el audit log dice quién hizo qué, también quién cambió roles y quién expulsó, y es de quien administra. `OWNER` lo recibe por tener todos los permisos, y `ADMIN` lo tiene en su lista. Es un permiso de lectura y no hay uno de escritura: el audit log lo escribe el servidor, nunca un usuario ([modelo de dominio](../architecture/domain-model.md#auditlogentry)).
 
 ### Reglas que la matriz no expresa
 
@@ -69,6 +73,7 @@ Nadie puede leer, con ningún rol, los valores de los headers de los monitores n
 | Invitar, leer, reenviar o revocar una invitación | El permiso del **rol de la invitación** (`MembershipPolicy.toManage(rol)`): un `ADMIN` no toca invitaciones a `ADMIN` ni a `OWNER`. Listar las de una organización pide `MEMBER_MANAGE_BASIC` |
 | Una invitación sobrevive a quien la hizo mientras conserve el permiso | Quitar a un miembro (expulsión o salida) o cambiarle el rol revoca, en la misma transacción y con la organización bloqueada, sus invitaciones abiertas (caducadas o no) cuyo rol su rol nuevo no puede dar (`toManage`): todas si sale. Sin esto, un `OWNER` expulsado dejaría una invitación a un cómplice que entraría como `OWNER` dentro de los 7 días (T-11). `revoked_by` es quien hace el cambio, o el propio miembro si sale |
 | Aceptar una invitación | Cualquier usuario autenticado, pero solo si su cuenta está activa y tiene verificado el email invitado. No es un permiso sobre la organización: quien acepta aún no es miembro |
+| Leer el audit log | `AUDIT_READ` sobre la organización del `{orgId}` de la ruta, con `AccessControl.require`: quien no es miembro recibe `404`, y un `MEMBER` o un `VIEWER`, `403`. Una organización borrada da `404` a todos, también a quien fue `OWNER`: sus entradas se conservan hasta la purga, para soporte, y la API no las lee. Que un `ADMIN` lea el audit log no le da más permisos sobre nada: es solo lectura |
 | Reenviar la confirmación de los destinatarios de un canal | `CHANNEL_WRITE` sobre la organización del canal; un canal de otra organización da `404` a quien no es miembro, y uno de webhook, `409`. `ChannelService.resendConfirmations` autoriza antes de gastar el presupuesto (20 por hora por organización y por usuario, compartido con crear y cambiar canales), toma el bloqueo de los canales de la organización y repite la autorización con los roles de ese momento: quien no puede escribir el canal nunca gasta el de la organización |
 | Confirmar un destinatario (`POST /api/v1/notification-recipients/confirm`) | **Endpoint público**: no pide sesión, porque quien confirma es el dueño de un buzón que puede no tener cuenta. Lo único que da acceso es el token del email (256 bits, un solo uso, solo se guarda su SHA-256), más un límite de 10 por minuto por IP. Se suma a `/api/v1/auth/**` como ruta pública de la API, con `permitAll` solo para `POST` sobre esa ruta. Confirmar no es un permiso sobre la organización: no lee nada ni da ningún rol, y todo fallo da el mismo `400 invalid-token` |
 | Darse de baja de una organización, deshacerlo y la baja de un clic (`POST /api/v1/notification-recipients/unsubscribe`, `…/resubscribe` y `…/one-click-unsubscribe`, OW-049) | **Endpoints públicos**, por lo mismo que `confirm`: quien se da de baja es el dueño de un buzón que puede no tener cuenta. Lo único que da acceso es un token derivado del email (HMAC de 256 bits sobre el id de la confirmación, con un propósito propio; no se guarda ni caduca): `ous_` para darse de baja y deshacerlo, `ouc_` solo para darse de baja, porque viaja en la URL de `List-Unsubscribe`. Límite por IP: 10 por minuto en `unsubscribe` y `resubscribe` (compartidos) y 60 en el de un clic. No son un permiso sobre la organización: no leen nada ni dan ningún rol, y solo pueden quitar los envíos a una dirección. Todo fallo da el mismo `400 invalid-token`. **`unsubscribe` y `resubscribe` son `permitAll` solo para `POST`. `one-click-unsubscribe` es `permitAll` para cualquier método**, a propósito: con solo `POST`, un `GET` anónimo (un antivirus o una vista previa que abre la URL) daría `401` en lugar del `405` que fija el contrato. La ruta no tiene más handler que el `POST` con `List-Unsubscribe=One-Click`, así que abrirla a otros métodos no deja entrar a nada más |
@@ -200,4 +205,5 @@ Las páginas de estado se leen **sin autenticación**. Reglas previstas:
 - **Matriz de endpoints:** para cada endpoint, peticiones como `OWNER`, `ADMIN`, `MEMBER`, `VIEWER`, un no miembro y un anónimo, comparando con los códigos esperados (`EndpointAuthorizationMatrixIT`, con un test de completitud sobre los endpoints registrados; [cómo añadir filas](../testing/testing-strategy.md#cómo-añadir-un-endpoint-a-la-matriz-de-autorización)).
 - **Invariante del último `OWNER`:** dos `OWNER` que se degradan el uno al otro a la vez; al terminar queda al menos uno.
 - **IDOR:** cada endpoint con id se prueba con dos organizaciones.
+- **Audit log (OW-040):** la fila de `AUDIT_READ` en la matriz de roles (`RoleTest`: `OWNER` y `ADMIN` sí, `MEMBER` y `VIEWER` no) y la del endpoint en la matriz de endpoints: `GET /api/v1/organizations/{orgId}/audit-log` da `200` a `OWNER` y `ADMIN`, `403` a `MEMBER` y `VIEWER`, `404` a quien no es miembro y `401` a un anónimo. Una mutación que quite `AUDIT_READ` a `ADMIN` tiene que fallar en las dos.
 - **Invitaciones:** un `ADMIN` no invita a `OWNER` ni a `ADMIN` ni lee, reenvía o revoca esas invitaciones; alguien de otra organización recibe `404` al leer, reenviar y revocar; una cuenta distinta de la invitada, o sin verificar, recibe `invalid-token` y la invitación sigue valiendo (`InvitationApiIT`, `InvitationAcceptApiIT`).

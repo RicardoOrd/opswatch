@@ -45,6 +45,7 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Rechazo de contraseñas comunes al registrarse y al cambiarla: 46 146 de una lista pública de filtraciones, dentro del jar y sin distinguir mayúsculas (OW-039) | **Implemented** |
 | Los canales de email solo envían a direcciones que confirmaron que quieren los avisos o a miembros de la organización con el email verificado; la dirección se guarda cifrada y se busca por una huella con clave (OW-046) | **Implemented** |
 | Baja de los destinatarios de los avisos por email: desde el propio email, sin cuenta, con un token para darse de baja y deshacerla y otro, solo de baja, para el clic de `List-Unsubscribe` (RFC 8058); un mensaje por destinatario y las bajas se guardan como lista de supresión (OW-049, v0.5.0 en curso) | **Implemented** |
+| Audit log de las acciones sensibles de cada organización (roles y miembros, invitaciones, borrados, pausas, canales y destinatarios): una entrada con quien la hizo, escrita en la transacción de la propia acción, legible por `OWNER` y `ADMIN` por la API y conservada 365 días (OW-040, v0.5.0 en curso) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
 **Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
@@ -105,6 +106,7 @@ flowchart LR
         monitoring
         incident
         notification
+        audit
         egress
         shared
     end
@@ -122,6 +124,7 @@ flowchart LR
 | `monitoring` | Configuración de monitores, programación y ejecución de checks, historial y uptime |
 | `incident` | Ciclo de vida de incidentes |
 | `notification` | Canales de notificación y entrega con reintentos |
+| `audit` | Audit log: quién hizo cada acción sensible de una organización, escrito en la transacción de la acción y legible por `OWNER` y `ADMIN` |
 | `egress` | Cliente HTTP saliente protegido contra SSRF |
 | `shared` | Formato de errores, paginación, `Clock` y cifrado de secretos. Sin lógica de negocio |
 
