@@ -10,13 +10,15 @@ import org.junit.jupiter.api.Test;
 class RecipientConfirmationEmailsTest {
 
     private static final String TOKEN = "oct_" + "A".repeat(43);
+    private static final String UNSUBSCRIBE_TOKEN = "ous_" + "B".repeat(64);
     private static final Instant EXPIRES_AT = Instant.parse("2026-12-18T12:30:00Z");
 
     @Test
     void theEmailHasTheTokenAndExplainsTheEndpointWithoutALinkWhenThereIsNoBaseUrl() {
         RecipientConfirmationEmails emails = new RecipientConfirmationEmails(new WebProperties(""));
 
-        MailMessage message = emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN);
+        MailMessage message =
+                emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
 
         assertThat(message.to()).containsExactly("luis@example.com");
         assertThat(message.subject()).isEqualTo(RecipientConfirmationEmails.SUBJECT);
@@ -37,7 +39,8 @@ class RecipientConfirmationEmailsTest {
         RecipientConfirmationEmails emails =
                 new RecipientConfirmationEmails(new WebProperties("https://opswatch.example.com/"));
 
-        MailMessage message = emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN);
+        MailMessage message =
+                emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
 
         String link = "https://opswatch.example.com/notification-recipients/confirm#token=" + TOKEN;
         assertThat(message.text()).contains(link);
@@ -52,7 +55,12 @@ class RecipientConfirmationEmailsTest {
         RecipientConfirmationEmails emails = new RecipientConfirmationEmails(new WebProperties(""));
 
         MailMessage message = emails.confirmation(
-                "luis@example.com", "<script>alert(1)</script> & Co", "<b>On call</b>", EXPIRES_AT, TOKEN);
+                "luis@example.com",
+                "<script>alert(1)</script> & Co",
+                "<b>On call</b>",
+                EXPIRES_AT,
+                TOKEN,
+                UNSUBSCRIBE_TOKEN);
 
         assertThat(message.html())
                 .doesNotContain("<script>")
@@ -67,9 +75,59 @@ class RecipientConfirmationEmailsTest {
     void theTokenOnlyAppearsWhereItIsMeantToBeCopied() {
         RecipientConfirmationEmails emails = new RecipientConfirmationEmails(new WebProperties(""));
 
-        MailMessage message = emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN);
+        MailMessage message =
+                emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
 
         // Once as the token, once in the example of the request body
         assertThat(message.text().split(TOKEN, -1)).hasSize(3);
+    }
+
+    @Test
+    void theFooterExplainsTheOptOutWithoutALinkWhenThereIsNoBaseUrl() {
+        RecipientConfirmationEmails emails = new RecipientConfirmationEmails(new WebProperties(""));
+
+        MailMessage message =
+                emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
+
+        assertThat(message.text())
+                .contains(
+                        "To stop every email that OpsWatch sends to this address for the organization \"CharityLink\"")
+                .contains("notices, tests and requests to confirm")
+                .contains(UNSUBSCRIBE_TOKEN)
+                .contains("POST /api/v1/notification-recipients/unsubscribe")
+                .contains("POST /api/v1/notification-recipients/resubscribe")
+                .doesNotContain("http");
+        assertThat(message.html())
+                .contains(UNSUBSCRIBE_TOKEN)
+                .contains("POST /api/v1/notification-recipients/unsubscribe")
+                .doesNotContain("<a ")
+                .doesNotContain("href=\"http");
+        // Once as the token and once in the example of the request body
+        assertThat(message.text().split(UNSUBSCRIBE_TOKEN, -1)).hasSize(3);
+    }
+
+    @Test
+    void withABaseUrlTheOptOutLinkCarriesItsTokenInTheFragmentOnly() {
+        RecipientConfirmationEmails emails =
+                new RecipientConfirmationEmails(new WebProperties("https://opswatch.example.com/"));
+
+        MailMessage message =
+                emails.confirmation("luis@example.com", "CharityLink", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
+
+        String link = "https://opswatch.example.com/notification-recipients/unsubscribe#token=" + UNSUBSCRIBE_TOKEN;
+        assertThat(message.text()).contains(link);
+        assertThat(message.html()).contains("href=\"" + link + "\"");
+        assertThat(message.text().replace(link, "")).doesNotContain("?token").doesNotContain("/" + UNSUBSCRIBE_TOKEN);
+        assertThat(message.html().replace(link, "")).doesNotContain("?token").doesNotContain("/" + UNSUBSCRIBE_TOKEN);
+    }
+
+    @Test
+    void theOrganizationNameIsEscapedInTheOptOutFooterToo() {
+        RecipientConfirmationEmails emails = new RecipientConfirmationEmails(new WebProperties(""));
+
+        MailMessage message = emails.confirmation(
+                "luis@example.com", "<img src=x onerror=alert(1)>", "On call", EXPIRES_AT, TOKEN, UNSUBSCRIBE_TOKEN);
+
+        assertThat(message.html()).doesNotContain("<img").contains("&lt;img src=x onerror=alert(1)&gt;");
     }
 }

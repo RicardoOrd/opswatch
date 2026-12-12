@@ -8,8 +8,8 @@ import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
@@ -26,13 +26,15 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Lock order of the callers (docs/database/database-design.md): the advisory lock of the organization's channels, then
  * the rows of {@code recipient_confirmations}, then the channel's row (written at the flush of the change). Confirming and
  * {@link #attachToken} each touch one row with one {@code UPDATE} and wait for nothing else, so they cannot close a cycle
- * with the callers. The purge skips the rows somebody holds.
+ * with the callers. Opting out and undoing it ({@link #optOut}, {@link #optIn}) are the same: one {@code UPDATE} of one
+ * row that waits for nothing else. The purge skips the rows somebody holds, and never deletes an opted-out one.
  */
 @Repository
 public class RecipientConfirmationRepository {
 
     private static final String ORPHAN_AND_OLD = """
             NOT EXISTS (SELECT 1 FROM channel_recipients cr WHERE cr.confirmation_id = rc.id)
+              AND rc.status <> 'OPTED_OUT'
               AND COALESCE(rc.requested_at, rc.created_at) < :cutoff""";
 
     private final JdbcClient jdbc;
@@ -198,23 +200,77 @@ public class RecipientConfirmationRepository {
     }
 
     /**
-     * The fingerprints, in hex, of the addresses of the organization that are confirmed, among {@code fingerprints}.
+     * Opts the address out: it must be pending or confirmed. The confirmation in progress stops working too: the token
+     * hash and its expiry go. One statement, so the database decides who wins against a confirmation that races it.
+     *
+     * @return the confirmation, or empty if there is none with this id or it was opted out already: {@link #find} tells
+     *     which
      */
-    public Set<String> confirmedAmong(UUID organizationId, Collection<byte[]> fingerprints) {
+    @Transactional
+    public Optional<RecipientConfirmation> optOut(UUID id, Instant now) {
+        return jdbc.sql("""
+                        UPDATE recipient_confirmations
+                        SET status = 'OPTED_OUT', opted_out_at = :now, token_hash = NULL, expires_at = NULL
+                        WHERE id = :id AND status IN ('PENDING', 'CONFIRMED')
+                        RETURNING id, organization_id, status, requested_at""")
+                .param("id", id)
+                .param("now", at(now))
+                .query(RecipientConfirmationRepository::map)
+                .optional();
+    }
+
+    /**
+     * Undoes the opt-out: only an opted-out address changes, and becomes confirmed, because only the owner of the mailbox
+     * holds the token that gets here. Any other address stays as it is.
+     *
+     * @return the confirmation, or empty if there is none with this id or it was not opted out: {@link #find} tells which
+     */
+    @Transactional
+    public Optional<RecipientConfirmation> optIn(UUID id, Instant now) {
+        return jdbc.sql("""
+                        UPDATE recipient_confirmations
+                        SET status = 'CONFIRMED', confirmed_at = :now
+                        WHERE id = :id AND status = 'OPTED_OUT'
+                        RETURNING id, organization_id, status, requested_at""")
+                .param("id", id)
+                .param("now", at(now))
+                .query(RecipientConfirmationRepository::map)
+                .optional();
+    }
+
+    /**
+     * What is stored now for this id: after an {@code UPDATE} that changed nothing, to tell a missing row from one that
+     * was already there.
+     */
+    public Optional<RecipientConfirmation> find(UUID id) {
+        return jdbc.sql("""
+                        SELECT id, organization_id, status, requested_at FROM recipient_confirmations
+                        WHERE id = :id""")
+                .param("id", id)
+                .query(RecipientConfirmationRepository::map)
+                .optional();
+    }
+
+    /**
+     * The confirmations of the organization among {@code fingerprints}, by fingerprint in hex: which of them have a row,
+     * and in what state. An address without a row is not in the result.
+     */
+    public Map<String, Known> deliverableAmong(UUID organizationId, Collection<byte[]> fingerprints) {
         if (fingerprints.isEmpty()) {
-            return Set.of();
+            return Map.of();
         }
         return jdbc
                 .sql("""
-                        SELECT address_fingerprint FROM recipient_confirmations
-                        WHERE organization_id = :organizationId AND status = 'CONFIRMED'
-                          AND address_fingerprint IN (:fingerprints)""")
+                        SELECT address_fingerprint, id, status FROM recipient_confirmations
+                        WHERE organization_id = :organizationId AND address_fingerprint IN (:fingerprints)""")
                 .param("organizationId", organizationId)
                 .param("fingerprints", List.copyOf(fingerprints))
-                .query((rs, row) -> HexFormat.of().formatHex(rs.getBytes("address_fingerprint")))
+                .query((rs, row) -> Map.entry(
+                        HexFormat.of().formatHex(rs.getBytes("address_fingerprint")),
+                        new Known(rs.getObject("id", UUID.class), ConfirmationStatus.valueOf(rs.getString("status")))))
                 .list()
                 .stream()
-                .collect(Collectors.toUnmodifiableSet());
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     /**
@@ -262,6 +318,9 @@ public class RecipientConfirmationRepository {
      * @param oldest the oldest of them; null if there are none
      */
     public record Requests(long count, @Nullable Instant oldest) {}
+
+    /** The confirmation of an address and where it stands. */
+    public record Known(UUID id, ConfirmationStatus status) {}
 
     /** What the email of a confirmation says; the address is still sealed. */
     public record Attached(UUID organizationId, byte[] addressCiphertext, String channelName) {

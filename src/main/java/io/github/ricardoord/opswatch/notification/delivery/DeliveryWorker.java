@@ -4,6 +4,7 @@ import io.github.ricardoord.opswatch.incident.IncidentDirectory;
 import io.github.ricardoord.opswatch.incident.IncidentSummary;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfig;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfigs;
+import io.github.ricardoord.opswatch.notification.application.DeliverableRecipient;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
 import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
@@ -25,6 +26,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,10 +50,10 @@ import org.springframework.transaction.support.TransactionOperations;
  * delivery is sent again. A disabled channel sends nothing: its delivery is {@code FAILED} at once.
  *
  * <p>An email channel sends only to the addresses that are deliverable when it sends ({@link
- * RecipientConfirmations#deliverable}): confirmed, or of a member of the organization with a verified email. The
- * others are left out of the message, in the order of the channel. If none is, the delivery is {@code FAILED} at once,
- * without an attempt to send and without retries, as for a disabled channel. The test of a channel goes through the same
- * check.
+ * RecipientConfirmations#deliverable}): with a confirmation that did not opt out, and confirmed or of a member of the
+ * organization with a verified email. The others are left out of the message, in the order of the channel. If none is,
+ * the delivery is {@code FAILED} at once, without an attempt to send and without retries, as for a disabled channel.
+ * The test of a channel goes through the same check.
  */
 @Component
 @ConditionalOnBooleanProperty(name = "opswatch.notification.delivery.enabled", matchIfMissing = true)
@@ -198,7 +200,8 @@ class DeliveryWorker {
     }
 
     /**
-     * What the channel sends, right before sending: its configuration with only the recipients that are deliverable now.
+     * What the channel sends, right before sending: its configuration with only the recipients that are deliverable now,
+     * in its own order.
      *
      * @return {@code null} if it is an email channel with none
      */
@@ -207,7 +210,9 @@ class DeliveryWorker {
         if (!(config instanceof ChannelConfig.Email email)) {
             return config;
         }
-        Set<String> deliverable = recipients.deliverable(channel.organizationId(), email.recipients());
+        Set<String> deliverable = recipients.deliverable(channel.organizationId(), email.recipients()).stream()
+                .map(DeliverableRecipient::address)
+                .collect(Collectors.toSet());
         List<String> kept =
                 email.recipients().stream().filter(deliverable::contains).toList();
         if (kept.isEmpty()) {

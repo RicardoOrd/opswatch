@@ -67,6 +67,19 @@ public class SecurityConfiguration {
                         // Whoever holds the token of a confirmation email confirms its address, with no account
                         .requestMatchers(HttpMethod.POST, "/api/v1/notification-recipients/confirm")
                         .permitAll()
+                        // The same for the opt-out of a recipient (OW-049): the token of the footer opts out and undoes
+                        // it
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/notification-recipients/unsubscribe",
+                                "/api/v1/notification-recipients/resubscribe")
+                        .permitAll()
+                        // The one-click opt-out (RFC 8058) is a POST made by the mail provider, but the method is left
+                        // open on purpose: a GET (an antivirus or a preview opening the URL) must reach MVC and get its
+                        // 405 Problem Details instead of the 401 of an unauthenticated request. Nothing else is mapped
+                        // on this path, and only the POST with List-Unsubscribe=One-Click opts anyone out
+                        .requestMatchers("/api/v1/notification-recipients/one-click-unsubscribe")
+                        .permitAll()
                         .anyRequest()
                         .authenticated())
                 // Rejected tokens go through the same entry point, so they also get Problem Details

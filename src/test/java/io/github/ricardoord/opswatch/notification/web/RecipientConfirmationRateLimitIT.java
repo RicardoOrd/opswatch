@@ -29,14 +29,17 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
  * The limits on asking the recipients of a channel to confirm (T-35): one request per address and organization every 24
  * hours, 20 an hour per organization and per user (here 3 and 5), shared by creating a channel, changing its recipients and
  * resending, and 10 a minute per client address to confirm (here 3). Its own Spring context, with small limits instead of
- * the high ones of the {@code test} profile.
+ * the high ones of the {@code test} profile. {@link RecipientOptOutRateLimitIT} uses the same one.
  */
 @IntegrationTest
 @TestPropertySource(
         properties = {
             "opswatch.notification.recipients.rate-limit-per-organization=3/1h",
             "opswatch.notification.recipients.rate-limit-per-user=5/1h",
-            "opswatch.notification.recipients.confirm-per-ip=3/1m"
+            "opswatch.notification.recipients.confirm-per-ip=3/1m",
+            // The same set as RecipientOptOutRateLimitIT, so both share one Spring context
+            "opswatch.notification.recipients.unsubscribe-per-ip=3/1m",
+            "opswatch.notification.recipients.one-click-per-ip=4/1m"
         })
 class RecipientConfirmationRateLimitIT {
 

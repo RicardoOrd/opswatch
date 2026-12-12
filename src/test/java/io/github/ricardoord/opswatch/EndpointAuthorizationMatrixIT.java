@@ -8,6 +8,7 @@ import io.github.ricardoord.opswatch.identity.application.AccountTokens;
 import io.github.ricardoord.opswatch.identity.security.AccessTokenIssuer;
 import io.github.ricardoord.opswatch.notification.application.ChannelDestination;
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
+import io.github.ricardoord.opswatch.notification.application.UnsubscribeTokens;
 import io.github.ricardoord.opswatch.shared.token.OpaqueTokens;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
@@ -110,6 +111,9 @@ class EndpointAuthorizationMatrixIT {
             POST   /api/v1/notification-channels/{channelId}/recipients/resend  202 202 403 403 404 401
             POST   /api/v1/notification-channels/{channelId}/test           202 202 403 403 404 401
             POST   /api/v1/notification-recipients/confirm                  204 204 204 204 204 204
+            POST   /api/v1/notification-recipients/unsubscribe              204 204 204 204 204 204
+            POST   /api/v1/notification-recipients/resubscribe              204 204 204 204 204 204
+            POST   /api/v1/notification-recipients/one-click-unsubscribe    204 204 204 204 204 204
             GET    /api/v1/notification-channels/{channelId}/deliveries     200 200 200 403 404 401
             """;
 
@@ -142,6 +146,9 @@ class EndpointAuthorizationMatrixIT {
 
     @Autowired
     private AccountTokens accountTokens;
+
+    @Autowired
+    private UnsubscribeTokens unsubscribeTokens;
 
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
@@ -419,6 +426,26 @@ class EndpointAuthorizationMatrixIT {
                         mvc.post(),
                         "/api/v1/notification-recipients/confirm",
                         "{\"token\": \"%s\"}".formatted(fixture.recipientToken())));
+        // The same for the opt-out: the token of the footer opts out and undoes it, the one of List-Unsubscribe only
+        // opts out, with the form body of RFC 8058
+        requests.put(
+                "POST /api/v1/notification-recipients/unsubscribe",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/notification-recipients/unsubscribe",
+                        "{\"token\": \"%s\"}".formatted(fixture.unsubscribeToken())));
+        requests.put(
+                "POST /api/v1/notification-recipients/resubscribe",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/notification-recipients/resubscribe",
+                        "{\"token\": \"%s\"}".formatted(fixture.unsubscribeToken())));
+        requests.put(
+                "POST /api/v1/notification-recipients/one-click-unsubscribe",
+                (mvc, fixture) -> mvc.post()
+                        .uri("/api/v1/notification-recipients/one-click-unsubscribe?token=" + fixture.oneClickToken())
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .formField("List-Unsubscribe", "One-Click"));
         requests.put(
                 "POST /api/v1/notification-channels/{channelId}/test",
                 (mvc, fixture) -> mvc.post().uri("/api/v1/notification-channels/{channelId}/test", fixture.channel()));
@@ -513,7 +540,8 @@ class EndpointAuthorizationMatrixIT {
                         new ChannelDestination.Email(List.of(uniqueEmail())))
                 .channel()
                 .id();
-        String recipientToken = insertPendingRecipient(organization);
+        UUID recipientId = UUID.randomUUID();
+        String recipientToken = insertPendingRecipient(organization, recipientId);
         return new Fixture(
                 organization,
                 project,
@@ -523,6 +551,8 @@ class EndpointAuthorizationMatrixIT {
                 channel,
                 emailChannel,
                 recipientToken,
+                unsubscribeTokens.linkToken(recipientId),
+                unsubscribeTokens.oneClickToken(recipientId),
                 callerTokens,
                 subject,
                 subjectEmail,
@@ -533,14 +563,14 @@ class EndpointAuthorizationMatrixIT {
     }
 
     /** An address of the organization waiting for its confirmation, whose email went out with this token. */
-    private String insertPendingRecipient(UUID organization) {
+    private String insertPendingRecipient(UUID organization, UUID id) {
         String token = OpaqueTokens.newValue("oct_");
         jdbc.update(
                 """
                 INSERT INTO recipient_confirmations (id, organization_id, address_fingerprint, address_ciphertext, token_hash,
                                                      requested_at, expires_at, created_at)
                 VALUES (?, ?, ?, ?, ?, now(), now() + interval '7 days', now())""",
-                UUID.randomUUID(),
+                id,
                 organization,
                 OpaqueTokens.sha256(UUID.randomUUID().toString()),
                 new byte[] {1, 2, 3},
@@ -600,6 +630,8 @@ class EndpointAuthorizationMatrixIT {
      * @param channel a webhook channel of the organization, whose secret can be rotated
      * @param emailChannel an email channel of the organization, whose recipients can be asked to confirm again
      * @param recipientToken the token of the confirmation email of an address of the organization
+     * @param unsubscribeToken the {@code ous_} token of that confirmation (the footer of its emails)
+     * @param oneClickToken the {@code ouc_} token of that confirmation (the {@code List-Unsubscribe} URL)
      * @param tokens the access token of each caller; none for {@link Caller#ANONYMOUS}
      * @param subject a {@code MEMBER} that the member endpoints change or remove
      * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
@@ -616,6 +648,8 @@ class EndpointAuthorizationMatrixIT {
             UUID channel,
             UUID emailChannel,
             String recipientToken,
+            String unsubscribeToken,
+            String oneClickToken,
             Map<Caller, @Nullable String> tokens,
             UUID subject,
             String subjectEmail,

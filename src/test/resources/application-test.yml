@@ -55,6 +55,8 @@ opswatch:
       rate-limit-per-organization: 100000/1h
       rate-limit-per-user: 100000/1h
       confirm-per-ip: 100000/1m
+      unsubscribe-per-ip: 100000/1m
+      one-click-per-ip: 100000/1m
     delivery:
       # Sin worker en el contexto compartido: enviaría las entregas que crean los incidentes de los demás tests. Los tests
       # de entrega construyen el suyo contra GreenMail (OW-036)

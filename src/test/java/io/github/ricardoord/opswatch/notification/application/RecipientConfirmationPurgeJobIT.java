@@ -78,6 +78,23 @@ class RecipientConfirmationPurgeJobIT {
                 .containsExactlyInAnyOrder(askedRecently, neverAskedAndNew, usedByAChannel);
     }
 
+    /** An opt-out is a suppression list: deleting it would let removing the address and adding it back reopen the sending. */
+    @Test
+    void anOptedOutOrphanIsNeverDeletedHoweverOld() {
+        UUID org = rows.organization();
+        Instant longAgo = Instant.now().minus(Duration.ofDays(3000));
+        UUID optedOut = insert(org, longAgo, longAgo);
+        jdbc.update(
+                "UPDATE recipient_confirmations SET status = 'OPTED_OUT', opted_out_at = ? WHERE id = ?",
+                at(longAgo),
+                optedOut);
+        UUID pending = insert(org, longAgo, longAgo);
+
+        assertThat(purgeJob.purge()).isGreaterThanOrEqualTo(1);
+
+        assertThat(existing(optedOut, pending)).containsExactly(optedOut);
+    }
+
     @Test
     void purgingInBatchesDeletesEverythingThatIsDue() {
         UUID org = rows.organization();

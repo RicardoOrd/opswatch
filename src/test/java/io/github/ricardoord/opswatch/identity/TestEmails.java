@@ -16,6 +16,7 @@ public final class TestEmails {
     private static final Pattern RESET_TOKEN = Pattern.compile("ort_[A-Za-z0-9_-]{43}");
     private static final Pattern INVITATION_TOKEN = Pattern.compile("oit_[A-Za-z0-9_-]{43}");
     private static final Pattern RECIPIENT_TOKEN = Pattern.compile("oct_[A-Za-z0-9_-]{43}");
+    private static final Pattern UNSUBSCRIBE_TOKEN = Pattern.compile("ous_[A-Za-z0-9_-]{64}");
 
     private TestEmails() {}
 
@@ -51,6 +52,15 @@ public final class TestEmails {
         Matcher matcher = RECIPIENT_TOKEN.matcher(text(message));
         if (!matcher.find()) {
             throw new IllegalStateException("The email has no recipient confirmation token: " + subject(message));
+        }
+        return matcher.group();
+    }
+
+    /** The opt-out token ({@code ous_}) of the footer of a recipient email, from its text part. */
+    public static String unsubscribeToken(MimeMessage message) {
+        Matcher matcher = UNSUBSCRIBE_TOKEN.matcher(text(message));
+        if (!matcher.find()) {
+            throw new IllegalStateException("The email has no opt-out token: " + subject(message));
         }
         return matcher.group();
     }

@@ -281,7 +281,7 @@ class ChannelApiIT {
                 .hasStatus(200)
                 .bodyJson()
                 .extractingPath("$.email.recipients")
-                .isEqualTo(List.of(Map.of("address", "l***@example.com", "confirmed", false)));
+                .isEqualTo(List.of(Map.of("address", "l***@example.com", "confirmed", false, "optedOut", false)));
         assertThat(unsealed(id)).isEqualTo(new ChannelConfig.Email(List.of("luis@example.com")));
     }
 

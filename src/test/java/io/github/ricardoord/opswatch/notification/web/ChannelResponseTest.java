@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 class ChannelResponseTest {
 
@@ -30,10 +31,34 @@ class ChannelResponseTest {
         assertThat(response.email()).isNotNull();
         assertThat(response.email().recipients())
                 .containsExactly(
-                        new ChannelResponse.RecipientResponse("o***@example.com", false),
-                        new ChannelResponse.RecipientResponse("a***@charitylink.org", true),
-                        new ChannelResponse.RecipientResponse("l***@example.com", false));
+                        new ChannelResponse.RecipientResponse("o***@example.com", false, false),
+                        new ChannelResponse.RecipientResponse("a***@charitylink.org", true, false),
+                        new ChannelResponse.RecipientResponse("l***@example.com", false, false));
         assertThat(response.webhook()).isNull();
+    }
+
+    @Test
+    void anAddressThatOptedOutIsNotConfirmedAndSaysSo() {
+        ChannelView view = emailChannel(
+                List.of("oncall@example.com", "ana@charitylink.org"),
+                Set.of("ana@charitylink.org"),
+                Set.of("oncall@example.com"));
+
+        assertThat(ChannelResponse.from(view).email().recipients())
+                .containsExactly(
+                        new ChannelResponse.RecipientResponse("o***@example.com", false, true),
+                        new ChannelResponse.RecipientResponse("a***@charitylink.org", true, false));
+    }
+
+    @Test
+    void optedOutIsAFieldOfTheJson() {
+        ChannelView view = emailChannel(List.of("oncall@example.com"), Set.of(), Set.of("oncall@example.com"));
+
+        String json = new JsonMapper()
+                .writeValueAsString(
+                        ChannelResponse.from(view).email().recipients().get(0));
+
+        assertThat(json).isEqualTo("{\"address\":\"o***@example.com\",\"confirmed\":false,\"optedOut\":true}");
     }
 
     @Test
@@ -41,13 +66,17 @@ class ChannelResponseTest {
         ChannelView view = emailChannel(List.of("oncall@example.com"), Set.of("someone-else@example.com"));
 
         assertThat(ChannelResponse.from(view).email().recipients())
-                .containsExactly(new ChannelResponse.RecipientResponse("o***@example.com", false));
+                .containsExactly(new ChannelResponse.RecipientResponse("o***@example.com", false, false));
     }
 
     private static ChannelView emailChannel(List<String> recipients, Set<String> deliverable) {
+        return emailChannel(recipients, deliverable, Set.of());
+    }
+
+    private static ChannelView emailChannel(List<String> recipients, Set<String> deliverable, Set<String> optedOut) {
         NotificationChannel channel = NotificationChannel.create(
                 UUID.randomUUID(), UUID.randomUUID(), null, "On call", ChannelType.EMAIL, new byte[] {1}, CLOCK);
         ReflectionTestUtils.setField(channel, "version", 0L);
-        return new ChannelView(channel, new ChannelConfig.Email(recipients), false, deliverable);
+        return new ChannelView(channel, new ChannelConfig.Email(recipients), false, deliverable, optedOut);
     }
 }

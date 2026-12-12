@@ -26,7 +26,9 @@ import org.thymeleaf.context.Context;
  * reading, so no input reaches a header.
  *
  * <p>The token goes in the link's fragment, which a browser never sends to a server, and in the body, for whoever calls
- * the API. It is never written to a log.
+ * the API. It is never written to a log. The email also carries the opt-out token ({@code ous_}, OW-049), the same way:
+ * it is the only email that reaches an address nobody confirmed, so whoever wants nothing from the organization can cut
+ * it from here, and undo it with the same token.
  */
 @Component
 @EnableConfigurationProperties(WebProperties.class)
@@ -37,6 +39,7 @@ class RecipientConfirmationEmails {
 
     static final String LOCATION = "notification/email/";
     static final String CONFIRM_PATH = "/notification-recipients/confirm";
+    static final String UNSUBSCRIBE_PATH = "/notification-recipients/unsubscribe";
     static final String SUBJECT = "Confirm that you want to receive OpsWatch notices";
 
     private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern(
@@ -50,15 +53,27 @@ class RecipientConfirmationEmails {
         this.web = web;
     }
 
-    MailMessage confirmation(String to, String organizationName, String channelName, Instant expiresAt, String token) {
+    /** @param unsubscribeToken the {@code ous_} token of the confirmation, for the footer that opts out */
+    MailMessage confirmation(
+            String to,
+            String organizationName,
+            String channelName,
+            Instant expiresAt,
+            String token,
+            String unsubscribeToken) {
         Map<String, Object> variables = new HashMap<>();
         variables.put("organizationName", organizationName);
         variables.put("channelName", channelName);
         variables.put("expiresAt", EXPIRY.format(expiresAt));
         variables.put("token", token);
+        variables.put("unsubscribeToken", unsubscribeToken);
         String base = web.urlOf(CONFIRM_PATH);
         if (base != null) {
             variables.put("confirmUrl", base + "#token=" + token);
+        }
+        String unsubscribeBase = web.urlOf(UNSUBSCRIBE_PATH);
+        if (unsubscribeBase != null) {
+            variables.put("unsubscribeUrl", unsubscribeBase + "#token=" + unsubscribeToken);
         }
         Context context = new Context(Locale.ENGLISH, variables);
         return new MailMessage(
