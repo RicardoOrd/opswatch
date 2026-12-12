@@ -33,7 +33,7 @@ La V14 (OW-049) añade la baja de los destinatarios a `recipient_confirmations`:
   - la columna `opted_out_at timestamptz`, nula hasta la primera baja (deshacerla la conserva, como rastro);
   - sustituye `ck_recipient_confirmations_status` por `CHECK (status IN ('PENDING', 'CONFIRMED', 'OPTED_OUT'))` (borra y vuelve a crear la restricción, con el mismo nombre);
   - un `CHECK` nuevo, `ck_recipient_confirmations_opted_out`, exige `opted_out_at` en las `OPTED_OUT`;
-  - es aditiva: una instancia anterior que conviva durante un despliegue nunca escribe `OPTED_OUT`, así que no hay filas que no entienda. No hace falta relleno.
+  - es aditiva: una instancia anterior que conviva durante un despliegue nunca escribe `OPTED_OUT`. No hace falta relleno. Lo que sí puede pasar en esa ventana es que una instancia anterior **lea** una fila `OPTED_OUT`. Si edita un canal con una dirección dada de baja, falla con `500`, porque su enum no conoce el valor. Y como no excluye las bajas de los miembros, puede enviar un aviso a un miembro dado de baja. La ventana dura lo que el despliegue, y se acepta.
 
 - Formato: `V<n>__<módulo>_<descripción_en_snake_case>.sql`.
 - `<n>` es un entero secuencial global. El módulo en el nombre indica quién es el dueño de la migración sin necesidad de abrirla.

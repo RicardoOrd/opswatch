@@ -21,8 +21,9 @@ public interface MailTransport {
      * Sends each message in the same SMTP connection, so a notice for many people is one connection and one message
      * each. A message that the server did not take does not stop the others.
      *
-     * <p>If the failure is not of one message (the connection, the authentication), every message fails with the
-     * reason of that failure: it is not known which of them the server took, and a delivery is at least once.
+     * <p>If the connection or the authentication fails, every message fails with the reason of that failure. A failure
+     * to close the connection after the server took all of them is not a failure of any message: all are sent. Any other
+     * failure that is of no message fails them all, because a delivery is at least once: the worst case is a duplicate.
      *
      * @return the result of each message, in the order of {@code messages}. The {@linkplain MailResult#failure()
      *     failure} says what went wrong with the server and never names a recipient

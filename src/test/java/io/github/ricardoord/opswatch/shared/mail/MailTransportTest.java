@@ -1,6 +1,7 @@
 package io.github.ricardoord.opswatch.shared.mail;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.icegreen.greenmail.junit5.GreenMailExtension;
@@ -210,19 +211,53 @@ class MailTransportTest {
         }
     }
 
+    /** What {@code JavaMailSenderImpl.doSend} throws when only {@code Transport.close()} fails: the server took all. */
+    private static org.springframework.mail.MailSendException closeFailed() {
+        return new org.springframework.mail.MailSendException(
+                SmtpMailTransport.CLOSE_FAILED_AFTER_SENDING, new MessagingException("ada@example.com reset"));
+    }
+
     @Test
-    void aFailureThatIsNotOfAMessageFailsThemAllBecauseItIsNotKnownWhichOnesGotThrough() {
+    void aFailureToCloseTheConnectionAfterSendingLeavesEveryMessageSent() {
         RecordingSender sender = new RecordingSender(SMTP.getSmtp().getPort());
-        // What Spring Mail throws when the connection fails to close after the messages: no message in the map
+        sender.failure = _ -> closeFailed();
+
+        List<MailResult> results = transportOver(sender)
+                .sendEach(List.of(message("ada@example.com", Map.of()), message("grace@example.com", Map.of())));
+
+        assertThat(results).containsExactly(MailResult.sent(), MailResult.sent());
+    }
+
+    @Test
+    void aFailureWithoutFailedMessagesThatIsNotTheCloseFailsThemAll() {
+        RecordingSender sender = new RecordingSender(SMTP.getSmtp().getPort());
         sender.failure = _ -> new org.springframework.mail.MailSendException(
-                "Failed to close server connection after message sending",
-                new MessagingException("ada@example.com closed the connection"));
+                "Something else broke", new MessagingException("ada@example.com closed the connection"));
 
         List<MailResult> results = transportOver(sender)
                 .sendEach(List.of(message("ada@example.com", Map.of()), message("grace@example.com", Map.of())));
 
         assertThat(results)
                 .containsExactly(MailResult.failed("SMTP send failed"), MailResult.failed("SMTP send failed"));
+    }
+
+    @Test
+    void sendDoesNotThrowWhenOnlyTheCloseOfTheConnectionFailedAfterTheServerTookTheMessage() {
+        RecordingSender sender = new RecordingSender(SMTP.getSmtp().getPort());
+        sender.failure = _ -> closeFailed();
+
+        assertThatCode(() -> transportOver(sender).send(message("ada@example.com", Map.of())))
+                .doesNotThrowAnyException();
+        assertThat(sender.calls).hasSize(1);
+    }
+
+    @Test
+    void sendStillFailsForAnyOtherMailSendExceptionWithoutFailedMessages() {
+        RecordingSender sender = new RecordingSender(SMTP.getSmtp().getPort());
+        sender.failure = _ -> new org.springframework.mail.MailSendException("Something else broke");
+
+        assertThatThrownBy(() -> transportOver(sender).send(message("ada@example.com", Map.of())))
+                .isInstanceOf(MailSendException.class);
     }
 
     @Test
