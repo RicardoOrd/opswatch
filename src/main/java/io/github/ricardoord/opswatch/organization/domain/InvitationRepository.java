@@ -6,6 +6,8 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -191,6 +193,26 @@ public class InvitationRepository {
                 == 1;
     }
 
+    /**
+     * Revokes the open invitations (expired or not) that {@code invitedBy} made to the organization for any of the
+     * {@code roles}, with one {@code UPDATE} under the organization's lock.
+     *
+     * @return the invitations it revoked
+     */
+    public List<Invitation> revokeOpenBy(
+            UUID organizationId, UUID invitedBy, Collection<Role> roles, Instant now, UUID revokedBy) {
+        return jdbc.sql("UPDATE invitations SET revoked_at = :now, revoked_by = :revokedBy"
+                        + " WHERE organization_id = :organizationId AND invited_by = :invitedBy AND role IN (:roles)"
+                        + " AND " + OPEN + " RETURNING " + COLUMNS)
+                .param("now", at(now))
+                .param("revokedBy", revokedBy)
+                .param("organizationId", organizationId)
+                .param("invitedBy", invitedBy)
+                .param("roles", roles.stream().map(Role::name).toList())
+                .query(InvitationRepository::map)
+                .list();
+    }
+
     /** @return whether it was open, unexpired and still had that token */
     public boolean accept(UUID id, byte[] tokenHash, Instant now, UUID acceptedBy) {
         return jdbc.sql("UPDATE invitations SET accepted_at = :now, accepted_by = :acceptedBy"
@@ -207,16 +229,24 @@ public class InvitationRepository {
      * Deletes up to {@code batchSize} invitations that expired, were accepted or were revoked before {@code cutoff}, in
      * its own short transaction (docs/database/data-retention.md).
      *
+     * <p>The subquery locks the rows it picks and skips the ones another transaction holds, and the outer
+     * {@code DELETE} repeats the conditions. Both are needed against a resend: it renews {@code expires_at} of an
+     * expired invitation, and a purge that had already picked the row, and then waited for the resend's lock, would
+     * delete the renewed invitation anyway, because {@code id = ANY (…)} alone is not re-checked against the new
+     * version of the row.
+     *
      * @return how many it deleted
      */
     @Transactional
     public int deleteSettledBefore(Instant cutoff, int batchSize) {
         return jdbc.sql("""
                         DELETE FROM invitations
-                        WHERE id = ANY (ARRAY(
+                        WHERE (expires_at < :cutoff OR accepted_at < :cutoff OR revoked_at < :cutoff)
+                          AND id = ANY (ARRAY(
                             SELECT id FROM invitations
                             WHERE expires_at < :cutoff OR accepted_at < :cutoff OR revoked_at < :cutoff
-                            LIMIT :batchSize))""")
+                            LIMIT :batchSize
+                            FOR UPDATE SKIP LOCKED))""")
                 .param("cutoff", at(cutoff))
                 .param("batchSize", batchSize)
                 .update();
@@ -232,12 +262,21 @@ public class InvitationRepository {
         }
     }
 
-    /** Only the columns the API sorts by, written here: no client text reaches the SQL. */
+    /**
+     * Only the columns the API sorts by, written here: no client text reaches the SQL. {@code id} always closes the
+     * order, so that rows with equal values keep their place from one page to the next.
+     */
     private static String orderBy(Sort sort) {
-        List<String> orders = sort.stream()
+        if (sort.isUnsorted()) {
+            return " ORDER BY created_at, id";
+        }
+        List<String> orders = new ArrayList<>(sort.stream()
                 .map(order -> column(order.getProperty()) + (order.isAscending() ? " ASC" : " DESC"))
-                .toList();
-        return orders.isEmpty() ? " ORDER BY created_at, id" : " ORDER BY " + String.join(", ", orders);
+                .toList());
+        if (sort.stream().noneMatch(order -> "id".equals(order.getProperty()))) {
+            orders.add("id");
+        }
+        return " ORDER BY " + String.join(", ", orders);
     }
 
     private static String column(String property) {

@@ -75,7 +75,6 @@ class EndpointAuthorizationMatrixIT {
             PATCH  /api/v1/organizations/{orgId}                    200 200 403 403 404 401
             DELETE /api/v1/organizations/{orgId}                    204 403 403 403 404 401
             GET    /api/v1/organizations/{orgId}/members            200 200 200 200 404 401
-            POST   /api/v1/organizations/{orgId}/members            201 201 403 403 404 401
             PATCH  /api/v1/organizations/{orgId}/members/{userId}   200 200 403 403 404 401
             DELETE /api/v1/organizations/{orgId}/members/{userId}   204 204 403 403 404 401
             POST   /api/v1/organizations/{orgId}/invitations        201 201 403 403 404 401
@@ -279,12 +278,6 @@ class EndpointAuthorizationMatrixIT {
                 "GET /api/v1/organizations/{orgId}/members",
                 (mvc, fixture) -> mvc.get().uri("/api/v1/organizations/{orgId}/members", fixture.organization()));
         requests.put(
-                "POST /api/v1/organizations/{orgId}/members",
-                (mvc, fixture) -> json(
-                        mvc.post(),
-                        "/api/v1/organizations/" + fixture.organization() + "/members",
-                        "{\"email\": \"%s\", \"role\": \"VIEWER\"}".formatted(fixture.newcomerEmail())));
-        requests.put(
                 "PATCH /api/v1/organizations/{orgId}/members/{userId}",
                 (mvc, fixture) -> json(
                         mvc.patch(),
@@ -472,8 +465,6 @@ class EndpointAuthorizationMatrixIT {
         String subjectEmail = uniqueEmail();
         UUID subject = insertUser(subjectEmail, passwordHash);
         insertMembership(organization, subject, "MEMBER");
-        String newcomerEmail = uniqueEmail();
-        insertUser(newcomerEmail, passwordHash);
         String verifyEmailToken =
                 accountTokens.issue(insertUnverifiedUser(passwordHash), AccountTokenPurpose.VERIFY_EMAIL);
         String resetPasswordToken =
@@ -510,7 +501,6 @@ class EndpointAuthorizationMatrixIT {
                 callerTokens,
                 subject,
                 subjectEmail,
-                newcomerEmail,
                 verifyEmailToken,
                 resetPasswordToken,
                 invitation,
@@ -569,7 +559,6 @@ class EndpointAuthorizationMatrixIT {
      * @param channel a webhook channel of the organization, whose secret can be rotated
      * @param tokens the access token of each caller; none for {@link Caller#ANONYMOUS}
      * @param subject a {@code MEMBER} that the member endpoints change or remove
-     * @param newcomerEmail a user with an account who is not a member yet
      * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
      * @param resetPasswordToken a password reset token issued by {@link AccountTokens} to an account of its own
      * @param invitation a pending invitation of a {@code VIEWER} to the organization
@@ -585,7 +574,6 @@ class EndpointAuthorizationMatrixIT {
             Map<Caller, @Nullable String> tokens,
             UUID subject,
             String subjectEmail,
-            String newcomerEmail,
             String verifyEmailToken,
             String resetPasswordToken,
             UUID invitation,

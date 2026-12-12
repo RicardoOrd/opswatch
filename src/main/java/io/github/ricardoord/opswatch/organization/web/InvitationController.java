@@ -209,6 +209,14 @@ class InvitationController {
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
                             schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(
+            responseCode = "422",
+            description = "The invitation had expired and the members and the pending invitations fill the "
+                    + "organization (50)",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
             responseCode = "429",
             description = "The caller or the organization sent too many invitations; see Retry-After",
             content =

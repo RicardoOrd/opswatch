@@ -31,17 +31,18 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 
 - **Es dueño de:** `users` y `refresh_tokens`.
 - **Hace:** registro, login, emisión y validación de JWT, refresh token con rotación, logout, perfil del usuario actual, rate limiting de autenticación y la configuración de Spring Security (`SecurityFilterChain`).
-- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario).
+- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario y `verifiedEmailOf`: el email de una cuenta activa que lo verificó, para decidir sobre algo que exige que el email sea suyo, como aceptar una invitación, OW-038).
 - **Publica:** nada en V1.
 - **Escucha:** nada.
 
 ### `organization`
 
-- **Es dueño de:** `organizations`, `memberships` y `projects`.
-- **Hace:** CRUD de organizaciones y proyectos, gestión de miembros y roles, invariante del último `OWNER` y **decisiones de autorización**.
+- **Es dueño de:** `organizations`, `memberships`, `projects` e `invitations`.
+- **Hace:** CRUD de organizaciones y proyectos, gestión de miembros y roles, invitaciones (crear, reenviar, revocar y aceptar: la única forma de sumar miembros, OW-038), invariante del último `OWNER` y **decisiones de autorización**.
 - **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), los enums `Role` y `Permission`.
-- **Publica:** `ProjectDeleted` y `OrganizationDeleted`.
-- **Escucha:** nada.
+- **Publica:** `ProjectDeleted`, `OrganizationDeleted` e `InvitationEmailRequested`.
+- **Escucha:** `InvitationEmailRequested`, su propio evento: el listener (`InvitationEmailListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción. Pasar por un evento y no llamar al envío desde el servicio mantiene el SMTP fuera de la transacción que bloquea la organización, y deja el reintento al registro de publicaciones ([eventos](events.md)).
+- **Usa:** `UserDirectory` de `identity`, `shared.mail` para enviar y `shared.token` para generar y resumir los tokens.
 
 ### `monitoring`
 
@@ -78,7 +79,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 ### `shared`
 
 - **Es dueño de:** nada persistente.
-- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales), el transporte de email (`shared.mail`: `MailTransport`, `MailMessage`, `MailProperties` y el ayudante de plantillas `MailTemplateEngines`, OW-037) y el mantenimiento del registro de eventos (purga del archivo, gauge de pendientes y reintento de las publicaciones fallidas), que sirve a todos los módulos con listeners asíncronos.
+- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales), el transporte de email (`shared.mail`: `MailTransport`, `MailMessage`, `MailProperties` y el ayudante de plantillas `MailTemplateEngines`, OW-037), los tokens opacos de un solo uso (`shared.token.OpaqueTokens`: generación, SHA-256 y forma; los usan `identity` para los de cuenta y `organization` para las invitaciones, OW-038) y el mantenimiento del registro de eventos (purga del archivo, gauge de pendientes y reintento de las publicaciones fallidas), que sirve a todos los módulos con listeners asíncronos.
 
 ## 4. Reglas de dependencia
 
@@ -135,7 +136,8 @@ src/main/java/io/github/ricardoord/opswatch/
 ├── shared/                          (módulo abierto)
 │   ├── error/        DomainException, NotFoundException, ConflictException, ProblemDetailsHandler
 │   ├── web/          RequestIdFilter, PageResponse, PageQuery, CursorPage, CursorQuery
-│   ├── security/     CurrentUser, CurrentUserArgumentResolver
+│   ├── security/     CurrentUser, CurrentUserArgumentResolver, EmailHash
+│   ├── token/        OpaqueTokens (token con prefijo, SHA-256 y comprobación de forma, OW-038)
 │   ├── crypto/       SecretCipher (AES-256-GCM con key id)
 │   ├── events/       EventPublicationPurgeJob, IncompleteEventPublicationsMonitor, EventPublicationRetryJob
 │   ├── mail/         MailTransport, MailMessage, MailProperties, MailSendException (transporte SMTP, OW-037)
@@ -157,10 +159,12 @@ src/main/java/io/github/ricardoord/opswatch/
 ├── organization/
 │   ├── AccessControl.java, Permission.java, Role.java  ← API pública
 │   ├── ProjectDirectory.java, ProjectRef.java           ← API pública
-│   ├── ProjectDeleted.java, OrganizationDeleted.java    ← eventos publicados
-│   ├── domain/       Organization, Membership, Project, repositorios
-│   ├── application/  OrganizationService, MembershipService, ProjectService, DefaultAccessControl
-│   └── web/          OrganizationController, MemberController, ProjectController, DTOs
+│   ├── ProjectDeleted.java, OrganizationDeleted.java,
+│   │   InvitationEmailRequested.java                    ← eventos publicados
+│   ├── domain/       Organization, Membership, Invitation, Project, repositorios (InvitationRepository, con JDBC)
+│   ├── application/  OrganizationService, MembershipService, InvitationService, ProjectService, DefaultAccessControl,
+│   │                 InvitationEmailListener, InvitationEmails, InvitationPurgeJob
+│   └── web/          OrganizationController, MemberController, InvitationController, ProjectController, DTOs
 ├── monitoring/
 │   ├── MonitorWentDown.java, MonitorRecovered.java,
 │   │   MonitorPaused.java, MonitorDeleted.java          ← eventos publicados

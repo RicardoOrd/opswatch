@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037. OW-039, OW-037 y OW-047 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037. OW-039, OW-037, OW-047 y OW-038 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -403,7 +403,7 @@ Hecha el 2026-09-28: documentación publicada en el PR #1, issues creadas desde 
   - Unitarios: reglas de cambio de rol (`MembershipPolicyTest`).
   - Integración (concurrencia): la carrera de los dos `OWNER` contra PostgreSQL real (`MembershipRaceIT`, 50 repeticiones). Sin el `FOR UPDATE`, los dos cambios entran y la organización se queda sin `OWNER`: comprobado quitándolo.
   - API y seguridad: endpoints por rol e IDOR (`MemberApiIT`).
-- **Security considerations:** escalada de privilegios dentro de la organización (T-11) y carrera que deja una organización sin dueño (T-16). La enumeración de emails al añadir miembros es un riesgo aceptado hasta las invitaciones de OW-038 (T-06).
+- **Security considerations:** escalada de privilegios dentro de la organización (T-11) y carrera que deja una organización sin dueño (T-16). La enumeración de emails al añadir miembros fue un riesgo aceptado hasta las invitaciones de OW-038 (T-06), que retiró el alta.
 - **Dependencies:** OW-016.
 - **Definition of Done:** las reglas de la sección 3 del modelo de autorización coinciden con el código.
 
@@ -1165,7 +1165,7 @@ Huecos y contradicciones corregidos:
 ### OW-037 · Emails de cuenta, verificación de email y registro sin enumeración
 `feature` `security` `architecture` · P1 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
-- **Context:** T-06 ([threat model](../security/threat-model.md)). El registro responde `409` a un email registrado, y el login acepta cualquier cuenta `ACTIVE`, verificada o no. El envío de emails vive en `notification.delivery`, y `identity` no puede depender de `notification` ([módulos](../architecture/modules.md#4-reglas-de-dependencia)). OW-047, OW-038 y OW-046 reutilizan lo que construye esta issue.
+- **Context:** T-06 ([threat model](../security/threat-model.md)). Hasta esta issue, el registro respondía `409` a un email registrado, y el login aceptaba cualquier cuenta `ACTIVE`, verificada o no. El envío de emails vivía en `notification.delivery`, y `identity` no puede depender de `notification` ([módulos](../architecture/modules.md#4-reglas-de-dependencia)). OW-047, OW-038 y OW-046 reutilizan lo que construye esta issue.
 - **Objective:** un registro que responde igual exista o no el email, cuentas que no inician sesión hasta verificar su email, y la infraestructura para enviar emails de cuenta.
 - **Tasks:**
   - **`shared.mail`** (decisión de Ricardo del 2026-10-12):
@@ -1269,33 +1269,50 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** catálogo de endpoints y threat model.
 
 ### OW-038 · Invitaciones a organizaciones (sustituyen al alta directa por email)
-`feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
-- **Context:** T-06 al añadir miembros: `POST /api/v1/organizations/{orgId}/members` responde `404` a un email sin cuenta, y añade a alguien sin su consentimiento. El diseño preveía aceptar con el token en la ruta (`POST /api/v1/invitations/{token}/accept`), que lo dejaría en los logs de acceso.
+- **Context:** T-06 al añadir miembros: `POST /api/v1/organizations/{orgId}/members` respondía `404` a un email sin cuenta, y añadía a alguien sin su consentimiento. El diseño preveía aceptar con el token en la ruta (`POST /api/v1/invitations/{token}/accept`), que lo dejaría en los logs de acceso.
 - **Objective:** sumar miembros solo con invitaciones que la persona invitada acepta, sin revelar si un email tiene cuenta.
 - **Tasks:**
-  - [ ] Migración `organization_create_invitations`: `id`, `organization_id`, `email` (normalizado), `role`, `token_hash` (único, nulo hasta el primer envío), `invited_by`, `created_at`, `expires_at`, `accepted_at`, `accepted_by`, `revoked_at` y `revoked_by`. Un índice único parcial impide dos invitaciones pendientes al mismo email en una organización.
-  - [ ] `POST /api/v1/organizations/{orgId}/invitations` con `{ "email": "…", "role": "MEMBER" }` → `201` con la invitación, sin token:
+  - [x] Migración `V12__organization_create_invitations`: `id`, `organization_id`, `email` (normalizado), `role`, `token_hash` (único, nulo hasta el primer envío), `invited_by`, `created_at`, `expires_at`, `accepted_at`, `accepted_by`, `revoked_at` y `revoked_by`. Un índice único parcial impide dos invitaciones pendientes al mismo email en una organización.
+  - [x] `POST /api/v1/organizations/{orgId}/invitations` con `{ "email": "…", "role": "MEMBER" }` → `201` con la invitación, sin token:
     - con los permisos del alta de hoy: `MEMBER_MANAGE_BASIC` o `_PRIVILEGED` según el rol;
     - la misma respuesta tenga o no cuenta el email;
     - `409` si ya es miembro (quien invita ya ve la lista de miembros) o si ya tiene una invitación pendiente;
     - la cuota de 50 cuenta los miembros más las invitaciones pendientes, con la organización bloqueada como en OW-017.
-  - [ ] `GET …/invitations` (pendientes, paginado), `DELETE /api/v1/invitations/{invitationId}` (revocar) y `POST /api/v1/invitations/{invitationId}/resend` (token nuevo), con los mismos permisos.
-  - [ ] Email por `shared.mail` desde un listener de `organization` (`InvitationCreated`): el token se genera al enviar (`oit_`), caduca a los 7 días (`opswatch.organization.invitations.ttl`), y el nombre de la organización y el de quien invita van escapados.
-  - [ ] `POST /api/v1/invitations/accept` con `{ "token": "…" }` → `200` con la membresía:
+  - [x] `GET …/invitations` (pendientes, paginado), `DELETE /api/v1/invitations/{invitationId}` (revocar) y `POST /api/v1/invitations/{invitationId}/resend` (token nuevo), con los mismos permisos.
+  - [x] Email por `shared.mail` desde un listener de `organization` (`InvitationEmailRequested`): el token se genera al enviar (`oit_`), caduca a los 7 días (`opswatch.organization.invitations.ttl`), y el nombre de la organización y el de quien invita van escapados.
+  - [x] `POST /api/v1/invitations/accept` con `{ "token": "…" }` → `200` con la membresía:
     - autenticado, con el email verificado e **igual** al de la invitación (los dos normalizados);
     - si el email no coincide, el mismo `400 invalid-token` que un token desconocido: no confirma a quién se invitó;
     - bloquea la organización, vuelve a comprobar la cuota y crea la membresía. Una organización borrada da `400 invalid-token`.
-  - [ ] Se retira `POST /api/v1/organizations/{orgId}/members`. **Cambio incompatible**, con nota en la release. Los tests que lo usan para preparar datos pasan a insertar membresías o a invitar.
-  - [ ] Una cuenta que se registra con un email invitado no entra sola: acepta la invitación después de verificar.
-  - [ ] Límite de invitaciones por organización (valor de partida: 20 por hora), para que no sirvan para enviar emails a terceros.
-  - [ ] La purga diaria borra las invitaciones caducadas, aceptadas o revocadas hace más de 30 días.
-  - [ ] Filas nuevas en `EndpointAuthorizationMatrixIT` y en el [modelo de autorización](../security/authorization-model.md).
+  - [x] Se retira `POST /api/v1/organizations/{orgId}/members`. **Cambio incompatible**, con nota en la release. Los tests que lo usaban para preparar datos insertan las membresías por SQL.
+  - [x] Una cuenta que se registra con un email invitado no entra sola: acepta la invitación después de verificar.
+  - [x] Límite de invitaciones por organización (valor de partida: 20 por hora), para que no sirvan para enviar emails a terceros. Ampliado con uno por usuario (ver las decisiones).
+  - [x] La purga diaria borra las invitaciones caducadas, aceptadas o revocadas hace más de 30 días.
+  - [x] Filas nuevas en `EndpointAuthorizationMatrixIT` y en el [modelo de autorización](../security/authorization-model.md).
+  - **Decisiones de la implementación:**
+    - **Los tokens de un solo uso salen a `shared.token.OpaqueTokens`** (generación con prefijo y 32 bytes de `SecureRandom` en Base64URL, SHA-256 y comprobación de forma), porque `organization` no puede usar `identity.application`. `identity` lo usa sin cambiar de comportamiento. `EmailHash` pasó a `shared.security` por lo mismo.
+    - **El token vive en la fila de la invitación**, no en una tabla aparte. Crear o reenviar fija `expires_at = ahora + ttl`, y reenviar pone además `token_hash = NULL`: el token del email anterior deja de servir en ese momento. El listener genera el token al enviar y solo escribe su hash si la invitación sigue pendiente y sin caducar.
+    - **Una invitación caducada sigue pendiente** hasta que alguien la reenvía (token nuevo y 7 días más) o la revoca. El índice único parcial impide invitar otra vez (`409`, que remite a reenviar). La cuota cuenta solo las pendientes **sin caducar**.
+    - **`UserDirectory.verifiedEmailOf(UUID)`** (nuevo): el email normalizado de una cuenta `ACTIVE` con el email verificado, y vacío si no. `UserSummary` no cambia.
+    - **Aceptar con otro email, sin verificar, o con un token caducado, revocado, aceptado, sustituido, mal formado o de una organización borrada da `400 invalid-token`**, sin gastar nada. El motivo real (`event.reason` de `org.invitation.accept_failed`) queda solo en el log de seguridad. Un miembro que ya lo es recibe `409` sin gastar la invitación. Aceptar no tiene límite propio: el token tiene 256 bits.
+    - **`GET /api/v1/invitations/{invitationId}`**, que el backlog no tenía: las [guías de la API](../api/api-guidelines.md) exigen `Location` en un `201`, y es el recurso al que apunta.
+    - **Límite también por quien invita:** 20/h por organización y 20/h por usuario, compartidos entre crear y reenviar (`opswatch.organization.invitations.rate-limit-per-organization` y `…-per-user`). Con 5 organizaciones por usuario, solo el de la organización dejaba 100 emails por hora a una cuenta (T-35). Un evento de seguridad más, `org.invitation.rate_limited`.
+    - **Orden de bloqueos: la organización antes que la invitación**, en crear, reenviar, revocar y aceptar. El listener solo toca la fila de la invitación con un `UPDATE`, sin esperar a la organización, así que no forma ciclo. La autorización se repite bajo el bloqueo.
+    - **Los permisos son los del alta de antes:** invitar, reenviar, revocar o leer con un rol pide `MembershipPolicy.toManage(rol)`; listar, `MEMBER_MANAGE_BASIC`. Quien no es miembro recibe `404` sobre la invitación, nunca sobre la organización. Se autoriza antes de gastar los límites.
+    - **`Invitation` es un `record` leído por JDBC**, sin JPA, para no mezclar la caché de Hibernate con `UPDATE` condicionados. La lista ordena por `createdAt` (por omisión), `expiresAt` o `email`, con `id` de desempate, y no lleva `ETag`: la tabla no tiene `version`.
+    - **La validación del email está duplicada** en `CreateInvitationRequest` e `Invitation.normalizeEmail`, porque `identity.domain` es interno. Si cambia la de `identity`, cambia la copia ([CLAUDE.md](../../CLAUDE.md)).
+    - **La purga** (`InvitationPurgeJob`) usa lotes fijos de 1000 y el cron de `opswatch.retention.cron`, sin advisory lock: borrar es idempotente.
+    - **Una invitación no sobrevive al permiso de quien la hizo** (revisión del PR): al quitar a un miembro, al salir él o al cambiarle el rol, `MembershipService` revoca en la misma transacción sus invitaciones abiertas, caducadas o no, cuyo rol su rol nuevo no puede dar (`MembershipPolicy.toManage`; todas si sale), con `org.invitation.revoked` y `event.reason=inviter-lost-permission`. Sin esto, un `OWNER` expulsado dejaba invitado a un cómplice que entraba como `OWNER` dentro de los 7 días (T-11). Se revoca al cambiar y no se comprueba al aceptar: la organización ya está bloqueada y la lista deja de mostrarla.
+    - **Reenviar una caducada comprueba la cuota** (`422`), porque una caducada no cuenta y renovarla ocupa un sitio.
+    - **La purga no borra una invitación que se acaba de renovar:** el `DELETE` repite las condiciones y la subconsulta bloquea con `FOR UPDATE SKIP LOCKED`.
+    - **Retirar `POST …/members` es un cambio incompatible con la v0.4.0**: la ruta pasa a dar `405` a un `POST`. Va en la nota de la release v0.5.0.
 - **Acceptance Criteria:** invitar a un email con cuenta y a uno sin cuenta da la misma respuesta; la persona invitada acepta con su cuenta verificada y entra con el rol de la invitación; una invitación caducada, revocada o ya aceptada no sirve; otra cuenta no puede aceptarla aunque tenga el token; un `MEMBER` no puede invitar a un `ADMIN`; la cuota cuenta las invitaciones pendientes.
-- **Testing:** IT de cada endpoint contra GreenMail; dos aceptaciones simultáneas, y una aceptación a la vez que una revocación; la cuota con invitaciones pendientes; IDOR: alguien de otra organización recibe `404` al revocar.
-- **Security considerations:** cierra la parte de miembros de T-06. El token solo se guarda como hash y nunca va en la URL. Como el email tiene que coincidir, un token reenviado o filtrado no sirve a otra cuenta. T-35: el límite por organización y el contenido fijo impiden usar las invitaciones como spam.
+- **Testing:** IT de cada endpoint contra GreenMail; dos aceptaciones simultáneas, y una aceptación a la vez que una revocación; la cuota con invitaciones pendientes, al crear y al aceptar; IDOR: alguien de otra organización recibe `404` al leer, reenviar y revocar; el token no está en ninguna columna ni en `event_publication`. Los tests detectan las tres mutaciones del plan: aceptar sin comparar el email, la cuota sin contar las invitaciones y el token guardado en claro.
+- **Security considerations:** cierra la parte de miembros de T-06. El token solo se guarda como hash y nunca va en la URL. Como el email tiene que coincidir, un token reenviado o filtrado no sirve a otra cuenta. T-35: los límites por organización y por usuario y el contenido fijo impiden usar las invitaciones como spam.
 - **Dependencies:** OW-037.
-- **Definition of Done:** catálogo de endpoints (alta retirada e invitaciones), modelo de dominio (`Invitation`), modelo de autorización y threat model (T-06).
+- **Definition of Done:** catálogo de endpoints (alta retirada e invitaciones), modelo de dominio (`Invitation`), modelo de autorización y threat model (T-06 y T-35). Hecho, más `modules.md`, `events.md`, `migrations.md`, `data-retention.md`, `environments.md` y `observability.md`.
 
 ### OW-046 · Confirmación de los destinatarios de los canales de email
 `feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**

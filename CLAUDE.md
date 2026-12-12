@@ -71,6 +71,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **`PATCH` y records.** `@JsonSetter(nulls = Nulls.FAIL)` también rechaza el campo ausente, y un `PATCH` vacío falla. Para un campo que no admite nulo, `@JsonDeserialize(using = NotNullIfPresent.class)` (`shared.web`).
 - **Proxy y Tomcat 11.** `server.tomcat.remoteip.internal-proxies` con `/` se lee como lista CIDR y sin `/` como regex. `DeploymentGuardrails` exige proxies en CIDR y `server.forward-headers-strategy=native` en `staging` y `production`; sin ellos la aplicación no arranca.
 - **Contraseñas.** `CommonPasswords.rejectIfCommon(field, password)` lo llaman los servicios que fijan una contraseña (`RegistrationService`, `ProfileService`), no Bean Validation. Un servicio nuevo que fije contraseñas debe llamarlo.
+- **Email de las invitaciones.** La validación del email (ASCII imprimible, 254 caracteres, minúsculas y sin espacios) está copiada en `CreateInvitationRequest` e `Invitation.normalizeEmail`, porque `identity.domain` es interno y `organization` no lo ve. Si cambia la de `identity` (`User`), cambia la copia, o una invitación guardará un email que ninguna cuenta puede tener.
 - **Tráfico saliente.** Solo el módulo `egress` construye clientes HTTP ([SSRF](docs/security/ssrf-protection.md)); `ArchitectureRulesTests` lo comprueba (regla ArchUnit `ONLY_EGRESS_BUILDS_HTTP_CLIENTS`).
 
 - **Emails.** `spring.mail.host` y `opswatch.mail.from` son obligatorias en todo perfil (`shared.mail`).

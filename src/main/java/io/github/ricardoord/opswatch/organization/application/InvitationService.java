@@ -24,6 +24,8 @@ import io.github.ricardoord.opswatch.shared.token.OpaqueTokens;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
@@ -36,6 +38,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -145,13 +148,20 @@ public class InvitationService {
      * transaction commits. The token of the earlier email stops working now, before the new one exists.
      *
      * @throws RateLimitExceededException as {@link #create}
+     * @throws QuotaExceededException if the invitation had expired and the members and the pending invitations have
+     *     filled the organization since (422)
      */
     public void resend(UUID actorId, UUID invitationId) {
         Invitation seen = authorized(actorId, invitationId);
         consumeLimits(actorId, seen.organizationId());
         Invitation resent = Objects.requireNonNull(transactions.execute(status -> {
             Invitation locked = lockedOpen(actorId, invitationId);
-            Instant expiresAt = now().plus(properties.ttl());
+            Instant now = now();
+            if (!locked.expiresAt().isAfter(now)) {
+                // An expired invitation does not count toward the quota, so renewing it takes a place again
+                requireRoom(locked.organizationId(), locked.id());
+            }
+            Instant expiresAt = now.plus(properties.ttl());
             if (!invitations.renew(locked.id(), expiresAt)) {
                 throw notFound(invitationId);
             }
@@ -174,6 +184,31 @@ public class InvitationService {
             throw notFound(invitationId);
         }
         security("org.invitation.revoked", actorId, locked).log("Invitation revoked");
+    }
+
+    /**
+     * Revokes the open invitations, expired or not, that {@code inviterId} made to the organization for a role their
+     * {@code role} cannot give: the ones that need a permission it lacks. Without it, someone removed from the
+     * organization, or demoted, would leave behind an invitation that still works (a removed {@code OWNER}'s
+     * accomplice would join as {@code OWNER} within the 7 days). Runs in the transaction that removes or demotes them,
+     * with the organization already locked.
+     *
+     * @param actorId who removes or demotes them, or the member themselves if they leave
+     * @param role their role after the change; null if they leave or are removed, which revokes every one
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void revokeBeyondRole(UUID actorId, UUID organizationId, UUID inviterId, @Nullable Role role) {
+        List<Role> beyond = Arrays.stream(Role.values())
+                .filter(given -> role == null || !role.grants(MembershipPolicy.toManage(given)))
+                .toList();
+        if (beyond.isEmpty()) {
+            return;
+        }
+        for (Invitation revoked : invitations.revokeOpenBy(organizationId, inviterId, beyond, now(), actorId)) {
+            security("org.invitation.revoked", actorId, revoked)
+                    .addKeyValue("event.reason", "inviter-lost-permission")
+                    .log("Invitation revoked: the member who made it no longer holds the permission");
+        }
     }
 
     /**

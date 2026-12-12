@@ -7,8 +7,9 @@ import com.jayway.jsonpath.JsonPath;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.identity.TestAccounts;
 import io.github.ricardoord.opswatch.organization.Role;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -30,30 +31,6 @@ class MemberApiIT {
 
     @Autowired
     private JdbcTemplate jdbc;
-
-    @Test
-    void anOwnerAddsSomeoneWithAnAccountByEmail() {
-        Caller owner = signedIn("Ana");
-        Caller luis = signedIn("Luis");
-        String org = organizationOf(owner);
-
-        MvcTestResult result = add(owner, org, "  " + luis.email().toUpperCase(Locale.ROOT) + " ", "VIEWER");
-
-        assertThat(result).hasStatus(201);
-        assertThat(result)
-                .headers()
-                .hasValue(HttpHeaders.LOCATION, "/api/v1/organizations/" + org + "/members/" + luis.id())
-                .hasValue(HttpHeaders.ETAG, "\"0\"");
-        assertThat(result).bodyJson().extractingPath("$.userId").isEqualTo(luis.id());
-        assertThat(result).bodyJson().extractingPath("$.email").isEqualTo(luis.email());
-        assertThat(result).bodyJson().extractingPath("$.displayName").isEqualTo("Luis");
-        assertThat(result).bodyJson().extractingPath("$.role").isEqualTo("VIEWER");
-        // The new member sees the organization, with their role
-        assertThat(getOrganization(luis, org))
-                .bodyJson()
-                .extractingPath("$.myRole")
-                .isEqualTo("VIEWER");
-    }
 
     @Test
     void everyMemberListsTheMembersInTheOrderTheyJoined() {
@@ -84,20 +61,17 @@ class MemberApiIT {
         // With a second OWNER, the last-OWNER rule stays out of the way and the answer is the permission
         memberOf(owner, org, Role.OWNER);
 
-        // Acceptance: an ADMIN cannot assign ADMIN
-        assertThat(add(admin, org, signedIn("Luis").email(), "ADMIN"))
+        // Giving ADMIN or OWNER to a new member is the business of the invitations (InvitationApiIT)
+        assertThat(patch(admin, org, otherAdmin.id(), "MEMBER", null))
                 .hasStatus(403)
                 .bodyJson()
                 .extractingPath("$.code")
                 .isEqualTo("access-denied");
-        assertThat(add(admin, org, signedIn("Luis").email(), "OWNER")).hasStatus(403);
-        assertThat(patch(admin, org, otherAdmin.id(), "MEMBER", null)).hasStatus(403);
         assertThat(patch(admin, org, owner.id(), "VIEWER", null)).hasStatus(403);
         assertThat(remove(admin, org, otherAdmin.id())).hasStatus(403);
         assertThat(remove(admin, org, owner.id())).hasStatus(403);
 
-        Caller member = signedIn("Luis");
-        assertThat(add(admin, org, member.email(), "MEMBER")).hasStatus(201);
+        Caller member = memberOf(owner, org, Role.MEMBER);
         assertThat(patch(admin, org, member.id(), "VIEWER", null)).hasStatus(200);
         assertThat(remove(admin, org, member.id())).hasStatus(204);
     }
@@ -109,9 +83,6 @@ class MemberApiIT {
         Caller member = memberOf(owner, org, Role.MEMBER);
         Caller viewer = memberOf(owner, org, Role.VIEWER);
 
-        for (Caller caller : List.of(member, viewer)) {
-            assertThat(add(caller, org, signedIn("Luis").email(), "VIEWER")).hasStatus(403);
-        }
         assertThat(patch(member, org, viewer.id(), "MEMBER", null)).hasStatus(403);
         assertThat(remove(member, org, viewer.id())).hasStatus(403);
     }
@@ -186,42 +157,6 @@ class MemberApiIT {
     }
 
     @Test
-    void addingAnUnknownEmailOrSomeoneAlreadyInIsRejected() {
-        Caller owner = signedIn("Ana");
-        String org = organizationOf(owner);
-        Caller viewer = memberOf(owner, org, Role.VIEWER);
-
-        assertThat(add(owner, org, uniqueEmail(), "VIEWER"))
-                .hasStatus(404)
-                .bodyJson()
-                .extractingPath("$.code")
-                .isEqualTo("resource-not-found");
-        assertThat(add(owner, org, viewer.email(), "MEMBER"))
-                .hasStatus(409)
-                .bodyJson()
-                .extractingPath("$.code")
-                .isEqualTo("conflict");
-        assertThat(add(owner, org, "not an email", "BOSS")).hasStatus(400);
-        // Whether an email is registered stays hidden from members who cannot add anyone
-        assertThat(add(viewer, org, uniqueEmail(), "VIEWER")).hasStatus(403);
-    }
-
-    @Test
-    void theFiftyFirstMemberIsOverTheQuota() {
-        Caller owner = signedIn("Ana");
-        String org = organizationOf(owner);
-        for (int i = 0; i < 49; i++) {
-            insertMember(org, insertUser(), Role.VIEWER);
-        }
-
-        assertThat(add(owner, org, signedIn("Luis").email(), "VIEWER"))
-                .hasStatus(422)
-                .bodyJson()
-                .extractingPath("$.code")
-                .isEqualTo("quota-exceeded");
-    }
-
-    @Test
     void someoneFromAnotherOrganizationGets404AndChangesNothing() {
         Caller owner = signedIn("Ana");
         String org = organizationOf(owner);
@@ -230,7 +165,6 @@ class MemberApiIT {
         organizationOf(mallory);
 
         assertThat(list(mallory, org, "")).hasStatus(404);
-        assertThat(add(mallory, org, mallory.email(), "OWNER")).hasStatus(404);
         assertThat(patch(mallory, org, viewer.id(), "OWNER", null)).hasStatus(404);
         assertThat(remove(mallory, org, viewer.id())).hasStatus(404);
         assertThat(getOrganization(viewer, org))
@@ -286,9 +220,9 @@ class MemberApiIT {
 
         assertThat(result)
                 .bodyJson()
-                .extractingPath("$.paths['/api/v1/organizations/{orgId}/members'].post.responses")
+                .extractingPath("$.paths['/api/v1/organizations/{orgId}/members'].get.responses")
                 .asMap()
-                .containsKeys("201", "400", "401", "403", "404", "409", "422");
+                .containsKeys("200", "400", "401", "404");
         assertThat(result)
                 .bodyJson()
                 .extractingPath("$.paths['/api/v1/organizations/{orgId}/members/{userId}'].patch.responses")
@@ -299,6 +233,33 @@ class MemberApiIT {
                 .extractingPath("$.paths['/api/v1/organizations/{orgId}/members/{userId}'].delete.responses")
                 .asMap()
                 .containsKeys("204", "401", "403", "404", "409");
+    }
+
+    /** The direct add by email was replaced by the invitations (OW-038, T-06): the route only lists. */
+    @Test
+    void addingAMemberByEmailNoLongerExists() {
+        Caller owner = signedIn("Ana");
+        String org = organizationOf(owner);
+        Caller luis = signedIn("Luis");
+
+        MvcTestResult result = mvc.post()
+                .uri("/api/v1/organizations/" + org + "/members")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\": \"%s\", \"role\": \"VIEWER\"}".formatted(luis.email()))
+                .exchange();
+
+        assertThat(result).hasStatus(405);
+        assertThat(getOrganization(luis, org)).hasStatus(404);
+        assertThat(list(owner, org, ""))
+                .bodyJson()
+                .extractingPath("$.page.totalElements")
+                .isEqualTo(1);
+        assertThat(mvc.get().uri("/v3/api-docs").exchange())
+                .bodyJson()
+                .extractingPath("$.paths['/api/v1/organizations/{orgId}/members']")
+                .asMap()
+                .containsOnlyKeys("get");
     }
 
     /** A signed-in user: the access token, the id and the email. */
@@ -332,31 +293,16 @@ class MemberApiIT {
 
     private Caller memberOf(Caller owner, String org, Role role) {
         Caller caller = signedIn("Member");
-        assertThat(add(owner, org, caller.email(), role.name())).hasStatus(201);
+        insertMember(org, UUID.fromString(caller.id()), role);
         return caller;
     }
 
-    private UUID insertUser() {
-        UUID id = UUID.randomUUID();
-        jdbc.update("""
-                INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at)
-                VALUES (?, ?, 'Filler', '{bcrypt}not-a-real-hash', now(), now())""", id, uniqueEmail());
-        return id;
-    }
-
+    /** By SQL, with the clock of the JVM like the owner's membership, so that the order of joining is the call order. */
     private void insertMember(String org, UUID userId, Role role) {
+        Timestamp joinedAt = Timestamp.from(Instant.now());
         jdbc.update("""
                 INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
-                VALUES (?, ?, ?, now(), now())""", UUID.fromString(org), userId, role.name());
-    }
-
-    private MvcTestResult add(Caller caller, String org, String email, String role) {
-        return mvc.post()
-                .uri("/api/v1/organizations/" + org + "/members")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + caller.token())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"email\": \"%s\", \"role\": \"%s\"}".formatted(email, role))
-                .exchange();
+                VALUES (?, ?, ?, ?, ?)""", UUID.fromString(org), userId, role.name(), joinedAt, joinedAt);
     }
 
     private MvcTestResult list(Caller caller, String org, String query) {

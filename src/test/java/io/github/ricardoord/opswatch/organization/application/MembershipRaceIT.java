@@ -45,7 +45,7 @@ class MembershipRaceIT {
             UUID bea = newUser();
             UUID organization =
                     organizations.create(ana, "CharityLink").organization().id();
-            memberships.add(ana, organization, email(bea), Role.OWNER);
+            insertOwner(organization, bea);
 
             List<String> outcomes = atOnce(
                     () -> memberships.changeRole(ana, organization, bea, Role.ADMIN, null),
@@ -100,7 +100,10 @@ class MembershipRaceIT {
         return id;
     }
 
-    private String email(UUID user) {
-        return jdbc.queryForObject("SELECT email FROM users WHERE id = ?", String.class, user);
+    /** A second {@code OWNER}, by SQL: members only join by invitation. */
+    private void insertOwner(UUID organization, UUID user) {
+        jdbc.update("""
+                INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
+                VALUES (?, ?, 'OWNER', now(), now())""", organization, user);
     }
 }

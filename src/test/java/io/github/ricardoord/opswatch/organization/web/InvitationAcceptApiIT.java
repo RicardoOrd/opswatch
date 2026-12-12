@@ -12,6 +12,7 @@ import io.github.ricardoord.opswatch.identity.TestAccounts;
 import io.github.ricardoord.opswatch.organization.Role;
 import io.github.ricardoord.opswatch.organization.application.InvitationService;
 import io.github.ricardoord.opswatch.organization.web.InvitationKit.Caller;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -291,6 +292,34 @@ class InvitationAcceptApiIT {
         jdbc.update("DELETE FROM memberships WHERE organization_id = ? AND user_id = ?", org, fillers.getFirst());
         assertThat(kit.accept(bea, token)).hasStatus(200);
         assertThat(membersOf(org)).isEqualTo(50);
+    }
+
+    @Test
+    void theOtherPendingInvitationsTakeRoomWhenAccepting() {
+        Caller owner = kit.signedIn("Ana");
+        Caller bea = kit.signedIn("Bea");
+        UUID org = kit.insertOrganization(owner.id());
+        String token = kit.insertInvitationWithToken(org, owner.id(), bea.email(), Role.MEMBER);
+        for (int i = 0; i < 44; i++) {
+            kit.insertMember(org, kit.insertFiller(), Role.VIEWER);
+        }
+        // 45 members and 5 other invitations alive: the 50 places are taken, and hers is not one more
+        List<UUID> others = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            others.add(kit.insertInvitation(org, owner.id(), uniqueEmail(), Role.VIEWER, Duration.ofDays(1)));
+        }
+
+        assertThat(kit.accept(bea, token))
+                .hasStatus(422)
+                .bodyJson()
+                .extractingPath("$.code")
+                .isEqualTo("quota-exceeded");
+        assertThat(kit.getOrganization(bea, org)).hasStatus(404);
+
+        // One expired no longer counts, and she gets in
+        jdbc.update("UPDATE invitations SET expires_at = now() - interval '1 day' WHERE id = ?", others.getFirst());
+        assertThat(kit.accept(bea, token)).hasStatus(200);
+        assertThat(membersOf(org)).isEqualTo(46);
     }
 
     @Test

@@ -11,10 +11,17 @@ import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * The daily purge of invitations against PostgreSQL: the ones that expired, were accepted or were revoked more than the
@@ -28,6 +35,9 @@ class InvitationPurgeJobIT {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private TransactionOperations transactions;
 
     @Test
     void deletesTheInvitationsSettledBeforeTheRetentionAndKeepsTheRest() {
@@ -72,6 +82,44 @@ class InvitationPurgeJobIT {
         assertThat(purgeJob.purge()).isGreaterThanOrEqualTo(due.length);
 
         assertThat(existing(due)).isEmpty();
+    }
+
+    /**
+     * A resend renews the expiry of an expired invitation while the purge is running. A transaction that holds the
+     * row stands for the resend; the purge runs on another thread and, with the row locked, either skips it or waits
+     * for it (the second is what a purge without the row lock and without the conditions in the {@code DELETE} did:
+     * it deleted the invitation once the resend committed). Whichever, the renewed invitation must survive.
+     */
+    @Test
+    void aResendThatRenewsAnExpiredInvitationWhilePurgingKeepsIt() throws Exception {
+        UUID user = insertUser();
+        UUID org = insertOrganization();
+        UUID id = insert(org, user, Instant.now().minus(Duration.ofDays(45)), null, null);
+        OffsetDateTime renewed = at(Instant.now().plus(Duration.ofDays(7)));
+        AtomicReference<Future<Integer>> purge = new AtomicReference<>();
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            transactions.executeWithoutResult(status -> {
+                jdbc.update("UPDATE invitations SET token_hash = NULL, expires_at = ? WHERE id = ?", renewed, id);
+                purge.set(executor.submit(purgeJob::purge));
+                Awaitility.await()
+                        .atMost(Duration.ofSeconds(30))
+                        .until(() -> purge.get().isDone() || aDeleteIsWaitingForALock());
+            });
+
+            purge.get().get(30, TimeUnit.SECONDS);
+        }
+
+        assertThat(existing(id)).containsExactly(id);
+        assertThat(jdbc.queryForObject("SELECT expires_at > now() FROM invitations WHERE id = ?", Boolean.class, id))
+                .isTrue();
+    }
+
+    private boolean aDeleteIsWaitingForALock() {
+        Integer waiting = jdbc.queryForObject("""
+                SELECT count(*) FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid() AND query LIKE '%DELETE FROM invitations%'""", Integer.class);
+        return waiting != null && waiting > 0;
     }
 
     private UUID insert(

@@ -159,10 +159,23 @@ El transporte SMTP es de `shared.mail` y existe en **toda** instancia, con o sin
 | Propiedad | Por defecto |
 |---|---|
 | `opswatch.mail.from` | Sin valor por defecto: **obligatoria en todos los entornos** (OW-037). Admite nombre (`OpsWatch <alerts@example.com>`). `local` y `test` usan `OpsWatch <alerts@opswatch.test>`. En `staging` y `production`, sin ella la aplicación no arranca |
-| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta (`<base-url>/verify-email#token=…`, `<base-url>/reset-password#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
+| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta y de invitación (`<base-url>/verify-email#token=…`, `<base-url>/reset-password#token=…`, `<base-url>/invitations/accept#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
 | `spring.mail.*` | Según el entorno (host, puerto, usuario, contraseña **secreta**, STARTTLS). En `local`, el Mailpit de Compose (`localhost:1025`; el servicio `app` usa `SPRING_MAIL_HOST=mailpit`) |
 | `spring.mail.properties.mail.smtp.connectiontimeout`, `timeout`, `writetimeout` | `5000`, `10000` y `10000` ms. Jakarta Mail espera sin límite si no se fijan (T-33, OW-036) |
 | `management.health.mail.enabled` | `false`: un SMTP caído no tiene que tumbar la readiness, las entregas lo reintentan (OW-036) |
+
+### Invitaciones
+
+Invitaciones a una organización (OW-038, `InvitationProperties`). El email que mandan usa el transporte de [Correo](#correo).
+
+| Propiedad | Por defecto | Notas |
+|---|---|---|
+| `opswatch.organization.invitations.ttl` | `7d` | Cuánto vale una invitación desde que se crea o se reenvía. Debe ser positiva, o la aplicación no arranca |
+| `opswatch.organization.invitations.rate-limit-per-organization` | `20/1h` | Crear y reenviar, juntos, por organización: contra usar las invitaciones para mandar emails a terceros (T-35). `100000/1h` en `test`; `InvitationRateLimitIT` prueba el real |
+| `opswatch.organization.invitations.rate-limit-per-user` | `20/1h` | Lo mismo por quien invita. Con 5 organizaciones por usuario, el límite por organización solo dejaba 100 emails por hora a una cuenta. Una petición debe caber en los dos. `100000/1h` en `test` |
+| `opswatch.organization.invitations.retention` | `30d` | Cuánto se conserva una invitación después de caducar, aceptarse o revocarse. Lo borra `InvitationPurgeJob` con `opswatch.retention.cron`, en lotes de 1000 (fijo). No puede ser negativa |
+
+El límite de 50 miembros (`opswatch.limits.members-per-organization`) cuenta también las invitaciones pendientes sin caducar.
 
 ### Eventos
 
@@ -233,7 +246,7 @@ Con el perfil `staging` o `production`, la aplicación falla al arrancar si:
 - `opswatch.security.jwt.issuer` no es una URL `https`;
 - `server.forward-headers-strategy` no es `native`, o `server.tomcat.remoteip.internal-proxies` no es un CIDR: sin ellos, el rate limiting vería una IP que el cliente puede elegir;
 - falta `spring.mail.host` u `opswatch.mail.from`: cada instancia envía emails (OW-037);
-- `opswatch.web.base-url` está puesta y no empieza por `https://`: el enlace de un email de cuenta lleva un token;
+- `opswatch.web.base-url` está puesta y no empieza por `https://`: el enlace de un email de cuenta o de invitación lleva un token;
 - Swagger UI está activado en `production` sin la propiedad explícita que lo permite (`opswatch.api.docs-public=true`).
 
 En **cualquier** perfil, también en `local`, la aplicación no arranca sin `opswatch.security.jwt.private-key` ni `opswatch.security.jwt.issuer`, ni con una clave RSA de menos de 2048 bits (validación de `JwtProperties` y `JwtKeys`, OW-013). Lo mismo con la clave de cifrado (OW-022): sin la clave de `opswatch.security.encryption.active-key-id`, con una clave que no mida 32 bytes o con un id fuera de 0 a 255, no arranca. El mensaje nombra la propiedad, nunca la clave. Se comprueba al construir `SecretCipher` y no al enlazar las propiedades: un fallo de enlace lo informa Spring Boot con el valor de la última propiedad enlazada, que sería una clave.

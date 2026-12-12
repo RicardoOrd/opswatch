@@ -131,6 +131,8 @@ sequenceDiagram
 | Enumeración en el reset de contraseña | `POST /auth/password-reset` responde siempre `202` sin cuerpo y con los mismos headers; solo envía a una cuenta activa, verificada o no. Límites de 5 por hora por IP y 3 por hora por email. Residual aceptado: la diferencia de tiempo de un `INSERT` en el registro de eventos (milisegundos) |
 | Enumeración en el reenvío de la verificación | `POST /auth/verify-email/resend` responde siempre `202` sin cuerpo y solo envía a una cuenta activa sin verificar. Límites de 5 por hora por IP y 3 por hora por email. Residual aceptado: la diferencia de tiempo de un `INSERT` (milisegundos) |
 | Acceso de una cuenta cuyo email no es de quien la creó | El login exige el email verificado. El token de verificación (`ovt_…`, 256 bits, de un solo uso, 24 h) solo existe en memoria y en el email: la base guarda su SHA-256 y el evento solo el `userId`. Un token nuevo invalida los anteriores |
+| Enumeración al invitar a una organización | `POST …/invitations` responde igual con y sin cuenta (OW-038, [T-06](threat-model.md)); el alta directa por email se retiró. Aceptar con la cuenta equivocada da el mismo `invalid-token` que un token inexistente y no gasta la invitación |
+| Invitación aceptada por quien no es la persona invitada | El token (`oit_…`, 256 bits, de un solo uso, 7 días) solo existe en memoria y en el email: la base guarda su SHA-256 y el evento solo el id de la invitación. Aceptar exige una cuenta activa con ese mismo email verificado, así que un token reenviado o filtrado no sirve a otra cuenta. Un reenvío mata el token anterior antes de que salga el nuevo |
 | Bloqueo de cuenta como denegación de servicio | No se bloquean cuentas: se limita la tasa. Un atacante no puede dejar fuera a la víctima |
 | Robo del refresh token | Rotación, detección de reutilización (revoca la familia), `HttpOnly` y `Secure` |
 
@@ -241,6 +243,7 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/auth/password-reset` | 5/hora y 3/hora | IP y email |
 | `POST /api/v1/auth/password-reset/confirm` | 10/min | IP |
 | `POST /api/v1/me/password` | 5 cada 15 min | usuario |
+| `POST /api/v1/organizations/{orgId}/invitations` y `POST /api/v1/invitations/{id}/resend` | 20/hora y 20/hora, compartidos entre los dos | organización y usuario (OW-038, T-35) |
 | Resto de la API autenticada | 300/min (Fase 5) | usuario |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |
 

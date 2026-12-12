@@ -45,6 +45,7 @@ La especificación inicial listaba `UP`, `DOWN`, `DEGRADED` y `TIMEOUT` como res
 erDiagram
     USER ||--o{ MEMBERSHIP : "tiene"
     ORGANIZATION ||--o{ MEMBERSHIP : "tiene"
+    ORGANIZATION ||--o{ INVITATION : "invita"
     ORGANIZATION ||--o{ PROJECT : "contiene"
     PROJECT ||--o{ MONITOR : "contiene"
     MONITOR ||--|| MONITOR_STATE : "tiene"
@@ -72,6 +73,14 @@ erDiagram
         uuid organization_id PK
         uuid user_id PK
         text role
+    }
+    INVITATION {
+        uuid id PK
+        uuid organization_id FK
+        text email
+        text role
+        bytea token_hash UK
+        timestamptz expires_at
     }
     PROJECT {
         uuid id PK
@@ -226,12 +235,44 @@ erDiagram
 **Reglas:**
 - **Siempre hay al menos un `OWNER`.** Cualquier cambio que pueda dejar la organización sin dueño (degradar, expulsar o abandonar) toma antes un bloqueo `SELECT … FOR UPDATE` sobre la fila de `organizations`. Así, dos `OWNER` que se degradan el uno al otro a la vez no pueden dejarla huérfana.
 - Solo un `OWNER` asigna o retira los roles `OWNER` y `ADMIN`.
-- Un `ADMIN` gestiona `MEMBER` y `VIEWER`: los añade, les cambia el rol entre esos dos y los expulsa.
+- Un `ADMIN` gestiona `MEMBER` y `VIEWER`: los invita, les cambia el rol entre esos dos y los expulsa.
 - Cualquier miembro puede abandonar la organización, salvo el último `OWNER`. Por lo mismo, puede bajarse su propio rol sin permiso de gestión; subírselo, nunca.
-- Máximo `opswatch.limits.members-per-organization` miembros.
-- V1 añade miembros que ya tienen cuenta, buscándolos por email. Las invitaciones por email llegan en la Fase 5 ([riesgo documentado](../security/threat-model.md)).
+- Máximo `opswatch.limits.members-per-organization` miembros. La cuota cuenta también las [invitaciones](#invitation) pendientes sin caducar.
+- **Un miembro entra solo aceptando una invitación** (OW-038), o creando la organización. No hay alta directa por email: `POST …/members` se retiró porque su `404` decía si un email tenía cuenta ([T-06](../security/threat-model.md)).
 
 La matriz completa de permisos está en [Modelo de autorización](../security/authorization-model.md).
+
+### Invitation
+
+**Responsabilidad:** ofrecer a un email un rol en una organización, hasta que la persona la acepte con su cuenta. Es la única forma de sumar miembros (OW-038).
+
+| Campo | Tipo SQL | Restricciones |
+|---|---|---|
+| `id` | `uuid` | PK |
+| `organization_id` | `uuid` | FK sin cascada, como `memberships` |
+| `email` | `text` | Normalizado (sin espacios y en minúsculas), de 3 a 254 caracteres. Es el que debe tener verificado quien acepta |
+| `role` | `text` | `OWNER`, `ADMIN`, `MEMBER` o `VIEWER` (`CHECK`) |
+| `token_hash` | `bytea` | SHA-256 del token, único. Nulo hasta el primer envío y de nuevo tras un reenvío, hasta que sale el email nuevo. El token en claro no se guarda nunca |
+| `invited_by` | `uuid` | FK a `users`, `ON DELETE CASCADE`: si se borra a quien invitó, la invitación desaparece |
+| `created_at`, `expires_at` | `timestamptz` | `expires_at` = alta o último reenvío + `opswatch.organization.invitations.ttl` (7 días) |
+| `accepted_at`, `accepted_by` | `timestamptz`, `uuid` | `accepted_by` es FK a `users`, `ON DELETE SET NULL` |
+| `revoked_at`, `revoked_by` | `timestamptz`, `uuid` | Ídem. Un `CHECK` impide estar aceptada y revocada a la vez |
+
+**Índices:** único parcial `(organization_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL`, que garantiza una sola invitación pendiente por email y sirve el listado; único sobre `token_hash`; y los de la purga (`expires_at`, `accepted_at` y `revoked_at`, estos dos parciales).
+
+**Estado** (no se guarda, se deduce): `ACCEPTED` o `REVOKED` si tiene la marca; si no, `PENDING` mientras `expires_at` esté en el futuro y `EXPIRED` después. La API solo muestra las `PENDING` y las `EXPIRED`.
+
+**Reglas:**
+- **Una caducada sigue pendiente** hasta que alguien la reenvía (token nuevo y 7 días más) o la revoca: el índice impide invitar otra vez, y el `409` remite a reenviar. No cuenta para la cuota.
+- Las transiciones (aceptar, revocar, reenviar) son `UPDATE … WHERE accepted_at IS NULL AND revoked_at IS NULL` con la fila de la organización bloqueada: una invitación acaba aceptada o revocada como mucho una vez. Orden de bloqueos: la organización antes que la invitación; el listener que genera el token solo toca la invitación y no forma ciclo.
+- Aceptar exige una cuenta activa con ese email **verificado** (`UserDirectory.verifiedEmailOf`); si no, `invalid-token`. Después comprueba que no sea ya miembro (`409`) y la cuota otra vez, e inserta la membresía con el rol de la invitación.
+- Se crea o se reenvía con el permiso para gestionar el rol invitado (`MembershipPolicy.toManage`): un `ADMIN` no invita a `ADMIN` ni a `OWNER`.
+- **Una invitación no sobrevive al permiso de quien la hizo.** Al quitar a un miembro (expulsión o salida) o cambiarle el rol, `MembershipService` revoca en la misma transacción sus invitaciones abiertas, caducadas o no, cuyo rol su rol nuevo no puede dar (`MembershipPolicy.toManage`); todas si sale. `revoked_by` es quien hace el cambio. Cierra la escalada de un `OWNER` expulsado que deja invitado a un cómplice (T-11).
+- Reenviar una caducada vuelve a contar para la cuota: comprueba que hay sitio, con la organización bloqueada, y da `422` si no.
+- Una organización borrada deja sus invitaciones en la tabla, pero no se envían, no se aceptan y no se listan.
+- Se borran 30 días después de caducar, aceptarse o revocarse (`opswatch.organization.invitations.retention`; [retención](../database/data-retention.md)).
+
+**Ciclo de vida:** creada → (token enviado) → aceptada o revocada → purgada. O caducada → reenviada (vuelve a pendiente) o revocada.
 
 ### Project
 
@@ -497,7 +538,6 @@ Un error **interno** de OpsWatch (un bug, la base de datos caída al guardar) **
 | `MaintenanceWindow` | No abrir incidentes y excluir del uptime durante un mantenimiento planificado | Fase 8 | Afecta al cálculo del uptime y a las páginas de estado, que llegan en esa fase |
 | `StatusPage` | Página pública de una organización con slug propio | Fase 8 | Exige lectura anónima, cache y consideraciones de privacidad |
 | `StatusPageComponent` | Qué monitores aparecen en una página de estado y con qué nombre público | Fase 8 | Depende de `StatusPage` |
-| `Invitation` | Invitar por email; sustituye al alta directa de miembros | Fase 5 (OW-038) | Necesita los emails de cuenta y la verificación de email (OW-037) |
 | `AuditLogEntry` | Registro de acciones sensibles (roles, borrados, cambios de canales) | Fase 5 (OW-040) | Módulo propio `audit`, escrito en la transacción de cada acción |
 | `MonitorCheckRollup` | Agregados por hora para el uptime de ventanas largas | Fase 9, si los benchmarks lo piden | Con 30 días de datos crudos y la PK adecuada, las consultas de V1 son baratas ([retención](../database/data-retention.md)) |
 | `ApiKey` | Acceso programático por organización | Después de V1 | Con JWT basta para la API de V1 |

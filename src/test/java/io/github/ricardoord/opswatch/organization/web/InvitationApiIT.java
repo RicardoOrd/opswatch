@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -177,6 +178,128 @@ class InvitationApiIT {
     }
 
     @Test
+    void resendingAnExpiredInvitationNeedsRoomAgainBecauseAnExpiredOneDoesNotCount() {
+        Caller owner = kit.signedIn("Ana");
+        UUID org = kit.organizationOf(owner);
+        for (int i = 0; i < 48; i++) {
+            kit.insertMember(org, kit.insertFiller(), Role.VIEWER);
+        }
+        UUID expired = kit.insertInvitation(org, owner.id(), uniqueEmail(), Role.VIEWER, Duration.ofDays(1));
+        UUID alive = kit.insertInvitation(org, owner.id(), uniqueEmail(), Role.VIEWER, Duration.ofDays(1));
+        jdbc.update("UPDATE invitations SET expires_at = now() - interval '1 day' WHERE id = ?", expired);
+        String expiresBefore =
+                jdbc.queryForObject("SELECT expires_at::text FROM invitations WHERE id = ?", String.class, expired);
+
+        // 49 members and one invitation alive: renewing the expired one would make 51
+        assertThat(kit.resend(owner, expired))
+                .hasStatus(422)
+                .bodyJson()
+                .extractingPath("$.code")
+                .isEqualTo("quota-exceeded");
+        assertThat(jdbc.queryForObject("SELECT expires_at::text FROM invitations WHERE id = ?", String.class, expired))
+                .isEqualTo(expiresBefore);
+        // One alive can always be resent: it already has its place
+        assertThat(kit.resend(owner, alive)).hasStatus(202);
+
+        assertThat(kit.revoke(owner, alive)).hasStatus(204);
+        assertThat(kit.resend(owner, expired)).hasStatus(202);
+    }
+
+    @Test
+    void anInvitationDoesNotOutliveTheMemberWhoMadeItBeingRemovedAndTheirAccompliceCannotJoin() {
+        Caller ana = kit.signedIn("Ana");
+        UUID org = kit.organizationOf(ana);
+        Caller bea = kit.memberOf(org, Role.OWNER);
+        String accomplice = uniqueEmail();
+        UUID invitation = kit.invitationId(kit.invite(bea, org, accomplice, "OWNER"));
+        String token = kit.awaitToken(accomplice, 1);
+        Caller joiner = kit.registeredVerified(accomplice);
+
+        assertThat(removeMember(ana, org, bea.id())).hasStatus(204);
+
+        assertThat(kit.accept(joiner, token))
+                .hasStatus(400)
+                .bodyJson()
+                .extractingPath("$.code")
+                .isEqualTo("invalid-token");
+        assertThat(kit.getOrganization(joiner, org)).hasStatus(404);
+        assertThat(kit.list(ana, org, ""))
+                .bodyJson()
+                .extractingPath("$.page.totalElements")
+                .isEqualTo(0);
+        assertThat(kit.get(ana, invitation)).hasStatus(404);
+        assertThat(kit.resend(ana, invitation)).hasStatus(404);
+        assertThat(jdbc.queryForObject("SELECT revoked_by FROM invitations WHERE id = ?", UUID.class, invitation))
+                .isEqualTo(ana.id());
+        assertThat(TestMailServer.messagesTo(accomplice, InvitationKit.SUBJECT)).hasSize(1);
+    }
+
+    @Test
+    void demotingAMemberRevokesTheirInvitationsThatTheNewRoleCannotGiveAndKeepsTheRest() {
+        Caller ana = kit.signedIn("Ana");
+        UUID org = kit.organizationOf(ana);
+        Caller bea = kit.memberOf(org, Role.OWNER);
+        UUID toOwner = kit.invitationId(kit.invite(bea, org, uniqueEmail(), "OWNER"));
+        UUID toAdmin = kit.invitationId(kit.invite(bea, org, uniqueEmail(), "ADMIN"));
+        UUID toMember = kit.invitationId(kit.invite(bea, org, uniqueEmail(), "MEMBER"));
+        UUID expiredToAdmin = kit.insertInvitation(org, bea.id(), uniqueEmail(), Role.ADMIN, Duration.ofDays(1));
+        jdbc.update("UPDATE invitations SET expires_at = now() - interval '1 day' WHERE id = ?", expiredToAdmin);
+        UUID byAna = kit.invitationId(kit.invite(ana, org, uniqueEmail(), "OWNER"));
+
+        MvcTestResult demoted = mvc.patch()
+                .uri("/api/v1/organizations/" + org + "/members/" + bea.id())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ana.token())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"role\": \"ADMIN\"}")
+                .exchange();
+        assertThat(demoted).hasStatus(200);
+
+        // An ADMIN gives neither OWNER nor ADMIN: those go, the expired one too. The MEMBER one and Ana's stay
+        for (UUID revoked : List.of(toOwner, toAdmin, expiredToAdmin)) {
+            assertThat(kit.get(ana, revoked)).hasStatus(404);
+            assertThat(jdbc.queryForObject("SELECT revoked_by FROM invitations WHERE id = ?", UUID.class, revoked))
+                    .isEqualTo(ana.id());
+        }
+        assertThat(kit.get(ana, toMember)).hasStatus(200);
+        assertThat(kit.get(ana, byAna)).hasStatus(200);
+        assertThat(kit.list(ana, org, ""))
+                .bodyJson()
+                .extractingPath("$.page.totalElements")
+                .isEqualTo(2);
+
+        // Down to MEMBER, who gives nothing: the last one goes
+        assertThat(mvc.patch()
+                        .uri("/api/v1/organizations/" + org + "/members/" + bea.id())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ana.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\": \"MEMBER\"}")
+                        .exchange())
+                .hasStatus(200);
+        assertThat(kit.get(ana, toMember)).hasStatus(404);
+        assertThat(kit.get(ana, byAna)).hasStatus(200);
+    }
+
+    @Test
+    void aMemberWhoLeavesTakesTheirInvitationsWithThem() {
+        Caller ana = kit.signedIn("Ana");
+        UUID org = kit.organizationOf(ana);
+        Caller bea = kit.memberOf(org, Role.ADMIN);
+        UUID toMember = kit.invitationId(kit.invite(bea, org, uniqueEmail(), "MEMBER"));
+        UUID expired = kit.insertInvitation(org, bea.id(), uniqueEmail(), Role.VIEWER, Duration.ofDays(1));
+        jdbc.update("UPDATE invitations SET expires_at = now() - interval '1 day' WHERE id = ?", expired);
+        UUID byAna = kit.invitationId(kit.invite(ana, org, uniqueEmail(), "VIEWER"));
+
+        assertThat(removeMember(bea, org, bea.id())).hasStatus(204);
+
+        for (UUID revoked : List.of(toMember, expired)) {
+            assertThat(kit.get(ana, revoked)).hasStatus(404);
+            assertThat(jdbc.queryForObject("SELECT revoked_by FROM invitations WHERE id = ?", UUID.class, revoked))
+                    .isEqualTo(bea.id());
+        }
+        assertThat(kit.get(ana, byAna)).hasStatus(200);
+    }
+
+    @Test
     void anAdminCannotInviteAnAdminOrAnOwnerAndMembersAndViewersCannotInviteAnyone() {
         Caller owner = kit.signedIn("Ana");
         UUID org = kit.organizationOf(owner);
@@ -249,6 +372,37 @@ class InvitationApiIT {
                 .extractingPath("$.items[*].id")
                 .isEqualTo(List.of(expired.toString()));
         assertThat(kit.list(owner, org, "?sort=role")).hasStatus(400);
+    }
+
+    @Test
+    void invitationsWithEqualSortValuesKeepTheirPlaceFromOnePageToTheNext() {
+        Caller owner = kit.signedIn("Ana");
+        UUID org = kit.organizationOf(owner);
+        for (int i = 0; i < 6; i++) {
+            kit.insertInvitation(org, owner.id(), uniqueEmail(), Role.VIEWER, Duration.ofDays(1));
+        }
+        // One statement, so one now(): every row ties on both dates
+        jdbc.update(
+                "UPDATE invitations SET created_at = now(), expires_at = now() + interval '1 day' "
+                        + "WHERE organization_id = ?",
+                org);
+        // The order of ids in PostgreSQL is that of their bytes, which is that of their text
+        List<String> byId =
+                jdbc.queryForList("SELECT id FROM invitations WHERE organization_id = ?", UUID.class, org).stream()
+                        .map(UUID::toString)
+                        .sorted()
+                        .toList();
+
+        for (String sort : List.of("expiresAt,asc", "expiresAt,desc", "createdAt")) {
+            List<String> seen = new ArrayList<>();
+            for (int page = 0; page < byId.size(); page++) {
+                MvcTestResult result = kit.list(owner, org, "?size=1&page=" + page + "&sort=" + sort);
+                assertThat(result).hasStatus(200);
+                seen.add(InvitationKit.read(result, "$.items[0].id"));
+            }
+            assertThat(seen).as("sort=%s", sort).containsExactlyInAnyOrderElementsOf(byId);
+            assertThat(seen).as("sort=%s", sort).isEqualTo(byId);
+        }
     }
 
     @Test
@@ -447,12 +601,19 @@ class InvitationApiIT {
                 .bodyJson()
                 .extractingPath("$.paths['/api/v1/invitations/{invitationId}/resend'].post.responses")
                 .asMap()
-                .containsKeys("202", "401", "403", "404", "429");
+                .containsKeys("202", "401", "403", "404", "422", "429");
         assertThat(docs)
                 .bodyJson()
                 .extractingPath("$.paths['/api/v1/invitations/accept'].post.responses")
                 .asMap()
                 .containsKeys("200", "400", "401", "409", "422");
+    }
+
+    private MvcTestResult removeMember(Caller caller, UUID org, UUID userId) {
+        return mvc.delete()
+                .uri("/api/v1/organizations/" + org + "/members/" + userId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + caller.token())
+                .exchange();
     }
 
     private long count(String sql, String needle) {

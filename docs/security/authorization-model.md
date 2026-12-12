@@ -44,8 +44,8 @@ public enum Permission {
 | `ORGANIZATION_UPDATE` | Renombrar | ✓ | ✓ | | |
 | `ORGANIZATION_DELETE` | Borrar la organización | ✓ | | | |
 | `MEMBER_READ` | Listar miembros y sus roles | ✓ | ✓ | ✓ | ✓ |
-| `MEMBER_MANAGE_BASIC` | Añadir, quitar y cambiar entre `MEMBER` y `VIEWER` | ✓ | ✓ | | |
-| `MEMBER_MANAGE_PRIVILEGED` | Añadir, quitar o asignar `ADMIN` y `OWNER` | ✓ | | | |
+| `MEMBER_MANAGE_BASIC` | Invitar a `MEMBER` y `VIEWER`, listar las invitaciones, quitar y cambiar entre `MEMBER` y `VIEWER` | ✓ | ✓ | | |
+| `MEMBER_MANAGE_PRIVILEGED` | Invitar a `ADMIN` y `OWNER`, quitar o asignar esos roles | ✓ | | | |
 | `PROJECT_READ` | Ver proyectos | ✓ | ✓ | ✓ | ✓ |
 | `PROJECT_WRITE` | Crear, renombrar y borrar proyectos | ✓ | ✓ | | |
 | `MONITOR_READ` | Ver monitores, estado, checks y estadísticas (**no** los valores de los headers) | ✓ | ✓ | ✓ | ✓ |
@@ -66,6 +66,9 @@ Nadie puede leer, con ningún rol, los valores de los headers de los monitores n
 | Nadie cambia su propio rol hacia arriba | Un cambio de rol sobre uno mismo solo puede bajar el rol. Bajar no necesita permiso de gestión, igual que abandonar |
 | Cualquier miembro puede abandonar la organización | Salvo el último `OWNER` |
 | Crear una organización | Cualquier usuario autenticado, hasta `opswatch.limits.organizations-per-user` |
+| Invitar, leer, reenviar o revocar una invitación | El permiso del **rol de la invitación** (`MembershipPolicy.toManage(rol)`): un `ADMIN` no toca invitaciones a `ADMIN` ni a `OWNER`. Listar las de una organización pide `MEMBER_MANAGE_BASIC` |
+| Una invitación sobrevive a quien la hizo mientras conserve el permiso | Quitar a un miembro (expulsión o salida) o cambiarle el rol revoca, en la misma transacción y con la organización bloqueada, sus invitaciones abiertas (caducadas o no) cuyo rol su rol nuevo no puede dar (`toManage`): todas si sale. Sin esto, un `OWNER` expulsado dejaría una invitación a un cómplice que entraría como `OWNER` dentro de los 7 días (T-11). `revoked_by` es quien hace el cambio, o el propio miembro si sale |
+| Aceptar una invitación | Cualquier usuario autenticado, pero solo si su cuenta está activa y tiene verificado el email invitado. No es un permiso sobre la organización: quien acepta aún no es miembro |
 
 En `MembershipService`, cada cambio de miembros bloquea primero la fila de la organización y después comprueba, en este orden:
 1. que quien pide es miembro (`404`);
@@ -74,6 +77,13 @@ En `MembershipService`, cada cambio de miembros bloquea primero la fila de la or
 4. que nadie se sube el rol (`403`);
 5. el permiso según los roles implicados (`403`);
 6. `If-Match` (`412`).
+
+En `InvitationService` (OW-038) el orden es otro, porque hay un recurso más:
+1. antes de bloquear y de gastar un límite (en `create` y `resend` fuera de toda transacción; en `get`, `list` y `revoke`, dentro de la de lectura o escritura que abren): que quien pide es miembro y tiene el permiso del rol de la invitación (`404` o `403`). Alguien que no puede invitar nunca gasta los 20 por hora de la organización;
+2. se gastan los límites por usuario y por organización (`429`);
+3. se bloquea la organización activa y después la invitación, y la autorización se repite con los roles de ese momento: quien pedía pudo ser degradado mientras esperaba el bloqueo.
+
+Una invitación se resuelve a su organización por su id, y quien no es miembro recibe `404` **sobre la invitación**, nunca sobre la organización: el id de una invitación no revela a quién pertenece. Aceptar no autoriza con `AccessControl`: busca la invitación por el hash del token, bloquea la organización y la invitación, y comprueba que el email verificado de la cuenta es el invitado.
 
 La regla del último `OWNER` va antes que el permiso a propósito. Cuando dos `OWNER` se degradan a la vez, el segundo en tomar el bloqueo ya no es `OWNER`, y la respuesta que explica por qué es el `409`. Que se autorice con el bloqueo tomado, y no antes, impide actuar con un rol que otro cambio acaba de quitar.
 
@@ -187,3 +197,4 @@ Las páginas de estado se leen **sin autenticación**. Reglas previstas:
 - **Matriz de endpoints:** para cada endpoint, peticiones como `OWNER`, `ADMIN`, `MEMBER`, `VIEWER`, un no miembro y un anónimo, comparando con los códigos esperados (`EndpointAuthorizationMatrixIT`, con un test de completitud sobre los endpoints registrados; [cómo añadir filas](../testing/testing-strategy.md#cómo-añadir-un-endpoint-a-la-matriz-de-autorización)).
 - **Invariante del último `OWNER`:** dos `OWNER` que se degradan el uno al otro a la vez; al terminar queda al menos uno.
 - **IDOR:** cada endpoint con id se prueba con dos organizaciones.
+- **Invitaciones:** un `ADMIN` no invita a `OWNER` ni a `ADMIN` ni lee, reenvía o revoca esas invitaciones; alguien de otra organización recibe `404` al leer, reenviar y revocar; una cuenta distinta de la invitada, o sin verificar, recibe `invalid-token` y la invitación sigue valiendo (`InvitationApiIT`, `InvitationAcceptApiIT`).
