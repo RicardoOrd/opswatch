@@ -6,6 +6,7 @@ import io.github.ricardoord.opswatch.egress.TargetKind;
 import io.github.ricardoord.opswatch.egress.TargetPolicy;
 import io.github.ricardoord.opswatch.monitoring.MonitorDeleted;
 import io.github.ricardoord.opswatch.monitoring.MonitorPaused;
+import io.github.ricardoord.opswatch.monitoring.MonitorResumed;
 import io.github.ricardoord.opswatch.monitoring.domain.Monitor;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorRepository;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorSettings;
@@ -287,6 +288,8 @@ public class MonitorService {
             MonitorState state = lockedStateOf(monitorId);
             Monitor monitor = authorized(userId, monitorId, Permission.MONITOR_WRITE);
             state.resume(jitter.next(monitor.settings().intervalSeconds()), clock);
+            events.publishEvent(new MonitorResumed(
+                    monitor.id(), monitor.organizationId(), monitor.projectId(), clock.instant(), userId));
             return view(monitor, state);
         });
     }
@@ -298,7 +301,7 @@ public class MonitorService {
             MonitorState state = lockedStateOf(monitorId);
             Monitor monitor =
                     authorize(userId, monitorId, Permission.MONITOR_WRITE, monitors.findActiveByIdForUpdate(monitorId));
-            delete(monitor, state, userId);
+            delete(monitor, state, userId, MonitorDeleted.Cause.REQUEST);
         });
     }
 
@@ -314,7 +317,8 @@ public class MonitorService {
         for (UUID monitorId : monitors.findActiveIdsOfProject(projectId)) {
             MonitorState state = lockedStateOf(monitorId);
             // Deleted meanwhile by someone else: nothing left to do
-            monitors.findActiveByIdForUpdate(monitorId).ifPresent(monitor -> delete(monitor, state, deletedBy));
+            monitors.findActiveByIdForUpdate(monitorId)
+                    .ifPresent(monitor -> delete(monitor, state, deletedBy, MonitorDeleted.Cause.PROJECT_DELETED));
         }
     }
 
@@ -322,11 +326,17 @@ public class MonitorService {
      * The state row was locked first and the monitor's second, the order of every writer of both. The monitor was read
      * locked, so its version is the last committed one.
      */
-    private void delete(Monitor monitor, MonitorState state, UUID deletedBy) {
+    private void delete(Monitor monitor, MonitorState state, UUID deletedBy, MonitorDeleted.Cause cause) {
         monitor.delete(clock);
         state.stop(clock);
         events.publishEvent(new MonitorDeleted(
-                monitor.id(), monitor.organizationId(), monitor.projectId(), clock.instant(), deletedBy));
+                monitor.id(),
+                monitor.organizationId(),
+                monitor.projectId(),
+                clock.instant(),
+                deletedBy,
+                monitor.name(),
+                cause));
     }
 
     /**

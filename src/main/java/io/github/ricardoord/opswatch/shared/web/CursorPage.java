@@ -30,6 +30,20 @@ public record CursorPage<T>(List<T> items, @Nullable String nextCursor) {
         return new CursorPage<>(items, TimeCursor.encode(position.apply(items.getLast())));
     }
 
+    /**
+     * {@link #of(List, int, Function)} for a series ordered by instant and id (see {@link KeysetQuery}).
+     *
+     * @param position the instant and id of a row, unique in the series. Not an overload of {@code of}: a lambda
+     *     would fit both and the call would be ambiguous
+     */
+    public static <T> CursorPage<T> ofKeyset(List<T> rows, int limit, Function<? super T, Keyset> position) {
+        if (rows.size() <= limit) {
+            return new CursorPage<>(rows, null);
+        }
+        List<T> items = rows.subList(0, limit);
+        return new CursorPage<>(items, KeysetCursor.encode(position.apply(items.getLast())));
+    }
+
     public <R> CursorPage<R> map(Function<? super T, ? extends R> mapper) {
         return new CursorPage<>(items.stream().<R>map(mapper).toList(), nextCursor);
     }

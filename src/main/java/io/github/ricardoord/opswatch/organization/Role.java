@@ -1,5 +1,6 @@
 package io.github.ricardoord.opswatch.organization;
 
+import static io.github.ricardoord.opswatch.organization.Permission.AUDIT_READ;
 import static io.github.ricardoord.opswatch.organization.Permission.CHANNEL_READ;
 import static io.github.ricardoord.opswatch.organization.Permission.CHANNEL_WRITE;
 import static io.github.ricardoord.opswatch.organization.Permission.INCIDENT_ACKNOWLEDGE;
@@ -35,7 +36,8 @@ public enum Role {
             INCIDENT_READ,
             INCIDENT_ACKNOWLEDGE,
             CHANNEL_READ,
-            CHANNEL_WRITE)),
+            CHANNEL_WRITE,
+            AUDIT_READ)),
     MEMBER(EnumSet.of(
             ORGANIZATION_READ,
             MEMBER_READ,

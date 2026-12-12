@@ -1,6 +1,6 @@
 # Eventos internos
 
-Estado: diseño inicial · Última revisión: 2026-12-11 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
 
 ## 1. Para qué hay eventos
 
@@ -42,10 +42,17 @@ public record MonitorRecovered(
 
 public record MonitorPaused(UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID pausedBy) {}
 
-public record MonitorDeleted(UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID deletedBy) {}
+public record MonitorResumed(UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID resumedBy) {}
+
+public record MonitorDeleted(
+        UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID deletedBy,
+        String name,                 // el nombre del monitor: tras borrarlo, la API ya no lo muestra (OW-040)
+        Cause cause) {               // REQUEST o PROJECT_DELETED
+    public enum Cause { REQUEST, PROJECT_DELETED }
+}
 ```
 
-`FailureReason` se expone en el paquete raíz de `monitoring` porque aparece en la firma de un evento público.
+`FailureReason` se expone en el paquete raíz de `monitoring` porque aparece en la firma de un evento público. `MonitorResumed` (OW-040) solo lo escucha `audit`. `name` y `cause` de `MonitorDeleted` también son para `audit`: `incident` no los lee. `deletedBy` es quien borró el monitor o, con `PROJECT_DELETED`, quien borró el proyecto.
 
 ### `incident`
 
@@ -80,22 +87,75 @@ Solo llevan el `userId`: ni el email, ni el token. El registro de eventos guarda
 ### `organization`
 
 ```java
-public record ProjectDeleted(UUID projectId, UUID organizationId, Instant occurredAt, UUID deletedBy) {}
+public record ProjectDeleted(
+        UUID projectId, UUID organizationId, Instant occurredAt, UUID deletedBy,
+        @Nullable String name,       // OW-040: el nombre, para el audit log
+        @Nullable Cause cause) {     // OW-040: REQUEST u ORGANIZATION_DELETED
+    public enum Cause { REQUEST, ORGANIZATION_DELETED }
+}
 
-public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
+public record OrganizationDeleted(UUID organizationId, Instant occurredAt, @Nullable UUID deletedBy) {}
 
 public record InvitationEmailRequested(UUID invitationId) {}
+
+// OW-040: solo los escucha `audit`
+public record OrganizationRenamed(UUID organizationId, String previousName, String name, Instant occurredAt, UUID renamedBy) {}
+
+public record InvitationCreated(UUID invitationId, UUID organizationId, Role role, Instant occurredAt, UUID invitedBy) {}
+
+public record InvitationRevoked(
+        UUID invitationId, UUID organizationId, Reason reason, Instant occurredAt, UUID revokedBy) {
+    public enum Reason { MANUAL, INVITER_LOST_PERMISSION }
+}
+
+public record MemberJoined(UUID organizationId, UUID userId, Role role, UUID invitationId, Instant occurredAt) {}
+
+public record MemberRoleChanged(UUID organizationId, UUID userId, Role from, Role to, Instant occurredAt, UUID changedBy) {}
+
+public record MemberRemoved(UUID organizationId, UUID userId, Role role, Instant occurredAt, UUID removedBy) {}
 ```
 
 `InvitationEmailRequested` solo lleva el id de la invitación, por lo mismo que los de `identity`: ni el email ni el token pasan por el registro de eventos. El listener lee la invitación al enviar y genera el token justo antes ([detalle](#organization-emails-de-invitación-ow-038)).
+
+Los campos que OW-040 añade a `OrganizationDeleted` (`deletedBy`) y a `ProjectDeleted` (`name` y `cause`) son `@Nullable` porque los dos eventos se guardan en `event_publication`: los escuchan listeners asíncronos (`ChannelCleanupListener` y `ProjectDeletedListener`), y una publicación pendiente de antes de OW-040 se lee sin ellos. Al publicar, siempre van. Ningún listener existente los lee, y `audit` solo ve eventos recién publicados ([detalle](#audit-el-audit-log-ow-040)). `MonitorDeleted` y `MonitorPaused` solo los escucha un listener síncrono, así que no se guardan, y sus campos nuevos no son nulos.
+
+`InvitationCreated` no lleva el email invitado: quien lea el audit log no aprende nada de la persona invitada. `MemberRemoved` cubre dos acciones: si `removedBy` es el propio `userId`, el miembro salió (`member.left`); si no, lo expulsaron (`member.removed`).
 
 ### `notification`
 
 ```java
 public record RecipientConfirmationRequested(UUID confirmationId, UUID channelId, Instant requestedAt) {}
+
+// OW-040: públicos en la raíz de `notification`, y solo los escucha `audit`
+public record ChannelCreated(
+        UUID channelId, UUID organizationId, @Nullable UUID projectId, String name, String type,
+        Instant occurredAt, UUID createdBy) {}
+
+public record ChannelUpdated(
+        UUID channelId, UUID organizationId, Set<Field> changed, Instant occurredAt, UUID updatedBy) {
+    public enum Field { NAME, ENABLED, PROJECT_ID, EMAIL, WEBHOOK }
+}
+
+public record ChannelDeleted(
+        UUID channelId, UUID organizationId, String name, String type, Cause cause, Instant occurredAt,
+        @Nullable UUID deletedBy) {
+    public enum Cause { REQUEST, PROJECT_DELETED, ORGANIZATION_DELETED }
+}
+
+public record ChannelSecretRotated(UUID channelId, UUID organizationId, Instant occurredAt, UUID rotatedBy) {}
+
+public record RecipientConfirmed(UUID confirmationId, UUID organizationId, Instant occurredAt) {}
+
+public record RecipientOptedOut(UUID confirmationId, UUID organizationId, Via via, Instant occurredAt) {
+    public enum Via { LINK, ONE_CLICK }
+}
+
+public record RecipientOptedIn(UUID confirmationId, UUID organizationId, Instant occurredAt) {}
 ```
 
 Es interno de `notification`, en `notification.application`: ningún otro módulo lo escucha ni forma parte de su API. No lleva la dirección ni el token, por lo mismo que los de `identity` y `organization`: el registro de eventos guarda una copia hasta que el listener completa, y ahí no deben quedar. `requestedAt` identifica la petición: el listener solo envía si es la vigente ([detalle](#notification-emails-de-confirmación-de-destinatarios-ow-046)).
+
+Los siete de OW-040 sí son API: `audit` los importa. Por eso `type` de `ChannelCreated` y `ChannelDeleted` es un `String` (`EMAIL` o `WEBHOOK`) y no el enum `ChannelType`, que es interno de `notification.domain`: con el enum, la verificación de Modulith fallaría. `ChannelUpdated` nombra los campos que cambiaron y nunca sus valores. Ningún evento de los dos módulos lleva una dirección de email, una URL ni un secreto, y su `toString` tampoco: `RecipientConfirmed`, `RecipientOptedOut` y `RecipientOptedIn` solo llevan el id de la confirmación, que representa la dirección.
 
 ### Nombres
 
@@ -113,8 +173,9 @@ Es interno de `notification`, en `notification.application`: ningún otro módul
 |---|---|---|---|---|
 | `MonitorWentDown` | `monitoring` | `incident` | **Síncrono, misma transacción** | Invariante: estado `DOWN` ⇔ incidente activo |
 | `MonitorRecovered` | `monitoring` | `incident` | **Síncrono, misma transacción** | Ídem |
-| `MonitorPaused` | `monitoring` | `incident` | **Síncrono, misma transacción** | Resolver el incidente activo al pausar. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032 |
-| `MonitorDeleted` | `monitoring` | `incident` | **Síncrono, misma transacción** | Ídem al borrar, también cuando lo borra la limpieza de un proyecto. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032 |
+| `MonitorPaused` | `monitoring` | `incident`, `audit` (OW-040) | **Síncrono, misma transacción** | Resolver el incidente activo al pausar. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032 |
+| `MonitorResumed` | `monitoring` (`MonitorService.resume`) | `audit` | **Síncrono, misma transacción** | Dejar constancia de quién reanudó el monitor (OW-040). Nadie más lo necesita |
+| `MonitorDeleted` | `monitoring` | `incident`, `audit` (OW-040) | **Síncrono, misma transacción** | Ídem al borrar, también cuando lo borra la limpieza de un proyecto. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032. `audit` deja la entrada con el nombre y la causa |
 | `IncidentOpened` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Efecto lateral con I/O externo y reintentos |
 | `IncidentResolved` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Ídem |
 | `IncidentAcknowledged` | `incident` | — (Fase 8: tiempo real) | — | Se publica ya por consistencia del catálogo |
@@ -124,8 +185,10 @@ Es interno de `notification`, en `notification.application`: ningún otro módul
 | `PasswordChanged` | `identity` (el reset de contraseña y `POST /me/password`, dentro de la transacción del cambio) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño de que su contraseña cambió, sin token; un cambio que se deshace no avisa (OW-047) |
 | `InvitationEmailRequested` | `organization` (crear y reenviar una invitación, dentro de la transacción) | `organization` | **Asíncrono, después del commit, con registro** | Ídem: el email sale después del commit y sin hacer esperar a la petición, un SMTP caído deja la publicación `FAILED` para el reintento, y el envío no retiene el bloqueo de la organización (OW-038). Se usa un evento y no una llamada porque el listener es lo que da el commit previo y el reintento |
 | `RecipientConfirmationRequested` | `notification` (crear un canal de email, cambiar sus destinatarios y `POST …/recipients/resend`, dentro de la transacción, una vez por dirección pedida) | `notification` | **Asíncrono, después del commit, con registro** | Ídem: el email sale después del commit y sin hacer esperar a la petición, y un SMTP caído deja la publicación `FAILED` para el reintento. El envío no retiene el bloqueo de los canales de la organización (OW-046) |
-| `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
-| `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
+| `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035), `audit` (OW-040) | **Asíncrono, después del commit, con registro**; `audit`, síncrono y en la misma transacción | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035). `audit` registra el borrado del proyecto con su nombre y su causa |
+| `OrganizationDeleted` | `organization` | `notification` (OW-035), `audit` (OW-040) | **Asíncrono, después del commit, con registro**; `audit`, síncrono y en la misma transacción | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección. `audit` registra quién la borró |
+| `OrganizationRenamed`, `InvitationCreated`, `InvitationRevoked`, `MemberJoined`, `MemberRoleChanged` y `MemberRemoved` | `organization` (dentro de la transacción de cada acción) | `audit` | **Síncrono, misma transacción** | Dejar constancia de la acción de forma atómica con ella, y solo si algo cambió (OW-040) |
+| `ChannelCreated`, `ChannelUpdated`, `ChannelDeleted`, `ChannelSecretRotated`, `RecipientConfirmed`, `RecipientOptedOut` y `RecipientOptedIn` | `notification` (los de canales, en `ChannelService` y `ChannelCleanupListener`; los de destinatarios, en `RecipientConfirmations`) | `audit` | **Síncrono, misma transacción** | Ídem (OW-040) |
 
 ## 4. Semántica transaccional
 
@@ -238,11 +301,30 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Cuidado al renombrar:** la clase y el método del listener forman su `listener_id`.
 - **Pruebas:** `RecipientConfirmationApiIT` (el email llega con el token y el token no está en `recipient_confirmations` ni en `event_publication`) y `RecipientConfirmationListenerIT` (una petición sustituida no envía, un reintento envía con un token nuevo, una organización borrada no envía; llama al listener sin su proxy, porque con él `@ApplicationModuleListener` es asíncrono y los casos de «no envía nada» no probarían nada).
 
+### `audit`: el audit log (OW-040)
+
+La entrada de cada acción sensible se escribe **en la transacción de la acción**, con un listener síncrono. Es la misma forma que `IncidentLifecycle` (`monitoring` → `incident`), con una razón distinta: aquí no es una invariante entre datos de dos módulos, sino que no puede haber una acción sin su entrada ni una entrada sin su acción (T-07).
+
+- **Listener.** `AuditEventsListener` (en `audit.application`) tiene un `@EventListener` por evento, y la clase lleva `@Transactional(propagation = MANDATORY)`. Cada método traduce el evento a una acción del catálogo (`AuditAction`), un objetivo y unos `details`: un record por forma, escrito con un `JsonMapper` propio del módulo, para que lo guardado no cambie con la configuración de Jackson de la capa web.
+- **Por qué no `@ApplicationModuleListener`.** Ese corre después del commit y en otra transacción: la acción podría confirmarse y su entrada no escribirse. Con `@EventListener` y `MANDATORY` pasa lo contrario, y es deliberado (**fail-closed**): si la acción se revierte, la entrada también, y si la entrada no se puede escribir, la acción falla. Un evento publicado fuera de una transacción hace fallar la acción con `IllegalTransactionStateException`, en lugar de dejar una entrada que no es atómica con ella.
+- **No pasan por `event_publication`.** Los `@EventListener` síncronos no usan el registro, así que los eventos que solo escucha `audit` no se guardan ahí y no hay reintento: el mecanismo es la propia transacción. `OrganizationDeleted` y `ProjectDeleted` sí se guardan, por sus listeners asíncronos, y al reenviar una publicación pendiente Spring Modulith invoca solo a su listener de destino: `audit` nunca recibe un evento viejo, y uno recién publicado siempre lleva los campos nuevos.
+- **Publicación.** Dentro de la transacción de la acción y solo si algo cambia: un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no publican nada. En los métodos que abren la transacción con `TransactionOperations` (`InvitationService.createLocked` y `acceptLocked`, `MonitorService.pause`, `resume` y `delete`, y `ChannelService.create`, `update` y `rotateSecret`), la publicación va dentro de la lambda.
+- **Destinatarios.** `RecipientConfirmations.confirm`, `unsubscribe` y `resubscribe` no tenían transacción de servicio, solo la del `UPDATE … RETURNING`. Ahora abren una con `TransactionOperations` que envuelve el `UPDATE` y la publicación. El límite por IP, la forma y la firma del token y los logs siguen fuera. El actor es nulo: quien confirma o se da de baja es el titular de un buzón y no tiene cuenta.
+- **Bajas en cascada.** Borrar una organización o un proyecto también deja una entrada por cada cosa que se va con él, con su causa:
+  - los proyectos que borra `ProjectService.deleteAllOf` llevan `ORGANIZATION_DELETED`;
+  - los monitores que borra `MonitorService.deleteAllOf`, en la transacción del listener asíncrono, llevan `PROJECT_DELETED`;
+  - los canales que borra `ChannelCleanupListener` hoy desaparecían sin rastro. Ahora el `DELETE` es `DELETE … RETURNING id, organization_id, name, type` (en `NotificationChannelCleanup`, con `JdbcClient`) y publica un `ChannelDeleted` por canal.
+  - En todos, el actor es quien borró el proyecto o la organización, y `occurredAt` es el del evento que provoca la baja, no el reloj del listener: la entrada queda junto a la del proyecto o la organización.
+- **Causa de un canal borrado en cascada.** Los listeners de `ProjectDeleted` y de `OrganizationDeleted` corren en paralelo, y un canal de un proyecto puede borrarlo cualquiera de los dos. La regla es una sola para que la causa no dependa de quién llegue antes: `ProjectDeleted.Cause.ORGANIZATION_DELETED` da `organization-deleted` (el proyecto se fue con su organización), y `REQUEST` o `null` (una publicación anterior a OW-040) da `project-deleted`.
+- **Un evento sin lo que debe llevar falla.** Un `ProjectDeleted` sin `name` o sin `cause` lanza `NullPointerException`: el audit log no adivina. Un `deletedBy` nulo (organización o canal) da un actor nulo.
+- **Compatibilidad en un despliegue.** Con `spring.jackson.deserialization.fail-on-unknown-properties: true`, una instancia anterior a OW-040 que lea una publicación de `OrganizationDeleted` o `ProjectDeleted` escrita por la nueva puede fallar al deserializar los campos nuevos, si Modulith usa el mapper de la aplicación. La publicación queda fallida y la reintenta la instancia nueva (`EventPublicationRetryJob`). El peor caso es que la limpieza de canales llegue tarde, y se acepta esa ventana.
+- **Pruebas.** `AuditModuleIT` (`@ApplicationModuleTest` con `Scenario`: un evento dentro de una transacción deja su entrada, y uno fuera falla), `AuditActionsIT` (cada acción del catálogo, hecha por la API de su módulo, con las cascadas y lo que no cambia nada), `AuditAtomicityIT` (una acción revertida no deja entrada y un `INSERT` que falla hace fallar la acción), `AuditLogSecretsIT` (recorre las 19 acciones con una URL de webhook con token, secretos, direcciones y tokens de prueba y no los encuentra en ninguna columna) y `ChannelCleanupListenerIT` (la causa de la cascada y una publicación anterior a OW-040 que se lee sin los campos nuevos).
+
 ## 5. Cuándo usar cada tipo de listener
 
 | Tipo | Úsalo cuando | No lo uses cuando |
 |---|---|---|
-| `@EventListener` (síncrono, misma transacción) | Hay una invariante entre módulos que debe cumplirse de forma atómica y el listener es rápido y sin I/O externo | El listener hace I/O externo o puede tardar |
+| `@EventListener` (síncrono, misma transacción) | Hay una invariante entre módulos que debe cumplirse de forma atómica y el listener es rápido y sin I/O externo. También el audit log, que debe ser atómico con la acción (con `MANDATORY`) | El listener hace I/O externo o puede tardar |
 | `@TransactionalEventListener(phase = BEFORE_COMMIT)` | Igual que el anterior, pero el listener debe ver todos los cambios de la transacción antes de confirmarla | Casi nunca hace falta en este proyecto |
 | `@ApplicationModuleListener` (asíncrono, `AFTER_COMMIT`, registro) | Efectos laterales, integración externa, trabajo que puede reintentarse o limpieza no urgente | Se necesita el resultado del listener en la misma petición |
 | `@TransactionalEventListener(AFTER_COMMIT)` **sin** registro | Casi nunca. Si el proceso cae después del commit, el evento se pierde sin dejar rastro | — |

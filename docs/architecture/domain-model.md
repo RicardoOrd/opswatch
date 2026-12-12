@@ -1,6 +1,6 @@
 # Modelo de dominio
 
-Estado: diseño inicial · Última revisión: 2026-10-02
+Estado: diseño inicial · Última revisión: 2026-12-12
 
 Este documento define las entidades, su responsabilidad, campos, reglas y ciclo de vida. El DDL preliminar está en [Diseño de base de datos](../database/database-design.md). Los límites configurables (cuotas, rangos, TTL) están en el [catálogo de propiedades](../devops/environments.md#catálogo-de-propiedades).
 
@@ -25,6 +25,7 @@ Este documento define las entidades, su responsabilidad, campos, reglas y ciclo 
 | **Notification channel** | Destino de notificaciones de una organización (email o webhook) |
 | **Notification delivery** | Un envío concreto de una notificación a un canal, con sus reintentos |
 | **Recipient confirmation** | Si una dirección de un canal de email aceptó recibir los avisos de una organización (OW-046). Hay una por organización y dirección, y la comparten todos sus canales |
+| **Audit log entry** (`AuditLogEntry`) | Registro de una acción sensible de una organización: quién la hizo, sobre qué, cuándo y los detalles que su acción define (OW-040). Solo se escribe, nunca se edita. No confundir con un timeline entry (historial de un incidente) ni con un domain event (el audit log nace de varios) |
 | **Uptime** | Porcentaje de checks exitosos (`UP` o `DEGRADED`) sobre el total en una ventana |
 | **Lag de scheduling** | Diferencia entre el instante programado de un check y el instante en que empieza de verdad |
 
@@ -59,6 +60,7 @@ erDiagram
     NOTIFICATION_CHANNEL ||--o{ CHANNEL_RECIPIENT : "lista"
     RECIPIENT_CONFIRMATION ||--o{ CHANNEL_RECIPIENT : "usa"
     INCIDENT ||--o{ NOTIFICATION_DELIVERY : "genera"
+    ORGANIZATION ||..o{ AUDIT_LOG_ENTRY : "registra, sin FK"
     USER ||--o{ REFRESH_TOKEN : "posee"
 
     USER {
@@ -155,13 +157,23 @@ erDiagram
         uuid family_id
         bytea token_hash UK
     }
+    AUDIT_LOG_ENTRY {
+        uuid id PK
+        uuid organization_id
+        timestamptz occurred_at
+        uuid actor_user_id
+        text action
+        text target_type
+        uuid target_id
+        jsonb details
+    }
 ```
 
 ## 3. Convenciones comunes
 
 - **Identificadores:** `UUID` versión 7, generados en la aplicación al construir la entidad (`IdGenerator`, en `shared`). Son ordenables por tiempo, lo que evita la fragmentación de índices de UUIDv4, y no revelan cuántos registros hay. La excepción es `monitor_checks`, que usa una clave compuesta natural. Justificación en [Diseño de base de datos](../database/database-design.md#3-uuid-o-bigint).
 - **Tiempo:** `Instant` en Java y `timestamptz` en PostgreSQL, siempre en UTC. El instante actual sale de un `Clock` inyectado, no de `Instant.now()`, para que los tests controlen el tiempo.
-- **Auditoría mínima:** `created_at` y `updated_at` en todas las entidades mutables. `created_by`, `acknowledged_by` y `resolved_by` donde el actor importa.
+- **Auditoría mínima:** `created_at` y `updated_at` en todas las entidades mutables. `created_by`, `acknowledged_by` y `resolved_by` donde el actor importa. Quién hizo cada acción sensible de una organización, incluidos los borrados físicos, queda en el [audit log](#9-módulo-audit).
 - **Bloqueo optimista:** `version` (`@Version`) en las entidades que editan personas. Es un `Long` nulo hasta el primer guardado: con el id ya asignado, es lo que le dice a Spring Data que la entidad es nueva.
 - **Borrado:** lógico (`deleted_at`) solo en `Organization`, `Project` y `Monitor`, porque tienen historial que debe sobrevivir. Físico en el resto.
 - **Enums:** se guardan como `text` con `CHECK`. Se mapean con `@Enumerated(EnumType.STRING)`.
@@ -586,7 +598,37 @@ Un error **interno** de OpsWatch (un bug, la base de datos caída al guardar) **
 
 **Reglas:** como mucho 6 intentos, con backoff de 0 s, 30 s, 2 min, 10 min, 30 min y 1 h. Después, `FAILED`. Un canal deshabilitado no envía: su entrega pasa a `FAILED` con `channel disabled`. Un canal de email sin ningún destinatario entregable tampoco: `FAILED` con `no confirmed recipients` en el primer intento y sin reintentos, como `channel disabled`. Si hay entregables, solo se envía a ellos y el resto se omite sin error. La entrega es at-least-once: el webhook lleva el id de la entrega para que el receptor descarte duplicados.
 
-## 9. Entidades evaluadas y aplazadas
+## 9. Módulo `audit`
+
+### AuditLogEntry
+
+Una fila de `audit_log_entries`: quién hizo qué, sobre qué y cuándo (OW-040, T-07). Es un `record` de `audit.domain` que se escribe con `JdbcClient` (el repositorio solo inserta, lee la página y purga), no una entidad JPA: nunca se carga para modificarla.
+
+| Campo | Tipo SQL | Notas |
+|---|---|---|
+| `id` | `uuid` | PK, UUIDv7 de `IdGenerator` |
+| `organization_id` | `uuid` | **Sin FK.** La entrada sobrevive a la organización, que se borra de forma lógica, hasta la purga |
+| `occurred_at` | `timestamptz` | El `occurredAt` del evento, truncado a microsegundos al escribir |
+| `actor_user_id` | `uuid` | **Sin FK.** Nulo si no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta |
+| `action` | `text` | Del catálogo cerrado (`AuditAction`), con la forma `^[a-z]+\.[a-z_]+$`: `member.role_changed` |
+| `target_type` | `text` | `organization`, `invitation`, `member`, `project`, `monitor`, `channel` o `recipient` |
+| `target_id` | `uuid` | El id del objeto. Para `member.*`, el del usuario; para `recipient.*`, el de la confirmación (que representa la dirección) |
+| `details` | `jsonb` | Un objeto con lo que define cada acción. `{}` si la acción lo dice todo |
+| `request_id` | `text` | El `X-Request-Id` de la petición, de hasta 64 caracteres. Nulo fuera de una petición HTTP, como en las bajas en cascada |
+
+**Índices:** `(organization_id, occurred_at DESC, id DESC)` para leer, y `(occurred_at)` para la purga.
+
+**Reglas:**
+- **Atómica con la acción** (fail-closed): se escribe en la transacción de la acción con un listener síncrono. Si la acción se revierte, la entrada también, y si la entrada falla, la acción falla ([eventos](events.md#audit-el-audit-log-ow-040)).
+- **Una entrada por objeto afectado, y solo si algo cambió.** Un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no dejan entrada. Borrar una organización deja la suya y una por cada proyecto, monitor y canal que se va con ella, cada una con su causa.
+- **Solo se añade.** Nada edita ni borra entradas, salvo la purga por antigüedad (365 días, [retención](../database/data-retention.md)). No hay endpoint de escritura.
+- **El actor es quien hizo la acción.** En una cascada, quien borró el proyecto o la organización. En `member.joined`, el que se une; en `member.left`, el que se va (`member.removed` y `member.left` son un mismo evento, `MemberRemoved`, y se distinguen porque en el segundo el actor es el propio miembro).
+- **`details` nunca lleva un secreto, una URL, una dirección de email ni un token.** Cada acción tiene su `record` de detalles, y lo que no está en él no llega a la tabla. Lo que sí lleva son nombres (de proyectos, monitores y canales borrados, de canales creados, y el nombre anterior y el nuevo de la organización): son etiquetas que ven todos los miembros, y una entrada con solo el id no le sirve a quien la lee después del borrado. Se guardan 365 días después de borrar lo nombrado.
+- **`request_id` es un dato, no una prueba:** lo elige el cliente.
+- **Solo lo leen `OWNER` y `ADMIN`** (`AUDIT_READ`). Las entradas de una organización borrada no se leen por la API (`404`); se conservan hasta la purga, para soporte.
+- El catálogo de acciones, con sus `details`, y el endpoint están en el [catálogo de endpoints](../api/endpoints-v1.md#audit-log-audit).
+
+## 10. Entidades evaluadas y aplazadas
 
 | Entidad | Para qué | Etapa | Por qué no ahora |
 |---|---|---|---|
@@ -594,6 +636,5 @@ Un error **interno** de OpsWatch (un bug, la base de datos caída al guardar) **
 | `MaintenanceWindow` | No abrir incidentes y excluir del uptime durante un mantenimiento planificado | Fase 8 | Afecta al cálculo del uptime y a las páginas de estado, que llegan en esa fase |
 | `StatusPage` | Página pública de una organización con slug propio | Fase 8 | Exige lectura anónima, cache y consideraciones de privacidad |
 | `StatusPageComponent` | Qué monitores aparecen en una página de estado y con qué nombre público | Fase 8 | Depende de `StatusPage` |
-| `AuditLogEntry` | Registro de acciones sensibles (roles, borrados, cambios de canales) | Fase 5 (OW-040) | Módulo propio `audit`, escrito en la transacción de cada acción |
 | `MonitorCheckRollup` | Agregados por hora para el uptime de ventanas largas | Fase 9, si los benchmarks lo piden | Con 30 días de datos crudos y la PK adecuada, las consultas de V1 son baratas ([retención](../database/data-retention.md)) |
 | `ApiKey` | Acceso programático por organización | Después de V1 | Con JWT basta para la API de V1 |

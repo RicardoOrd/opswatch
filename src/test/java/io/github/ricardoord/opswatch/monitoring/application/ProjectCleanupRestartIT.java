@@ -77,7 +77,8 @@ class ProjectCleanupRestartIT {
             UUID project = projectOf(jdbc, organization);
             monitors.create(owner, project, "Payments API", HEALTH, DEFAULTS, List.of());
             monitors.create(owner, project, "Donations API", HEALTH, DEFAULTS, List.of());
-            ProjectDeleted deletion = new ProjectDeleted(project, organization, Instant.now(), owner);
+            ProjectDeleted deletion = new ProjectDeleted(
+                    project, organization, Instant.now(), owner, "Production", ProjectDeleted.Cause.REQUEST);
 
             transactions.executeWithoutResult(tx -> {
                 jdbc.update("UPDATE projects SET deleted_at = now() WHERE id = ?", project);

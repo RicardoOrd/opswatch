@@ -1,8 +1,8 @@
 # Catálogo de endpoints `/api/v1`
 
-Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
-**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038), los cinco de proyectos (OW-019) y, en los canales de notificación, `POST /api/v1/notification-recipients/confirm` y `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046, que cambia la forma de `email.recipients`: ver abajo). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
+**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038), los cinco de proyectos (OW-019) y, en los canales de notificación, `POST /api/v1/notification-recipients/confirm` y `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046, que cambia la forma de `email.recipients`: ver abajo), y el audit log, `GET /api/v1/organizations/{orgId}/audit-log` (OW-040). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
 
 ## Autenticación (`identity`)
 
@@ -429,6 +429,76 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 - **Qué se envía.** El worker de entregas comprueba, justo antes de enviar y fuera de transacción, qué destinatarios son entregables (con fila, sin baja, y confirmados o miembros verificados), y envía solo a esos, en el orden del canal. El resto se omite sin error. Cada destinatario recibe su propio mensaje, con un único `To`, todos en una sola conexión SMTP: nadie ve las direcciones de los demás (OW-049). La entrega queda `SENT` si sale al menos uno; los fallos de los demás se registran con el número y el id de la entrega, nunca con la dirección, y no se reintentan. Si no sale ninguno, falla con el motivo del primero y se reintenta, a todos, según la política de siempre. Si no queda ningún entregable, la entrega acaba `FAILED` con `lastError` `no confirmed recipients` en el primer intento, sin reintentos, igual que `channel disabled`; la prueba del canal (`POST …/test`) pasa por el mismo worker y acaba igual. Si falla la lectura de las confirmaciones, cuenta como `internal error` del intento, con reintento, y no se envía nada.
 - El tipo no cambia nunca. En `PATCH`, `email` o `webhook` (el del tipo del canal) reemplaza esa parte entera; una URL nueva conserva el secreto. `projectId: null` hace que el canal reciba los incidentes de todos los proyectos.
 
+## Audit log (`audit`)
+
+| Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
+|---|---|---|---|---|---|
+| `GET` | `/api/v1/organizations/{orgId}/audit-log` | `AUDIT_READ` (`OWNER` y `ADMIN`) | `200` con cursor, de la entrada más reciente a la más antigua. Filtros `action` (repetible), `actorId`, `from` (inclusivo) y `to` (exclusivo) sobre `occurredAt`. `limit` de 50 por defecto y 200 como máximo | `400 invalid-parameter` (`action` fuera del catálogo, `actorId` que no es un UUID, `from` o `to` que no son un instante ISO-8601, `from` que no es anterior a `to`, `cursor` o `limit` inválidos), `403` (`MEMBER` y `VIEWER`) | 5 |
+
+No hay endpoint de escritura: las entradas las escribe el servidor al hacerse cada acción ([cómo](../architecture/events.md#audit-el-audit-log-ow-040)), y nada las edita ni las borra salvo la purga a los 365 días.
+
+```jsonc
+// GET /api/v1/organizations/{orgId}/audit-log?action=member.role_changed&action=member.removed&limit=2
+{
+  "items": [
+    {
+      "id": "0192…", "occurredAt": "2026-12-12T10:06:00Z", "action": "member.role_changed",
+      "actor": { "id": "0192…", "displayName": "Ana" },
+      "target": { "type": "member", "id": "0192…" },
+      "details": { "from": "MEMBER", "to": "ADMIN" },
+      "requestId": "5c0e8f3a-…"
+    },
+    {
+      "id": "0192…", "occurredAt": "2026-12-12T10:03:00Z", "action": "member.removed",
+      "actor": { "id": "0192…", "displayName": "Ana" },
+      "target": { "type": "member", "id": "0192…" },
+      "details": { "role": "VIEWER" },
+      "requestId": "9d41b7e2-…"
+    }
+  ],
+  "nextCursor": "eyJ…"
+}
+```
+
+- **Filtros.** `action=` vacío equivale a no filtrar, como `status=` en el historial de checks. `actorId` es un UUID en su forma completa de 36 caracteres. Con varios filtros, la entrada tiene que cumplirlos todos; con varias `action`, basta una.
+- **Cada `item`:** `id`, `occurredAt`, `action`, `actor`, `target` (`type` e `id`), `details` y `requestId`. `nextCursor` es `null` en la última página. Paginación y cursor: [guía de la API](api-guidelines.md#por-cursor-keyset-series-temporales).
+- **Orden.** `occurredAt` descendente y, a igualdad, `id` descendente. Varias entradas de una misma transacción comparten instante (borrar una organización con sus proyectos), y el cursor lleva el `id` para que ninguna se salte entre páginas.
+- **`actor`** es `{ "id", "displayName" }`, con el nombre que la cuenta tiene hoy, resuelto en lote para toda la página. Si la cuenta ya no existe, el `id` se mantiene y `displayName` es `null`. Todo el `actor` es `null` cuando no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta. Nunca lleva el email.
+- **`requestId`** es el `X-Request-Id` de la petición que provocó la acción: el que mandó el cliente o, si no mandó uno válido, el que generó el servidor. Lo elige el cliente, así que es un dato para correlacionar con los logs, no una prueba. Es `null` en las bajas en cascada, que corren en listeners asíncronos fuera de la petición.
+- **Permiso.** `AUDIT_READ` lo tienen `OWNER` y `ADMIN`. Un `MEMBER` o un `VIEWER` reciben `403`, y quien no es miembro, `404`. La organización borrada también da `404`: sus entradas se conservan hasta la purga, para soporte, pero la API no las lee.
+- **Solo se escribe cuando algo cambia.** Un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no dejan entrada. Una acción que se revierte tampoco, y si la entrada no se puede escribir, la acción falla (fail-closed).
+- **Qué nunca contiene.** Ninguna entrada lleva una URL de webhook, un secreto, una dirección de email ni un token, ni en `details` ni en ninguna otra columna. Sí lleva nombres (de proyectos, monitores y canales borrados, de canales creados, y el anterior y el nuevo de una organización renombrada): son etiquetas que ven todos los miembros, y después del borrado la API ya no los muestra. Se conservan 365 días después de borrar lo nombrado.
+
+**Catálogo de acciones** (cerrado: `action` solo admite estos valores):
+
+| Acción | `target` | `details` | Actor |
+|---|---|---|---|
+| `organization.updated` | `organization` | `{ "name": { "from", "to" } }` | Quien renombra |
+| `organization.deleted` | `organization` | `{}` | Quien borra |
+| `invitation.created` | `invitation` | `{ "role" }` | Quien invita |
+| `invitation.revoked` | `invitation` | `{ "reason": "manual" \| "inviter-lost-permission" }` | Quien revoca. En la automática, quien expulsa o degrada a quien invitó, o este mismo si se va |
+| `member.joined` | `member` (el id del usuario) | `{ "role", "invitationId" }` | El que se une |
+| `member.role_changed` | `member` | `{ "from", "to" }` | Quien cambia el rol (el propio miembro, si baja el suyo) |
+| `member.removed` | `member` | `{ "role" }` | Quien expulsa |
+| `member.left` | `member` | `{ "role" }` | El que se va |
+| `project.deleted` | `project` | `{ "name", "cause": "request" \| "organization-deleted" }` | Quien borra el proyecto o la organización |
+| `monitor.deleted` | `monitor` | `{ "name", "projectId", "cause": "request" \| "project-deleted" }` | Quien borra el monitor o el proyecto |
+| `monitor.paused` | `monitor` | `{ "projectId" }` | Quien pausa |
+| `monitor.resumed` | `monitor` | `{ "projectId" }` | Quien reanuda |
+| `channel.created` | `channel` | `{ "name", "type", "projectId" }` (`projectId` nulo: todos los proyectos) | Quien crea |
+| `channel.updated` | `channel` | `{ "changed": [...] }`: los nombres de los campos que cambiaron, sin sus valores (`name`, `enabled`, `projectId`, `email`, `webhook`) | Quien edita |
+| `channel.deleted` | `channel` | `{ "name", "type", "cause": "request" \| "project-deleted" \| "organization-deleted" }` | Quien borra el canal, el proyecto o la organización |
+| `channel.secret_rotated` | `channel` | `{}` | Quien rota |
+| `recipient.confirmed` | `recipient` (el id de la confirmación) | `{}` | Ninguno: el titular del buzón |
+| `recipient.opted_out` | `recipient` | `{ "via": "link" \| "one-click" }` | Ninguno |
+| `recipient.opted_in` | `recipient` | `{}` | Ninguno |
+
+- **`type` de un canal** es `EMAIL` o `WEBHOOK`. Los roles (`role`, `from`, `to`) son `OWNER`, `ADMIN`, `MEMBER` o `VIEWER`.
+- **`member.removed` y `member.left`** son el mismo hecho visto desde dos lados: en el segundo, el actor y el `target` son el mismo usuario.
+- **`channel.updated`** lista los campos de `PATCH …/notification-channels/{channelId}` que cambiaron de verdad, no los que vinieron en la petición. Cambiar la URL, los destinatarios o el nombre deja `webhook`, `email` o `name` en la lista, sin el valor.
+- **Las bajas en cascada** dejan una entrada por cada cosa que se va, con su `cause`, y el actor es quien borró el proyecto o la organización. Borrar una organización con un proyecto, un monitor y un canal deja `organization.deleted`, `project.deleted` (`organization-deleted`), `monitor.deleted` (`project-deleted`) y `channel.deleted` (`organization-deleted`, porque el proyecto se fue con su organización; `project-deleted` si solo se borró el proyecto).
+- **Las acciones de los destinatarios** (`recipient.*`) las hace el titular de un buzón, con un token del email y sin cuenta, así que no tienen actor. Un token `ous_` válido podría alternar la baja y el alta para llenar el audit log de su organización: los límites por IP lo frenan (el alta y la baja por enlace comparten 10 por minuto; la baja de un clic tiene 60 aparte, así que alternando el alta con ella salen unas 20 entradas por minuto y por IP), y la repetición idempotente no escribe nada ([T-37](../security/threat-model.md)).
+
 ## Operación (no forma parte de `/api/v1`)
 
 | Ruta | Puerto | Acceso |
@@ -441,6 +511,5 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Ruta | Fase |
 |---|---|
-| `GET /api/v1/organizations/{orgId}/audit-log` (OW-040) | 5 |
 | `GET /api/v1/public/status-pages/{slug}` | 8 |
 | Stream de eventos en tiempo real (SSE o WebSocket) | 8 ([ADR-013](../adr/ADR-013-realtime-transport.md)) |

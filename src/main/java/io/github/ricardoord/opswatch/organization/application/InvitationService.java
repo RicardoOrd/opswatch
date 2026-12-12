@@ -3,7 +3,10 @@ package io.github.ricardoord.opswatch.organization.application;
 import io.github.ricardoord.opswatch.identity.UserDirectory;
 import io.github.ricardoord.opswatch.identity.UserSummary;
 import io.github.ricardoord.opswatch.organization.AccessControl;
+import io.github.ricardoord.opswatch.organization.InvitationCreated;
 import io.github.ricardoord.opswatch.organization.InvitationEmailRequested;
+import io.github.ricardoord.opswatch.organization.InvitationRevoked;
+import io.github.ricardoord.opswatch.organization.MemberJoined;
 import io.github.ricardoord.opswatch.organization.Permission;
 import io.github.ricardoord.opswatch.organization.Role;
 import io.github.ricardoord.opswatch.organization.domain.Invitation;
@@ -183,6 +186,8 @@ public class InvitationService {
         if (!invitations.revoke(locked.id(), now(), actorId)) {
             throw notFound(invitationId);
         }
+        events.publishEvent(new InvitationRevoked(
+                locked.id(), locked.organizationId(), InvitationRevoked.Reason.MANUAL, clock.instant(), actorId));
         security("org.invitation.revoked", actorId, locked).log("Invitation revoked");
     }
 
@@ -205,6 +210,12 @@ public class InvitationService {
             return;
         }
         for (Invitation revoked : invitations.revokeOpenBy(organizationId, inviterId, beyond, now(), actorId)) {
+            events.publishEvent(new InvitationRevoked(
+                    revoked.id(),
+                    revoked.organizationId(),
+                    InvitationRevoked.Reason.INVITER_LOST_PERMISSION,
+                    clock.instant(),
+                    actorId));
             security("org.invitation.revoked", actorId, revoked)
                     .addKeyValue("event.reason", "inviter-lost-permission")
                     .log("Invitation revoked: the member who made it no longer holds the permission");
@@ -261,6 +272,8 @@ public class InvitationService {
             throw pendingConflict();
         }
         events.publishEvent(new InvitationEmailRequested(invitation.id()));
+        events.publishEvent(
+                new InvitationCreated(invitation.id(), organizationId, invitation.role(), clock.instant(), actorId));
         return invitation;
     }
 
@@ -296,6 +309,8 @@ public class InvitationService {
             // Cannot happen under the lock; if it did, the rollback undoes the membership
             throw new InvalidInvitationTokenException("not-pending");
         }
+        events.publishEvent(
+                new MemberJoined(organization.id(), actorId, membership.role(), invitation.id(), clock.instant()));
         return new Accepted(
                 invitation,
                 new AcceptedInvitation(

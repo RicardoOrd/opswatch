@@ -2,6 +2,7 @@ package io.github.ricardoord.opswatch.organization.application;
 
 import io.github.ricardoord.opswatch.organization.AccessControl;
 import io.github.ricardoord.opswatch.organization.OrganizationDeleted;
+import io.github.ricardoord.opswatch.organization.OrganizationRenamed;
 import io.github.ricardoord.opswatch.organization.Permission;
 import io.github.ricardoord.opswatch.organization.Role;
 import io.github.ricardoord.opswatch.organization.domain.Membership;
@@ -108,9 +109,14 @@ public class OrganizationService {
         Role role = access.require(userId, organization.id(), Permission.ORGANIZATION_UPDATE);
         ETags.requireMatch(ifMatch, organization.savedVersion());
         if (name != null) {
+            String previousName = organization.name();
             organization.rename(name, clock);
             // Fails here on a concurrent change (@Version), and gives the response its new version
             organizations.flush();
+            if (!organization.name().equals(previousName)) {
+                events.publishEvent(new OrganizationRenamed(
+                        organization.id(), previousName, organization.name(), clock.instant(), userId));
+            }
         }
         return new OrganizationWithRole(organization, role);
     }
@@ -130,7 +136,7 @@ public class OrganizationService {
         access.require(userId, organization.id(), Permission.ORGANIZATION_DELETE);
         organization.delete(clock);
         projects.deleteAllOf(organization.id(), userId);
-        events.publishEvent(new OrganizationDeleted(organization.id(), clock.instant()));
+        events.publishEvent(new OrganizationDeleted(organization.id(), clock.instant(), userId));
     }
 
     private Organization active(UUID organizationId) {

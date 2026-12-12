@@ -67,7 +67,8 @@ class MonitoringModuleIT {
         UUID elsewhere = insertMonitor(organization, other, "Payments API");
         UUID deletedBy = UUID.randomUUID();
 
-        scenario.publish(new ProjectDeleted(project, organization, Instant.now(), deletedBy))
+        scenario.publish(new ProjectDeleted(
+                        project, organization, Instant.now(), deletedBy, "Production", ProjectDeleted.Cause.REQUEST))
                 .andWaitAtMost(CLEANUP)
                 .andWaitForStateChange(() -> aliveMonitorsOf(project), alive -> alive == 0)
                 .andVerify(alive -> assertThat(alive).isZero());
@@ -94,7 +95,8 @@ class MonitoringModuleIT {
         UUID organization = insertOrganization();
         UUID project = insertProject(organization);
         insertMonitor(organization, project, "Payments API");
-        ProjectDeleted deletion = new ProjectDeleted(project, organization, Instant.now(), UUID.randomUUID());
+        ProjectDeleted deletion = new ProjectDeleted(
+                project, organization, Instant.now(), UUID.randomUUID(), "Production", ProjectDeleted.Cause.REQUEST);
         scenario.publish(deletion)
                 .andWaitAtMost(CLEANUP)
                 .andWaitForStateChange(() -> aliveMonitorsOf(project), alive -> alive == 0)

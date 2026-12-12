@@ -135,7 +135,7 @@ public class ProjectService {
     @Transactional
     public void delete(UUID userId, UUID projectId) {
         Project project = authorized(userId, projectId, Permission.PROJECT_WRITE);
-        delete(project, userId);
+        delete(project, userId, ProjectDeleted.Cause.REQUEST);
     }
 
     /**
@@ -144,13 +144,14 @@ public class ProjectService {
      */
     void deleteAllOf(UUID organizationId, UUID deletedBy) {
         for (Project project : projects.findAllByOrganizationIdAndDeletedAtIsNull(organizationId)) {
-            delete(project, deletedBy);
+            delete(project, deletedBy, ProjectDeleted.Cause.ORGANIZATION_DELETED);
         }
     }
 
-    private void delete(Project project, UUID deletedBy) {
+    private void delete(Project project, UUID deletedBy, ProjectDeleted.Cause cause) {
         project.delete(clock);
-        events.publishEvent(new ProjectDeleted(project.id(), project.organizationId(), clock.instant(), deletedBy));
+        events.publishEvent(new ProjectDeleted(
+                project.id(), project.organizationId(), clock.instant(), deletedBy, project.name(), cause));
     }
 
     /** A non-member gets the 404 of a missing project, never one that names its organization. */

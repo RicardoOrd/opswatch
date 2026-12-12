@@ -19,5 +19,7 @@ public enum Permission {
     INCIDENT_ACKNOWLEDGE,
     /** With recipients and URLs masked. */
     CHANNEL_READ,
-    CHANNEL_WRITE
+    CHANNEL_WRITE,
+    /** The audit log of the organization: who did what, to what and when. */
+    AUDIT_READ
 }

@@ -1,6 +1,6 @@
 # Diseño de base de datos
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisiones: [ADR-002](../adr/ADR-002-postgresql.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
+Estado: diseño inicial · Última revisión: 2026-12-12 · Decisiones: [ADR-002](../adr/ADR-002-postgresql.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
 
 El modelo conceptual está en [Modelo de dominio](../architecture/domain-model.md). Este documento baja a PostgreSQL: tipos, claves, índices, bloqueos y un DDL preliminar. **El DDL es un borrador de diseño.** La versión válida será la de `src/main/resources/db/migration` cuando exista.
 
@@ -73,8 +73,9 @@ Cassandra resolvería un volumen de escritura de checks que OpsWatch no tendrá 
 | Tabla | Borrado | Motivo |
 |---|---|---|
 | `organizations`, `projects`, `monitors` | **Lógico** (`deleted_at`) | Tienen historial dependiente (checks, incidentes) que debe sobrevivir, y borrar millones de checks dentro de una petición HTTP sería inaceptable |
-| `memberships`, `notification_channels`, `refresh_tokens` | Físico | Sin historial que conservar. El audit log (Fase 5) registrará quién los borró |
+| `memberships`, `notification_channels`, `refresh_tokens` | Físico | Sin historial que conservar. El audit log (OW-040) registra quién borró o quitó a los miembros y los canales, también los canales que se van en cascada con su proyecto o su organización (`ChannelCleanupListener` publica un `ChannelDeleted` por cada uno) |
 | `monitor_checks` | Físico, por retención | Serie temporal |
+| `audit_log_entries` | Físico, solo por retención | Nada la edita ni la borra salvo la purga por antigüedad (365 días) |
 | `incidents`, `incident_timeline` | Se conservan | Historial |
 
 Consecuencias del borrado lógico:
@@ -95,6 +96,8 @@ Consecuencias del borrado lógico:
 | **Restricciones únicas** | Un incidente activo por monitor, una entrega por (canal, incidente, tipo), email único | Última línea de defensa ante carreras e idempotencia |
 
 **Orden de bloqueos de las confirmaciones de destinatarios (OW-046):** el advisory lock `CHANNELS_OF_ORGANIZATION`, después las filas de `recipient_confirmations` (y las de `channel_recipients`) y al final la fila del canal, que `update` escribe en el `flush` con su `@Version`, sin `FOR UPDATE` previo. Crear un canal toma el advisory lock antes de insertarlo, y `resend`, antes de leer el canal. Borrar un canal (o su proyecto) no toma el advisory lock: si el borrado confirma mientras `update` o `resend` escriben las referencias del mismo canal, la FK de `channel_recipients` hace fallar el cambio con un `500` y se deshace entero, en vez del `409` de un conflicto de versión. Es una carrera rara y no deja nada a medias. Confirmar y el listener que envía el email tocan cada uno una sola fila con un `UPDATE` y no esperan nada más, así que no forman ciclo. La purga toma las filas con `FOR UPDATE SKIP LOCKED` y no espera a nadie. Detalle en el [modelo de dominio](../architecture/domain-model.md#recipientconfirmation).
+
+**Audit log (OW-040):** escribir una entrada es un `INSERT` en una tabla sin FK, así que no bloquea filas padre (`FOR KEY SHARE`) ni cambia ningún orden de bloqueos de esta sección. Va en la transacción de la acción y después de sus bloqueos. `ChannelCleanupListener` pasa de `DELETE` a `DELETE … RETURNING id, organization_id, name, type` sobre las mismas filas, para publicar un `ChannelDeleted` por canal.
 
 Transacciones: `READ COMMITTED` (el valor por defecto) con los bloqueos anteriores donde hace falta. No se usa `SERIALIZABLE`: los reintentos por fallos de serialización complicarían todo el código, y los puntos críticos ya están cubiertos.
 
@@ -129,6 +132,14 @@ Dentro del monolito se mantienen por integridad. Son las que habría que sustitu
 | `notification_deliveries.incident_id → incidents` | notification → incident | Notifications |
 | `recipient_confirmations.organization_id → organizations` | notification → organization | Notifications |
 | `recipient_confirmations.requested_by → users` (`ON DELETE SET NULL`) | notification → identity | Notifications |
+
+### Sin clave foránea a propósito: `audit_log_entries`
+
+`audit_log_entries` (OW-040) no referencia `organizations` ni `users`. No hay nada que sustituir si `audit` se extrae, y es lo que se quiere:
+
+- **`organization_id` sin FK.** La organización se borra de forma lógica y la entrada debe sobrevivirla hasta la purga, para soporte (la API ya no la lee: `404`). Con una FK, borrar físicamente la organización, o una purga futura de organizaciones borradas, se llevaría el rastro de lo que se hizo en ella.
+- **`actor_user_id` sin FK.** Una FK con `ON DELETE SET NULL`, como la de `incident_timeline.actor_user_id`, borraría quién lo hizo si algún día se borran cuentas, y eso es justo lo que el audit log debe conservar. Hoy no se pueden borrar cuentas. La respuesta de la API mantiene el id del actor aunque la cuenta ya no exista, con `displayName` nulo.
+- **Sin FK tampoco en `target_id`:** apunta a objetos de seis módulos y tipos distintos (`target_type`), y el objeto suele estar borrado cuando alguien lee la entrada.
 
 ## 9. DDL preliminar
 
@@ -384,6 +395,27 @@ CREATE TABLE notification_deliveries (
 );
 CREATE INDEX ix_notification_deliveries_due ON notification_deliveries (next_attempt_at) WHERE status = 'PENDING';
 
+-- ============ audit ============
+-- Sin FK a propósito (ver §8). El catálogo de acciones es cerrado en la aplicación (AuditAction): la base solo comprueba la forma.
+CREATE TABLE audit_log_entries (
+    id              uuid        NOT NULL,
+    organization_id uuid        NOT NULL,   -- sin FK: sobrevive a la organización hasta la purga
+    occurred_at     timestamptz NOT NULL,
+    actor_user_id   uuid,                   -- sin FK; nulo si no hubo usuario
+    action          text        NOT NULL,
+    target_type     text        NOT NULL,
+    target_id       uuid        NOT NULL,
+    details         jsonb       NOT NULL DEFAULT '{}',
+    request_id      text,
+    CONSTRAINT pk_audit_log_entries PRIMARY KEY (id),
+    CONSTRAINT ck_audit_log_entries_action CHECK (action ~ '^[a-z]+\.[a-z_]+$'),
+    CONSTRAINT ck_audit_log_entries_target_type CHECK (target_type ~ '^[a-z]+$'),
+    CONSTRAINT ck_audit_log_entries_details CHECK (jsonb_typeof(details) = 'object'),
+    CONSTRAINT ck_audit_log_entries_request_id CHECK (char_length(request_id) <= 64)
+);
+CREATE INDEX ix_audit_log_entries_org_occurred ON audit_log_entries (organization_id, occurred_at DESC, id DESC);
+CREATE INDEX ix_audit_log_entries_occurred ON audit_log_entries (occurred_at);   -- la purga
+
 -- ============ Spring Modulith ============
 -- event_publication: el DDL se copia de la documentación de Spring Modulith
 -- para la versión fijada. Su esquema ha cambiado entre versiones mayores.
@@ -402,6 +434,8 @@ CREATE INDEX ix_notification_deliveries_due ON notification_deliveries (next_att
 | Incidentes de una organización | `ix_incidents_org_opened` | Filtros adicionales sobre el resultado |
 | Incidente activo de un monitor | `ux_incidents_one_active_per_monitor` | Apertura y resolución |
 | Entregas pendientes | `ix_notification_deliveries_due` | Cada 5 s |
+| Audit log de una organización, de la entrada más reciente a la más antigua | `ix_audit_log_entries_org_occurred` | Paginación por cursor `(occurred_at, id) < (:at, :id)`. Varias entradas de una transacción comparten `occurred_at` (borrar una organización con sus proyectos), así que sin `id` en el orden y en el índice se saltarían filas |
+| Purga del audit log | `ix_audit_log_entries_occurred` | En lotes, `occurred_at < :cutoff` |
 
 Cada consulta de esta tabla tiene un test de repositorio contra PostgreSQL real con datos suficientes para que el planificador elija el índice. Además, en la Fase 7 se revisa `pg_stat_statements` con carga real.
 

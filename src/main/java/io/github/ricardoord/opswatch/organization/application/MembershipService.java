@@ -3,6 +3,8 @@ package io.github.ricardoord.opswatch.organization.application;
 import io.github.ricardoord.opswatch.identity.UserDirectory;
 import io.github.ricardoord.opswatch.identity.UserSummary;
 import io.github.ricardoord.opswatch.organization.AccessControl;
+import io.github.ricardoord.opswatch.organization.MemberRemoved;
+import io.github.ricardoord.opswatch.organization.MemberRoleChanged;
 import io.github.ricardoord.opswatch.organization.Permission;
 import io.github.ricardoord.opswatch.organization.Role;
 import io.github.ricardoord.opswatch.organization.domain.Membership;
@@ -17,6 +19,9 @@ import java.time.Clock;
 import java.util.Map;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -34,11 +39,14 @@ public class MembershipService {
 
     static final String LAST_OWNER = "An organization needs at least one OWNER.";
 
+    private static final Logger log = LoggerFactory.getLogger(MembershipService.class);
+
     private final OrganizationRepository organizations;
     private final MembershipRepository memberships;
     private final AccessControl access;
     private final UserDirectory users;
     private final InvitationService invitations;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public MembershipService(
@@ -47,12 +55,14 @@ public class MembershipService {
             AccessControl access,
             UserDirectory users,
             InvitationService invitations,
+            ApplicationEventPublisher events,
             Clock clock) {
         this.organizations = organizations;
         this.memberships = memberships;
         this.access = access;
         this.users = users;
         this.invitations = invitations;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -102,6 +112,19 @@ public class MembershipService {
             invitations.revokeBeyondRole(actorId, organizationId, userId, role);
             // Gives the response its new version
             memberships.flush();
+            if (role != from) {
+                events.publishEvent(
+                        new MemberRoleChanged(organizationId, userId, from, role, clock.instant(), actorId));
+                log.atInfo()
+                        .addKeyValue("event.category", "security")
+                        .addKeyValue("event.action", "membership.role_changed")
+                        .addKeyValue("user.id", actorId)
+                        .addKeyValue("organization.id", organizationId)
+                        .addKeyValue("member.id", userId)
+                        .addKeyValue("member.role.from", from)
+                        .addKeyValue("member.role.to", role)
+                        .log("Member role changed");
+            }
         }
         return new Member(member, user(userId));
     }
@@ -124,6 +147,16 @@ public class MembershipService {
         memberships.delete(member);
         // An invitation they made must not outlive their permission to make it (T-11)
         invitations.revokeBeyondRole(actorId, organizationId, userId, null);
+        events.publishEvent(new MemberRemoved(organizationId, userId, member.role(), clock.instant(), actorId));
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "membership.removed")
+                .addKeyValue("event.reason", actorId.equals(userId) ? "left" : "removed")
+                .addKeyValue("user.id", actorId)
+                .addKeyValue("organization.id", organizationId)
+                .addKeyValue("member.id", userId)
+                .addKeyValue("member.role", member.role())
+                .log("Member removed");
     }
 
     private void lockActive(UUID organizationId) {

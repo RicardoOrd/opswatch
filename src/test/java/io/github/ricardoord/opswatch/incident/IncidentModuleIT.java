@@ -170,7 +170,13 @@ class IncidentModuleIT {
         UUID deletedBy = newUser();
 
         scenario.publish(new MonitorDeleted(
-                        monitor.id(), monitor.organization(), monitor.project(), now().plusSeconds(60), deletedBy))
+                        monitor.id(),
+                        monitor.organization(),
+                        monitor.project(),
+                        now().plusSeconds(60),
+                        deletedBy,
+                        "Payments API",
+                        MonitorDeleted.Cause.REQUEST))
                 .andWaitForEventOfType(IncidentResolved.class)
                 .matching(event -> event.monitorId().equals(monitor.id()))
                 .toArriveAndVerify(event -> assertThat(event.resolution()).isEqualTo(Resolution.MONITOR_DELETED));
@@ -190,7 +196,15 @@ class IncidentModuleIT {
         publishInTransaction(
                 scenario, new MonitorPaused(monitor.id(), monitor.organization(), monitor.project(), now(), user));
         publishInTransaction(
-                scenario, new MonitorDeleted(monitor.id(), monitor.organization(), monitor.project(), now(), user));
+                scenario,
+                new MonitorDeleted(
+                        monitor.id(),
+                        monitor.organization(),
+                        monitor.project(),
+                        now(),
+                        user,
+                        "Payments API",
+                        MonitorDeleted.Cause.REQUEST));
 
         assertThat(incidentsOf(monitor)).isZero();
         assertThat(events.ofType(IncidentResolved.class)

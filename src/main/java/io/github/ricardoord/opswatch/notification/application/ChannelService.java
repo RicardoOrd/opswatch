@@ -2,6 +2,10 @@ package io.github.ricardoord.opswatch.notification.application;
 
 import io.github.ricardoord.opswatch.egress.TargetKind;
 import io.github.ricardoord.opswatch.egress.TargetPolicy;
+import io.github.ricardoord.opswatch.notification.ChannelCreated;
+import io.github.ricardoord.opswatch.notification.ChannelDeleted;
+import io.github.ricardoord.opswatch.notification.ChannelSecretRotated;
+import io.github.ricardoord.opswatch.notification.ChannelUpdated;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 import io.github.ricardoord.opswatch.notification.domain.NotificationChannel;
 import io.github.ricardoord.opswatch.notification.domain.NotificationChannelRepository;
@@ -23,6 +27,7 @@ import io.github.ricardoord.opswatch.shared.web.ETags;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -34,6 +39,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -65,6 +71,7 @@ public class ChannelService {
     private final AdvisoryLocks locks;
     private final NotificationLimits limits;
     private final IdGenerator ids;
+    private final ApplicationEventPublisher events;
     private final TransactionOperations transactions;
     private final Clock clock;
 
@@ -80,6 +87,7 @@ public class ChannelService {
             AdvisoryLocks locks,
             NotificationLimits limits,
             IdGenerator ids,
+            ApplicationEventPublisher events,
             TransactionOperations transactions,
             Clock clock) {
         this.channels = channels;
@@ -93,6 +101,7 @@ public class ChannelService {
         this.locks = locks;
         this.limits = limits;
         this.ids = ids;
+        this.events = events;
         this.transactions = transactions;
         this.clock = clock;
     }
@@ -130,6 +139,14 @@ public class ChannelService {
             channels.save(channel);
             // Assigns the version for the ETag of the response
             channels.flush();
+            events.publishEvent(new ChannelCreated(
+                    channel.id(),
+                    organizationId,
+                    project,
+                    channel.name(),
+                    channel.type().name(),
+                    clock.instant(),
+                    userId));
             return viewOf(channel, config, true, askForRecipients(userId, channel, config));
         });
     }
@@ -192,6 +209,7 @@ public class ChannelService {
         return inTransaction(() -> {
             NotificationChannel channel = authorized(userId, channelId, Permission.CHANNEL_WRITE);
             ETags.requireMatch(ifMatch, Objects.requireNonNull(channel.savedVersion()));
+            Snapshot before = Snapshot.of(channel);
             if (name != null) {
                 channel.rename(name, clock);
             }
@@ -203,6 +221,7 @@ public class ChannelService {
             }
             ChannelConfig config = configs.unseal(channel);
             boolean recipientsChanged = false;
+            boolean configChanged = false;
             if (checked != null) {
                 // A webhook keeps its secret: only the URL was sent
                 ChannelConfig changed = checked instanceof ChannelConfig.Webhook webhook
@@ -211,6 +230,7 @@ public class ChannelService {
                 if (!changed.equals(config)) {
                     channel.reconfigure(configs.seal(channel.id(), changed), clock);
                     config = changed;
+                    configChanged = true;
                     recipientsChanged = changed instanceof ChannelConfig.Email;
                 }
             }
@@ -221,6 +241,11 @@ public class ChannelService {
                     : standingOf(channel.organizationId(), config);
             // Fails here on a concurrent change (@Version), and gives the response its new version
             channels.flush();
+            Set<ChannelUpdated.Field> changed = before.changesTo(channel, configChanged);
+            if (!changed.isEmpty()) {
+                events.publishEvent(
+                        new ChannelUpdated(channel.id(), channel.organizationId(), changed, clock.instant(), userId));
+            }
             return viewOf(channel, config, false, standing);
         });
     }
@@ -240,6 +265,8 @@ public class ChannelService {
             ChannelConfig rotated = new ChannelConfig.Webhook(webhook.url(), secrets.next());
             channel.reconfigure(configs.seal(channel.id(), rotated), clock);
             channels.flush();
+            events.publishEvent(
+                    new ChannelSecretRotated(channel.id(), channel.organizationId(), clock.instant(), userId));
             return new ChannelView(channel, rotated, true, Set.of(), Set.of());
         });
     }
@@ -275,7 +302,16 @@ public class ChannelService {
     /** With its deliveries. */
     @Transactional
     public void delete(UUID userId, UUID channelId) {
-        channels.delete(authorized(userId, channelId, Permission.CHANNEL_WRITE));
+        NotificationChannel channel = authorized(userId, channelId, Permission.CHANNEL_WRITE);
+        channels.delete(channel);
+        events.publishEvent(new ChannelDeleted(
+                channel.id(),
+                channel.organizationId(),
+                channel.name(),
+                channel.type().name(),
+                ChannelDeleted.Cause.REQUEST,
+                clock.instant(),
+                userId));
     }
 
     /**
@@ -387,5 +423,38 @@ public class ChannelService {
 
     private <T> T inTransaction(Supplier<T> work) {
         return Objects.requireNonNull(transactions.execute(transaction -> work.get()));
+    }
+
+    /** What an update can change in the channel, as it was before, to name what the update changed. */
+    record Snapshot(String name, boolean enabled, @Nullable UUID projectId) {
+
+        static Snapshot of(NotificationChannel channel) {
+            return new Snapshot(channel.name(), channel.enabled(), channel.projectId());
+        }
+
+        /**
+         * The fields of the request that changed the channel: those whose value is another one now, and the destination
+         * of its type if it was reconfigured. Never the values.
+         *
+         * @param configChanged whether the recipients or the URL changed, which only the service can tell: a sealed
+         *     ciphertext differs on every encryption
+         */
+        Set<ChannelUpdated.Field> changesTo(NotificationChannel after, boolean configChanged) {
+            Set<ChannelUpdated.Field> changed = EnumSet.noneOf(ChannelUpdated.Field.class);
+            if (!name.equals(after.name())) {
+                changed.add(ChannelUpdated.Field.NAME);
+            }
+            if (enabled != after.enabled()) {
+                changed.add(ChannelUpdated.Field.ENABLED);
+            }
+            if (!Objects.equals(projectId, after.projectId())) {
+                changed.add(ChannelUpdated.Field.PROJECT_ID);
+            }
+            if (configChanged) {
+                changed.add(
+                        after.type() == ChannelType.EMAIL ? ChannelUpdated.Field.EMAIL : ChannelUpdated.Field.WEBHOOK);
+            }
+            return changed;
+        }
     }
 }

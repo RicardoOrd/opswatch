@@ -1,6 +1,6 @@
 # Observabilidad
 
-Estado: diseño inicial · Última revisión: 2026-09-28
+Estado: diseño inicial · Última revisión: 2026-12-12
 
 Sin mediciones, la evolución de la arquitectura sería opinión. Por eso las métricas del motor existen **desde la Fase 3**, aunque el stack de Prometheus y Grafana llegue en la Fase 7.
 
@@ -62,7 +62,7 @@ Se registran con `event.category=security` para poder filtrarlos:
 - `authz.denied` (usuario, organización, permiso);
 - `notification.test_rate_limited` (usuario y canal; uno por ráfaga, OW-036);
 - `egress.blocked` (monitor, host y rango, sin la query string);
-- `membership.role_changed`, `membership.removed`.
+- `membership.role_changed` y `membership.removed` (nivel `INFO`, OW-040; `MembershipService`). Los dos llevan `user.id` (quien actúa, como en los de invitaciones), `organization.id` y `member.id` (el miembro afectado). `membership.role_changed` lleva además `member.role.from` y `member.role.to`, y solo sale cuando el rol cambia de verdad. `membership.removed` lleva `member.role` (el que tenía) y un `event.reason`: `removed` si lo expulsan y `left` si se va (`user.id` y `member.id` coinciden). Sin emails ni nombres. Se escriben dentro de la transacción, como los de `revokeBeyondRole`: una línea ya emitida no se retira si la transacción se revierte después. **No sustituyen al [audit log](../architecture/events.md#audit-el-audit-log-ow-040)**: los logs sirven para alertar y para investigar, y se rotan con el log; el audit log es el registro que la propia organización consulta, atómico con la acción y conservado 365 días.
 
 ### Fallo parcial de una entrega de email
 

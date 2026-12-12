@@ -18,7 +18,14 @@ class ModularityTests {
     void detectsAllPlannedModules() {
         assertThat(MODULES.stream().map(module -> module.getIdentifier().toString()))
                 .containsExactlyInAnyOrder(
-                        "shared", "egress", "identity", "organization", "monitoring", "incident", "notification");
+                        "shared",
+                        "egress",
+                        "identity",
+                        "organization",
+                        "monitoring",
+                        "incident",
+                        "notification",
+                        "audit");
     }
 
     @Test

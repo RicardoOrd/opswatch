@@ -31,7 +31,8 @@ class RoleTest {
         "INCIDENT_READ,            true, true,  true,  true",
         "INCIDENT_ACKNOWLEDGE,     true, true,  true,  false",
         "CHANNEL_READ,             true, true,  true,  false",
-        "CHANNEL_WRITE,            true, true,  false, false"
+        "CHANNEL_WRITE,            true, true,  false, false",
+        "AUDIT_READ,               true, true,  false, false"
     })
     void grantsWhatTheMatrixSays(Permission permission, boolean owner, boolean admin, boolean member, boolean viewer) {
         assertThat(Role.OWNER.grants(permission)).isEqualTo(owner);
@@ -57,7 +58,8 @@ class RoleTest {
                 "INCIDENT_READ",
                 "INCIDENT_ACKNOWLEDGE",
                 "CHANNEL_READ",
-                "CHANNEL_WRITE");
+                "CHANNEL_WRITE",
+                "AUDIT_READ");
 
         assertThat(Arrays.stream(Permission.values()).map(Enum::name).collect(Collectors.toSet()))
                 .isEqualTo(inTheMatrix);
