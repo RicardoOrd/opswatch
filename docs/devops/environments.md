@@ -28,7 +28,7 @@ Los perfiles se activan con `SPRING_PROFILES_ACTIVE`. `staging` y `production` c
 | Valores por defecto seguros | `application.yml` (en Git) | Timeouts, límites, TTL |
 | Diferencias por perfil | `application-<perfil>.yml` (en Git) | Formato de logs, Swagger |
 | Datos del entorno sin secreto | Variables de entorno | URL de la base de datos, orígenes CORS, host SMTP |
-| **Secretos** | `.env` en local (fuera de Git). **Docker secrets** en staging y producción | Contraseña de la base de datos, claves JWT y de cifrado, credenciales SMTP |
+| **Secretos** | `.env` en local (fuera de Git). **Docker secrets** en staging y producción | Contraseña de la base de datos, claves JWT, de cifrado y de huella, credenciales SMTP |
 
 **Regla:** ni `application.yml` ni ningún fichero de Git contienen un secreto, **ni siquiera de desarrollo**. Los secretos de desarrollo se generan en local con `scripts/dev-keys.sh` y se guardan en `.env` y en `secrets/`, que están en `.gitignore`.
 
@@ -62,7 +62,7 @@ Decisiones de OW-004:
 
 - Las claves de un fichero importado **no** pasan por el *relaxed binding* de las variables de entorno: `SPRING_DATASOURCE_PASSWORD` en `.env` no se convierte en `spring.datasource.password`. Por eso `application-local.yml` mapea cada variable de forma explícita, y así lo harán las propiedades que lleguen después.
 - La importación es opcional porque las variables también pueden llegar del entorno (el servicio `app` de Compose, OW-009), que tiene prioridad sobre el fichero. La contrapartida: sin `.env`, el placeholder queda sin resolver y el arranque falla con `password authentication failed`, no con un mensaje sobre `.env`. El README lo explica.
-- Las claves JWT y de cifrado de desarrollo **no** van en `.env`: `dev-keys.sh` las deja en `secrets/` (`jwt-dev-private.pem`, `jwt-dev-public.pem` y `encryption-dev-key`). El perfil `local` importa la carpeta con `optional:configtree:secrets/`, que convierte cada fichero en una propiedad con su nombre, y `application-local.yml` la asigna: `opswatch.security.jwt.private-key: ${jwt-dev-private.pem}` (OW-013). El servicio `app` de Compose monta `secrets/` en solo lectura. La clave de cifrado se conecta igual (OW-022): `opswatch.security.encryption.keys.0: ${encryption-dev-key}` y `active-key-id: 0`. En los despliegues, el Docker secret se llama `opswatch.security.encryption.keys.<id>` y `active-key-id` llega del entorno (`OPSWATCH_SECURITY_ENCRYPTION_ACTIVEKEYID`).
+- Las claves JWT y de cifrado de desarrollo **no** van en `.env`: `dev-keys.sh` las deja en `secrets/` (`jwt-dev-private.pem`, `jwt-dev-public.pem`, `encryption-dev-key` y `fingerprint-dev-key`). El perfil `local` importa la carpeta con `optional:configtree:secrets/`, que convierte cada fichero en una propiedad con su nombre, y `application-local.yml` la asigna: `opswatch.security.jwt.private-key: ${jwt-dev-private.pem}` (OW-013). El servicio `app` de Compose monta `secrets/` en solo lectura. La clave de cifrado se conecta igual (OW-022): `opswatch.security.encryption.keys.0: ${encryption-dev-key}` y `active-key-id: 0`. En los despliegues, el Docker secret se llama `opswatch.security.encryption.keys.<id>` y `active-key-id` llega del entorno (`OPSWATCH_SECURITY_ENCRYPTION_ACTIVEKEYID`). La clave de la huella (OW-046) va igual: `fingerprint.key: ${fingerprint-dev-key}` en `application-local.yml`, y en los despliegues el Docker secret `opswatch.security.fingerprint.key`, que el `configtree` de `/run/secrets/` convierte en la propiedad del mismo nombre. `dev-keys.sh` crea cada fichero que falta y conserva los que ya existen, así que quien tenía `secrets/` de antes lo corre otra vez para crear `fingerprint-dev-key`.
 
 ### Gestor de secretos (futuro)
 
@@ -91,6 +91,7 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.password.bcrypt-strength` | `12` | `4` en `test` |
 | `opswatch.security.encryption.keys.<id>` | — (**secreto**) | AES-256 en Base64 (32 bytes). `<id>` de 0 a 255: es el byte `keyId` de cada texto cifrado. Varias para rotar |
 | `opswatch.security.encryption.active-key-id` | — | Clave con la que se cifra lo nuevo |
+| `opswatch.security.fingerprint.key` | — (**secreto**, obligatoria en todo perfil) | 32 bytes en Base64 (`openssl rand -base64 32`). Clave del HMAC-SHA256 de `shared.crypto.Fingerprints`, con la que `notification` busca la confirmación de una dirección de email sin descifrar nada (OW-046). **No es una clave de cifrado** y no se reutiliza una como ella: mezclar propósitos, y rotar una cambiaría las huellas. En local, `secrets/fingerprint-dev-key` (`scripts/dev-keys.sh`); desplegada, el Docker secret `opswatch.security.fingerprint.key`; en los tests, `TestEncryptionKeys` genera una por JVM. **No rota en V1**: cambiarla cambia todas las huellas, y recalcularlas exigiría descifrar cada dirección guardada. Es una configuración obligatoria nueva de la v0.5.0: sin ella la aplicación no arranca |
 | `opswatch.security.cors.allowed-origins` | vacío | Nunca `*` |
 | `opswatch.security.rate-limit.login-per-ip` | `10/1m` | Formato `<intentos>/<periodo>`. IPv6 por prefijo /64. Los límites de login, registro, refresh y verificación de email son `100000/1m` en `test`, porque los tests con MockMvc comparten 127.0.0.1; `AuthRateLimitIT` prueba estos |
 | `opswatch.security.rate-limit.login-per-email` | `5/1m` | Email normalizado |
@@ -177,6 +178,20 @@ Invitaciones a una organización (OW-038, `InvitationProperties`). El email que 
 
 El límite de 50 miembros (`opswatch.limits.members-per-organization`) cuenta también las invitaciones pendientes sin caducar.
 
+### Destinatarios de email
+
+Confirmación de los destinatarios de los canales de email (OW-046, `RecipientProperties`, T-35). El email que mandan usa el transporte de [Correo](#correo), y el enlace, `opswatch.web.base-url`. La clave de la huella está en [Seguridad](#seguridad).
+
+| Propiedad | Por defecto | Notas |
+|---|---|---|
+| `opswatch.notification.recipients.ttl` | `7d` | Cuánto vale el token del email de confirmación de un destinatario desde que se envía (OW-046). Debe ser positiva, o la aplicación no arranca |
+| `opswatch.notification.recipients.request-interval` | `24h` | Lo menos que pasa entre dos peticiones de confirmación de la misma dirección en la misma organización, y cuánto se conserva una dirección que ningún canal usa antes de que la purga la borre. Debe ser positiva y no menor que el periodo de los dos presupuestos de abajo, o no arranca |
+| `opswatch.notification.recipients.rate-limit-per-organization` | `20/1h` | Peticiones de confirmación por organización, compartidas por crear un canal, cambiar sus destinatarios y reenviar: contra usar los canales para mandar emails a terceros (T-35). Se cuenta en la base. `100000/1h` en `test`; `RecipientConfirmationRateLimitIT` prueba el real |
+| `opswatch.notification.recipients.rate-limit-per-user` | `20/1h` | Lo mismo por quien pide: sin él, quien está en varias organizaciones multiplicaría el de una. Una petición debe caber en los dos. `100000/1h` en `test` |
+| `opswatch.notification.recipients.confirm-per-ip` | `10/1m` | Intentos de `POST /api/v1/notification-recipients/confirm` por IP (el endpoint es público; IPv6 por prefijo /64). `100000/1m` en `test` |
+
+Un canal de email solo envía a una dirección confirmada o de un miembro con el email verificado: [endpoints](../api/endpoints-v1.md#canales-de-notificación-notification) y [modelo de dominio](../architecture/domain-model.md#recipientconfirmation).
+
 ### Eventos
 
 | Propiedad | Por defecto | Notas |
@@ -249,7 +264,7 @@ Con el perfil `staging` o `production`, la aplicación falla al arrancar si:
 - `opswatch.web.base-url` está puesta y no empieza por `https://`: el enlace de un email de cuenta o de invitación lleva un token;
 - Swagger UI está activado en `production` sin la propiedad explícita que lo permite (`opswatch.api.docs-public=true`).
 
-En **cualquier** perfil, también en `local`, la aplicación no arranca sin `opswatch.security.jwt.private-key` ni `opswatch.security.jwt.issuer`, ni con una clave RSA de menos de 2048 bits (validación de `JwtProperties` y `JwtKeys`, OW-013). Lo mismo con la clave de cifrado (OW-022): sin la clave de `opswatch.security.encryption.active-key-id`, con una clave que no mida 32 bytes o con un id fuera de 0 a 255, no arranca. El mensaje nombra la propiedad, nunca la clave. Se comprueba al construir `SecretCipher` y no al enlazar las propiedades: un fallo de enlace lo informa Spring Boot con el valor de la última propiedad enlazada, que sería una clave.
+En **cualquier** perfil, también en `local`, la aplicación no arranca sin `opswatch.security.jwt.private-key` ni `opswatch.security.jwt.issuer`, ni con una clave RSA de menos de 2048 bits (validación de `JwtProperties` y `JwtKeys`, OW-013). Lo mismo con la clave de cifrado (OW-022): sin la clave de `opswatch.security.encryption.active-key-id`, con una clave que no mida 32 bytes o con un id fuera de 0 a 255, no arranca. El mensaje nombra la propiedad, nunca la clave. Se comprueba al construir `SecretCipher` y no al enlazar las propiedades: un fallo de enlace lo informa Spring Boot con el valor de la última propiedad enlazada, que sería una clave. Y con la de la huella (OW-046): sin `opswatch.security.fingerprint.key` o con una que no sea Base64 de 32 bytes no arranca, con el mismo mensaje sin la clave y la misma comprobación al construir `Fingerprints`. La validan el constructor y no un guardarraíl de despliegue, así que cubre todos los perfiles.
 
 ### Por qué no se comprueba la huella de una clave de desarrollo
 

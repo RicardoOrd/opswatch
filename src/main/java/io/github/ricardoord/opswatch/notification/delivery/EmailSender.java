@@ -16,6 +16,9 @@ import org.springframework.stereotype.Component;
  * {@link MailTransport} of {@code shared.mail}, which owns the sender ({@code opswatch.mail.from}), the headers and the
  * SMTP server (T-33).
  *
+ * <p>It sends to the recipients it receives, all of them: {@link DeliveryWorker} has already left out those that are not
+ * deliverable.
+ *
  * <p>The reason of a failure says what went wrong with the server, never which recipient: the API shows it, and the API
  * only shows the recipients masked.
  */

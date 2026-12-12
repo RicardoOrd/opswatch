@@ -24,6 +24,7 @@ Este documento define las entidades, su responsabilidad, campos, reglas y ciclo 
 | **Domain event** | Hecho publicado por un módulo para que otros reaccionen (`MonitorWentDown`). No confundir con un timeline entry |
 | **Notification channel** | Destino de notificaciones de una organización (email o webhook) |
 | **Notification delivery** | Un envío concreto de una notificación a un canal, con sus reintentos |
+| **Recipient confirmation** | Si una dirección de un canal de email aceptó recibir los avisos de una organización (OW-046). Hay una por organización y dirección, y la comparten todos sus canales |
 | **Uptime** | Porcentaje de checks exitosos (`UP` o `DEGRADED`) sobre el total en una ventana |
 | **Lag de scheduling** | Diferencia entre el instante programado de un check y el instante en que empieza de verdad |
 
@@ -54,6 +55,9 @@ erDiagram
     INCIDENT ||--o{ INCIDENT_TIMELINE_ENTRY : "registra"
     ORGANIZATION ||--o{ NOTIFICATION_CHANNEL : "configura"
     NOTIFICATION_CHANNEL ||--o{ NOTIFICATION_DELIVERY : "recibe"
+    ORGANIZATION ||--o{ RECIPIENT_CONFIRMATION : "confirma destinatarios"
+    NOTIFICATION_CHANNEL ||--o{ CHANNEL_RECIPIENT : "lista"
+    RECIPIENT_CONFIRMATION ||--o{ CHANNEL_RECIPIENT : "usa"
     INCIDENT ||--o{ NOTIFICATION_DELIVERY : "genera"
     USER ||--o{ REFRESH_TOKEN : "posee"
 
@@ -125,6 +129,18 @@ erDiagram
         uuid organization_id FK
         text type
         bytea config_ciphertext
+    }
+    RECIPIENT_CONFIRMATION {
+        uuid id PK
+        uuid organization_id FK
+        bytea address_fingerprint
+        bytea address_ciphertext
+        text status
+        bytea token_hash UK
+    }
+    CHANNEL_RECIPIENT {
+        uuid channel_id PK
+        uuid confirmation_id PK
     }
     NOTIFICATION_DELIVERY {
         uuid id PK
@@ -506,10 +522,46 @@ Un error **interno** de OpsWatch (un bug, la base de datos caída al guardar) **
 - Máximo `opswatch.limits.channels-per-organization` canales.
 - La URL de un webhook pasa `TargetPolicy` y **tiene que ser `https`**.
 - El secreto de firma lo genera el servidor (32 bytes), se muestra una sola vez al crear el canal y se puede rotar.
-- Hay un endpoint que envía una notificación de prueba: crea una entrega `TEST` que procesa el mismo worker (OW-036).
+- Hay un endpoint que envía una notificación de prueba: crea una entrega `TEST` que procesa el mismo worker (OW-036). Con un canal de email rige la misma regla de entrega que con un aviso: sin ningún destinatario entregable, la prueba acaba `FAILED` con `no confirmed recipients`.
+- **Un canal de email solo envía a los destinatarios entregables** (OW-046, T-35): ver [`RecipientConfirmation`](#recipientconfirmation). Las direcciones siguen cifradas dentro de `config_ciphertext`; `channel_recipients` solo relaciona el canal con su confirmación.
 - Un canal limitado a un proyecto se borra, con sus entregas, cuando se borra el proyecto (listener de `ProjectDeleted`, OW-035); todos los de una organización, cuando se borra la organización (`OrganizationDeleted`).
 - El borrado es físico, con sus entregas: no hay `deleted_at`. Todos los canales cuentan para la cuota, también los deshabilitados.
-- La API devuelve la configuración enmascarada a todo lector: los destinatarios como `o***@example.com` y la URL solo con su origen (`https://hooks.example.com/…`). El tipo no cambia nunca, y una URL nueva conserva el secreto.
+- La API devuelve la configuración enmascarada a todo lector: los destinatarios como `{ "address": "o***@example.com", "confirmed": true }` y la URL solo con su origen (`https://hooks.example.com/…`). `confirmed` es «entregable ahora», no un estado guardado. El tipo no cambia nunca, y una URL nueva conserva el secreto.
+
+### RecipientConfirmation
+
+**Responsabilidad:** saber si una dirección de un canal de email aceptó recibir los avisos de una organización, para que OpsWatch no sirva de relé de correo a direcciones ajenas (T-35). Se crea con la primera aparición de la dirección en un canal de la organización y la comparten todos los canales que la listen.
+
+| Campo | Tipo SQL | Restricciones |
+|---|---|---|
+| `id` | `uuid` | PK |
+| `organization_id` | `uuid` | FK sin cascada, como `notification_channels` |
+| `address_fingerprint` | `bytea` | HMAC-SHA256 de la dirección normalizada, con `opswatch.security.fingerprint.key` y el propósito `notification.recipient`. Es por lo que se busca la fila sin descifrar nada |
+| `address_ciphertext` | `bytea` | La dirección, cifrada con `SecretCipher` y como dato asociado `recipient_confirmations.address:` + `id`: movida a otra fila, no descifra |
+| `status` | `text` | `PENDING` o `CONFIRMED` (`CHECK`; OW-049 añadirá `OPTED_OUT`) |
+| `token_hash` | `bytea` | SHA-256 del token, único. Nulo mientras no hay un envío en curso: al pedir la confirmación, al confirmar y hasta que sale el email. El token en claro no se guarda nunca |
+| `requested_at`, `requested_by` | `timestamptz`, `uuid` | La última vez que se pidió la confirmación y quién. `requested_by` es FK a `users`, `ON DELETE SET NULL`. Sobre ellas se cuentan el límite de 24 h y los presupuestos por hora |
+| `expires_at` | `timestamptz` | Hasta cuándo vale el token: el envío + `opswatch.notification.recipients.ttl` (7 días) |
+| `confirmed_at` | `timestamptz` | Un `CHECK` exige que `CONFIRMED` lo lleve |
+| `created_at` | `timestamptz` | |
+
+**Índices:** único `(organization_id, address_fingerprint)`, que garantiza una confirmación por organización y dirección; único sobre `token_hash`; y `(organization_id, requested_at)` y `(requested_by, requested_at)` para los presupuestos.
+
+**`channel_recipients`** (`channel_id`, `confirmation_id`, PK de las dos, `ON DELETE CASCADE` hacia el canal y hacia la confirmación) dice qué canal usa qué confirmación. Responde si algo usa todavía una dirección sin descifrar la configuración de todos los canales, que es lo que necesita la purga.
+
+**Regla de entrega.** Una dirección es **entregable** si su confirmación está `CONFIRMED`, o si ahora es de un miembro de la organización con la cuenta `ACTIVE` y el email verificado (`OrganizationDirectory.verifiedMemberEmails`). Los miembros **no se guardan**: se calculan al enviar y al listar. Un `CONFIRMED` guardado al detectar al miembro seguiría valiendo después de que saliera. El `DeliveryWorker` la comprueba justo antes de enviar, fuera de transacción, y envía solo a los entregables, en el orden del canal.
+
+**Reglas:**
+- **Pedir la confirmación** ocurre en la transacción que crea el canal, cambia sus destinatarios o reenvía (`RecipientConfirmations.sync`): fija `requested_at` y `requested_by`, pone `token_hash` a nulo (el token anterior deja de servir) y publica `RecipientConfirmationRequested` ([eventos](events.md)). Solo se pide a las `PENDING` que no son de un miembro verificado.
+- **Límites.** Una petición por dirección y organización cada 24 h (`request-interval`), con un `UPDATE` condicionado a `requested_at`. Además, 20 por hora por organización y 20 por hora por usuario, compartidos por crear, cambiar y reenviar, contados en la base con el bloqueo de la organización tomado. Si se agota el presupuesto, el canal se guarda igual y las direcciones que no caben quedan pendientes, sin pedir.
+- **Enviar** lo hace el listener después del commit: genera el token, guarda su hash y envía, solo si la confirmación sigue `PENDING` con ese mismo `requested_at` y el canal la sigue listando. Un reintento de la misma petición envía con un token nuevo; el de una petición anterior no envía nada.
+- **Confirmar** (`POST /api/v1/notification-recipients/confirm`) es un `UPDATE` sobre `token_hash`, `PENDING` y `expires_at` futuro: pasa a `CONFIRMED`, fija `confirmed_at` y borra el hash, así que el token sirve una vez.
+- **Orden de bloqueos:** la fila del canal, después el bloqueo `CHANNELS_OF_ORGANIZATION` y después las filas de `recipient_confirmations`. Confirmar y el listener tocan cada uno una sola fila con un `UPDATE` y no esperan nada más, así que no forman ciclo.
+- Borrar un canal borra sus referencias en cascada, y las confirmaciones que ya no usa nadie caen con la purga: a las 24 h de su última petición, **también las `CONFIRMED`**, así que quitar una dirección confirmada y volver a añadirla más tarde pide confirmar otra vez ([retención](../database/data-retention.md)). Borrar la organización las borra al momento (`OrganizationDeleted`), y el listener no envía por una organización borrada.
+- La dirección nunca sale de la base en claro, ni en los logs: los eventos de seguridad llevan `EmailHash` ([observabilidad](../devops/observability.md#eventos-de-seguridad)).
+- Los canales que ya existían antes de OW-046 no tienen filas: sus direcciones salen con `confirmed: false` hasta que alguien cambia los destinatarios o reenvía.
+
+**Ciclo de vida:** creada (`PENDING`, sin pedir) → pedida → token enviado → `CONFIRMED`; o pedida otra vez (24 h después) → purgada si ningún canal la usa.
 
 ### NotificationDelivery
 
@@ -528,7 +580,7 @@ Un error **interno** de OpsWatch (un bug, la base de datos caída al guardar) **
 
 **Índices:** único `(channel_id, incident_id, event_type)`, que da la idempotencia ante eventos duplicados (las entregas `TEST` tienen `incident_id` nulo y no chocan entre sí), y parcial `(next_attempt_at) WHERE status = 'PENDING'`.
 
-**Reglas:** como mucho 6 intentos, con backoff de 0 s, 30 s, 2 min, 10 min, 30 min y 1 h. Después, `FAILED`. Un canal deshabilitado no envía: su entrega pasa a `FAILED`. La entrega es at-least-once: el webhook lleva el id de la entrega para que el receptor descarte duplicados.
+**Reglas:** como mucho 6 intentos, con backoff de 0 s, 30 s, 2 min, 10 min, 30 min y 1 h. Después, `FAILED`. Un canal deshabilitado no envía: su entrega pasa a `FAILED` con `channel disabled`. Un canal de email sin ningún destinatario entregable tampoco: `FAILED` con `no confirmed recipients` en el primer intento y sin reintentos, como `channel disabled`. Si hay entregables, solo se envía a ellos y el resto se omite sin error. La entrega es at-least-once: el webhook lleva el id de la entrega para que el receptor descarte duplicados.
 
 ## 9. Entidades evaluadas y aplazadas
 

@@ -24,6 +24,7 @@ import io.github.ricardoord.opswatch.notification.application.ChannelDestination
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
 import io.github.ricardoord.opswatch.notification.application.ChannelView;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
+import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryEventType;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryQueue;
 import io.github.ricardoord.opswatch.notification.domain.NotificationChannelRepository;
@@ -91,6 +92,9 @@ class WebhookDeliveryIT {
     private ChannelService channelService;
 
     @Autowired
+    private RecipientConfirmations recipientConfirmations;
+
+    @Autowired
     private IncidentDirectory incidents;
 
     @Autowired
@@ -118,7 +122,16 @@ class WebhookDeliveryIT {
                 PROPERTIES,
                 clock);
         worker = new DeliveryWorker(
-                queue, channels, configs, incidents, List.of(sender), PROPERTIES, transactions, meters, clock);
+                queue,
+                channels,
+                configs,
+                recipientConfirmations,
+                incidents,
+                List.of(sender),
+                PROPERTIES,
+                transactions,
+                meters,
+                clock);
     }
 
     @AfterEach

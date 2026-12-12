@@ -20,13 +20,14 @@ export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot"
 
 ```bash
 docker compose up -d --wait postgres
-bash scripts/dev-keys.sh                # una sola vez: crea .env y secrets/
+bash scripts/dev-keys.sh                # crea .env y secrets/, y solo lo que falta
 ./mvnw -B -DskipTests package           # genera target/opswatch.jar
 java -jar target/opswatch.jar --spring.profiles.active=local   # con el JDK 25
 ```
 
 - Desde la raíz del repo: ahí se leen `.env` y `secrets/`.
-- Sin las claves JWT (`opswatch.security.jwt.*`) y las de cifrado (`opswatch.security.encryption.*`) la aplicación no arranca en ningún perfil. Síntoma: `Could not resolve placeholder 'jwt-dev-private.pem'`; se arregla con `dev-keys.sh`.
+- Sin las claves JWT (`opswatch.security.jwt.*`), las de cifrado (`opswatch.security.encryption.*`) y la de la huella de los destinatarios (`opswatch.security.fingerprint.key`, OW-046) la aplicación no arranca en ningún perfil. Síntoma: `Could not resolve placeholder 'jwt-dev-private.pem'`; se arregla con `dev-keys.sh`.
+- Sin `secrets/fingerprint-dev-key` tampoco arranca (`Could not resolve placeholder 'fingerprint-dev-key'`). Quien ya tenía `secrets/` de antes de OW-046 debe volver a correr `dev-keys.sh`: crea la que falta y conserva las demás.
 - Emails: `docker compose --profile mail up -d mailpit` y se leen en `http://localhost:8025`. El perfil `local` envía a `localhost:1025`.
 - Perfiles y propiedades: [docs/devops/environments.md](docs/devops/environments.md).
 
@@ -53,6 +54,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
   - Un test que emite su propio token debe esperar antes el email del registro. Si no, el listener emite otro token después y el del test deja de valer.
   - Una cuenta registrada por la API puede recibir el email de verificación aunque `registerVerified` la marque como verificada: depende de si el listener corre antes o después de la marca. Lee el email que buscas por asunto (`TestMailServer.messagesTo(email, asunto)`), no el primero que llegó.
 - **El reloj de Postgres no es el de la JVM.** El del contenedor va por detrás del de Windows. No compares `now()` de la base con un instante que la aplicación escribió con su `Clock`: compara valores que salgan del mismo reloj.
+- **Listeners en los IT.** `RecipientConfirmationListenerIT` llama al listener sin su proxy (`AopTestUtils.getUltimateTargetObject`): con el proxy, `@ApplicationModuleListener` lo hace asíncrono y los casos de «no envía nada» pasarían vacíos.
 - **Pares clave-valor del log** (`addKeyValue`): el patrón de consola no los imprime. Compruébalos sobre el evento con un `ListAppender` de Logback, como hace `AuthRateLimiterTest`, no buscándolos en `CapturedOutput`.
 - **Registro de eventos de Modulith** (esquema v2, `completion-mode=archive`). Al arrancar, cada contexto reenvía todas las publicaciones pendientes de la base: las filas que un test deja en `event_publication` las verá reenviadas el siguiente contexto. `EventPublicationRows` (test, `shared.events`) inserta filas y borra solo las suyas. Nada de producción borra de `event_publication`; la purga solo toca `event_publication_archive`.
 - **`@ApplicationModuleTest`** descarta las clases de fuera de los módulos incluidos aunque entren con `@Import`. Para `shared` usa `extraIncludes = "shared"`; las APIs de otros módulos van con `@MockitoBean`. Necesita Docker, así que se llama `*IT`. El de `monitoring` simula `EgressHttpClients` con `@MockitoBean(answers = Answers.RETURNS_MOCKS)`.
@@ -66,9 +68,11 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 
 ## Trampas del código
 
-- **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. Detalle: [database-design](docs/database/database-design.md).
+- **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. En los canales de email, la fila del canal, después `CHANNELS_OF_ORGANIZATION` y después las de `recipient_confirmations`. Detalle: [database-design](docs/database/database-design.md).
 - **Tokens de cuenta.** `AccountTokens` bloquea la fila de `users` antes que las de `account_tokens`, tanto en `issue` como en `consume`. Un método nuevo que gaste o invalide tokens dentro de una transacción que escribe la cuenta debe respetarlo, o se cruza con un `issue` y da deadlock.
 - **`shared.lock.LockSpace`.** Los números nunca se reutilizan ni se cambian: dos versiones de la aplicación conviven durante un despliegue.
+- **Reloj de `RecipientConfirmations`.** Trunca `Clock.instant()` a microsegundos: el listener busca la confirmación por `requested_at` con igualdad, y PostgreSQL guarda microsegundos. Una petición nueva que lo escriba con el reloj sin truncar nunca coincide, y el email no sale.
+- **Purga de confirmaciones huérfanas.** Son dos sentencias (`SELECT … FOR UPDATE SKIP LOCKED` y un `DELETE` que repite las condiciones), no una: en `READ COMMITTED`, el `NOT EXISTS` de una sola sentencia no ve una referencia que otra transacción confirmó después de su snapshot, y el cascade la borraría.
 - **`PATCH` y records.** `@JsonSetter(nulls = Nulls.FAIL)` también rechaza el campo ausente, y un `PATCH` vacío falla. Para un campo que no admite nulo, `@JsonDeserialize(using = NotNullIfPresent.class)` (`shared.web`).
 - **Proxy y Tomcat 11.** `server.tomcat.remoteip.internal-proxies` con `/` se lee como lista CIDR y sin `/` como regex. `DeploymentGuardrails` exige proxies en CIDR y `server.forward-headers-strategy=native` en `staging` y `production`; sin ellos la aplicación no arranca.
 - **Contraseñas.** `CommonPasswords.rejectIfCommon(field, password)` lo llaman los servicios que fijan una contraseña (`RegistrationService`, `ProfileService`), no Bean Validation. Un servicio nuevo que fije contraseñas debe llamarlo.

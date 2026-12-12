@@ -2,7 +2,7 @@
 
 Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
-**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
+**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038), los cinco de proyectos (OW-019) y, en los canales de notificación, `POST /api/v1/notification-recipients/confirm` y `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046, que cambia la forma de `email.recipients`: ver abajo). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
 
 ## Autenticación (`identity`)
 
@@ -335,11 +335,13 @@ No hay endpoint de resolución manual en V1 ([por qué](../architecture/incident
 
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/organizations/{orgId}/notification-channels` | `CHANNEL_WRITE` | `201` y `ETag` (el webhook devuelve `signingSecret` **una sola vez**) | `400`, `403`, `404` (proyecto inexistente, borrado o de otra organización), `422 target-not-allowed`, `422 quota-exceeded` (10 canales) | 4 |
+| `POST` | `/api/v1/organizations/{orgId}/notification-channels` | `CHANNEL_WRITE` | `201` y `ETag` (el webhook devuelve `signingSecret` **una sola vez**; el de email pide la confirmación de sus destinatarios) | `400`, `403`, `404` (proyecto inexistente, borrado o de otra organización), `422 target-not-allowed`, `422 quota-exceeded` (10 canales) | 4 |
 | `GET` | `/api/v1/organizations/{orgId}/notification-channels` | `CHANNEL_READ` | `200`, paginado (configuración enmascarada). `sort` por `name` (por defecto) o `createdAt` | `400 invalid-parameter`, `403` | 4 |
 | `GET` | `/api/v1/notification-channels/{channelId}` | `CHANNEL_READ` | `200` y `ETag` | `403` | 4 |
-| `PATCH` | `/api/v1/notification-channels/{channelId}` | `CHANNEL_WRITE` | `200` y `ETag` nuevo | `400`, `403`, `404` (proyecto nuevo), `409 concurrent-modification`, `412`, `422 target-not-allowed` | 4 |
+| `PATCH` | `/api/v1/notification-channels/{channelId}` | `CHANNEL_WRITE` | `200` y `ETag` nuevo (con destinatarios nuevos, pide su confirmación) | `400`, `403`, `404` (proyecto nuevo), `409 concurrent-modification`, `412`, `422 target-not-allowed` | 4 |
 | `DELETE` | `/api/v1/notification-channels/{channelId}` | `CHANNEL_WRITE` | `204` | `403` | 4 |
+| `POST` | `/api/v1/notification-channels/{channelId}/recipients/resend` | `CHANNEL_WRITE` | `202` sin cuerpo, también si no había nada que pedir | `403`, `404`, `409 conflict` (no es un canal de email), `429 rate-limited` (con `Retry-After`; solo si no cabe ninguna de las confirmaciones que había que pedir) | 5 |
+| `POST` | `/api/v1/notification-recipients/confirm` | Pública | `204` | `400 validation-error` (falta `token`), `400 invalid-token` (mal formado, desconocido, caducado, ya usado o sustituido por una petición nueva: el mismo cuerpo siempre), `429 rate-limited` (más de 10 por minuto desde una IP) | 5 |
 | `POST` | `/api/v1/notification-channels/{channelId}/test` | `CHANNEL_WRITE` | `202` con la entrega `TEST`, `PENDING` (envío asíncrono) | `403`, `429` (5 por minuto por canal, con `Retry-After`) | 4 |
 | `POST` | `/api/v1/notification-channels/{channelId}/rotate-secret` | `CHANNEL_WRITE` | `200` con el secreto nuevo, una sola vez, y `ETag` nuevo | `403`, `409` (no es un webhook) | 4 |
 | `GET` | `/api/v1/notification-channels/{channelId}/deliveries` | `CHANNEL_READ` | `200`, paginado (estado de las entregas, las más recientes primero). `sort` por `createdAt` | `400 invalid-parameter`, `403` | 4 |
@@ -358,11 +360,15 @@ No hay endpoint de resolución manual en V1 ([por qué](../architecture/incident
   "createdAt": "…", "updatedAt": "…", "version": 0
 }
 
-// GET de un canal EMAIL: destinatarios enmascarados
-{ "id": "0192…", "type": "EMAIL", "email": { "recipients": ["o***@example.com"] }, "webhook": null, … }
+// GET de un canal EMAIL: destinatarios enmascarados, cada uno con si recibe los avisos ahora
+{ "id": "0192…", "type": "EMAIL", "email": { "recipients": [{ "address": "o***@example.com", "confirmed": false }] }, "webhook": null, … }
 
 // PATCH /api/v1/notification-channels/{channelId}, con If-Match: "0" (opcional). Solo cambia lo que viene
 { "name": "Slack", "enabled": false, "projectId": null, "webhook": { "url": "https://hooks.example.com/otra" } }
+
+// POST /api/v1/notification-recipients/confirm, sin sesión, con el token del email de confirmación
+{ "token": "oct_…" }
+// 204
 
 // POST /api/v1/notification-channels/{channelId}/test → 202. GET …/deliveries da páginas de lo mismo (OW-036)
 {
@@ -388,10 +394,19 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 - `id` es el de la entrega: la entrega es at-least-once, y el receptor descarta los duplicados por él. `type` es `INCIDENT_OPENED`, `INCIDENT_RESOLVED` o `TEST`.
 - OpsWatch no sigue redirects: un `3xx` cuenta como intento fallido, igual que cualquier respuesta fuera de `2xx` o que tarde más de 5 s (OW-043). La firma es `t=<segundos Unix>,v1=<HMAC-SHA256>` sobre `t + "." + cuerpo`, con el secreto `whsec_…` entero como clave.
-- `POST …/test` crea una entrega `TEST` que procesa el mismo worker que las reales, así que aparece en `…/deliveries` (OW-036). Se autoriza antes del límite: quien no puede probar el canal no gasta sus pruebas. Un canal deshabilitado también la recibe, y el worker la deja `FAILED` con `channel disabled`.
-- `…/deliveries` da el estado y los intentos de cada entrega, nunca su contenido. `lastError` dice qué falló del servidor, nunca qué destinatario: `SMTP server unreachable`, `SMTP server timed out`, `SMTP authentication failed`, `SMTP server rejected the message or a recipient`, `channel disabled` o `internal error: <excepción>`.
+- `POST …/test` crea una entrega `TEST` que procesa el mismo worker que las reales, así que aparece en `…/deliveries` (OW-036). Se autoriza antes del límite: quien no puede probar el canal no gasta sus pruebas. Un canal deshabilitado también la recibe, y el worker la deja `FAILED` con `channel disabled`. Un canal de email sin ningún destinatario entregable (ver abajo) también, y la deja `FAILED` con `no confirmed recipients`.
+- `…/deliveries` da el estado y los intentos de cada entrega, nunca su contenido. `lastError` dice qué falló del servidor, nunca qué destinatario: `SMTP server unreachable`, `SMTP server timed out`, `SMTP authentication failed`, `SMTP server rejected the message or a recipient`, `channel disabled`, `no confirmed recipients` o `internal error: <excepción>`.
 - Un canal limitado a un proyecto se borra, con sus entregas, cuando se borra el proyecto, y todos los de una organización cuando se borra la organización (OW-035).
-- La configuración sale enmascarada para todos: los destinatarios como `o***@example.com` y la URL solo con su origen. Los destinatarios se guardan en minúsculas y sin repetir (`400` sobre `email.recipients`), de 1 a 10.
+- La configuración sale enmascarada para todos: cada destinatario con la dirección enmascarada (forma en el cambio incompatible de abajo) y la URL solo con su origen. Los destinatarios se guardan en minúsculas y sin repetir (`400` sobre `email.recipients`), de 1 a 10. La petición no cambia: `email.recipients` sigue siendo una lista de direcciones.
+- **Cambio incompatible con la v0.4.0 (OW-046):** en la respuesta, `email.recipients` pasa de una lista de cadenas con la dirección enmascarada a una lista de objetos `{ "address": "o***@example.com", "confirmed": true }`, con el orden del canal. Un cliente que lea la lista como cadenas debe leer `address`. `confirmed` quiere decir «el canal envía a esta dirección ahora»: la dirección confirmó que quiere los avisos, o es de un miembro de la organización con la cuenta activa y el email verificado. Se calcula en cada lectura, así que un miembro que sale de la organización pasa a `false`. La baja de un destinatario confirmado es [OW-049](../roadmap/backlog.md).
+- **Confirmar los destinatarios (OW-046, [T-35](../security/threat-model.md)).** Un canal de email solo envía avisos a una dirección que aceptó recibirlos o a un miembro verificado; quien tiene `CHANNEL_WRITE` ya no puede mandar avisos a una dirección ajena. Hay una confirmación por organización y dirección, que comparten todos sus canales: confirmar una vale para los demás canales que la listen, y la misma dirección en otra organización necesita la suya.
+  - **Pedir.** Crear un canal de email, cambiar sus destinatarios con `PATCH` y reenviar piden la confirmación de las direcciones que siguen pendientes y no son de un miembro verificado. El email lo envía un listener después del commit, con el token (`oct_…`, de un solo uso, 256 bits; la base guarda su SHA-256) y texto fijo: solo nombra la organización y el canal, sin enlaces de seguimiento. Explica `POST /api/v1/notification-recipients/confirm` y, con `opswatch.web.base-url`, enlaza a `<base-url>/notification-recipients/confirm#token=<token>`, con el token en el fragmento.
+  - **Una petición nueva mata el token anterior** en el momento de pedirla, antes de que salga el email: de los emails que hayan salido, solo vale el último. Caduca a los 7 días (`opswatch.notification.recipients.ttl`).
+  - **Confirmar** no pide sesión: quien tiene el token es a quien se envió. Un token mal formado, desconocido, caducado, ya usado o sustituido da siempre el mismo `400 invalid-token`, para que la respuesta no diga qué tokens existen; el motivo real queda en el [log de seguridad](../devops/observability.md#eventos-de-seguridad). El token viaja en el cuerpo, nunca en la ruta, para que no entre en los logs de acceso. Hay un límite de 10 por minuto por IP (`429 rate-limited` con `Retry-After`).
+  - **Límites.** Una misma dirección recibe una petición por organización cada 24 h (`request-interval`), así que quitarla y volver a añadirla no reenvía el email antes. Además, crear, cambiar y reenviar comparten un presupuesto de 20 peticiones por hora por organización y 20 por hora por usuario. Si el presupuesto se agota al crear o cambiar un canal, el canal se guarda igual: las direcciones que no caben quedan pendientes y se piden con `resend`.
+  - **`resend`** pide las direcciones del canal que siguen pendientes, no son de un miembro y no recibieron una petición en las últimas 24 h. Con cupo parcial pide las que caben y responde `202`; solo da `429` si había alguna que pedir y no cabe ninguna. Un canal de webhook da `409`. Se autoriza antes de gastar el presupuesto, así que quien no puede escribir el canal nunca gasta el de la organización.
+  - **Los canales que ya existían no reciben la confirmación solos:** sus direcciones salen con `confirmed: false` y no reciben avisos hasta que alguien cambia los destinatarios o llama a `resend`.
+- **Qué se envía.** El worker de entregas comprueba, justo antes de enviar y fuera de transacción, qué destinatarios son entregables, y envía solo a esos, en el orden del canal. El resto se omite sin error. Si no queda ninguno, la entrega acaba `FAILED` con `lastError` `no confirmed recipients` en el primer intento, sin reintentos, igual que `channel disabled`; la prueba del canal (`POST …/test`) pasa por el mismo worker y acaba igual. Si falla la lectura de las confirmaciones, cuenta como `internal error` del intento, con reintento, y no se envía nada.
 - El tipo no cambia nunca. En `PATCH`, `email` o `webhook` (el del tipo del canal) reemplaza esa parte entera; una URL nueva conserva el secreto. `projectId: null` hace que el canal reciba los incidentes de todos los proyectos.
 
 ## Operación (no forma parte de `/api/v1`)
@@ -406,7 +421,6 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Ruta | Fase |
 |---|---|
-| `POST /api/v1/notification-recipients/confirm`, `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046) | 5 |
 | `GET /api/v1/organizations/{orgId}/audit-log` (OW-040) | 5 |
 | `GET /api/v1/public/status-pages/{slug}` | 8 |
 | Stream de eventos en tiempo real (SSE o WebSocket) | 8 ([ADR-013](../adr/ADR-013-realtime-transport.md)) |
