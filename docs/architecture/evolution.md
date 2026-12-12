@@ -23,7 +23,7 @@ V5  Servicios adicionales Spring Boot        Fase 12
 **Estado:** planificada, Fases 0 a 6.
 
 - Un proceso Spring Boot y un PostgreSQL.
-- Siete módulos con límites verificados ([módulos](modules.md)).
+- Ocho módulos con límites verificados ([módulos](modules.md)).
 - Eventos internos: síncronos para las invariantes y asíncronos con registro para los efectos ([eventos](events.md)).
 - Motor de checks con virtual threads y scheduling sobre PostgreSQL ([motor](monitoring-engine.md)).
 - Métricas básicas con Micrometer desde la Fase 3. **Hace falta medir desde el principio**: sin métricas, las etapas siguientes no tienen evidencia.
@@ -58,7 +58,7 @@ opswatch-worker  (opswatch.monitoring.engine.enabled=true)   ×M  → ejecuta ch
 - La API y el motor escalan por separado y un pico de checks no ralentiza la API.
 - No hay código nuevo, contratos nuevos ni datos que migrar.
 
-**Qué no resuelve:** los dos roles comparten base de datos, versión de despliegue (cada release reinicia los dos) y superficie de código. El worker lleva dentro los siete módulos y acceso a todas las tablas, lo que no es ideal para el componente que hace peticiones a URLs arbitrarias. Esos límites son los que pueden justificar la Etapa 3.
+**Qué no resuelve:** los dos roles comparten base de datos, versión de despliegue (cada release reinicia los dos) y superficie de código. El worker lleva dentro los ocho módulos y acceso a todas las tablas, lo que no es ideal para el componente que hace peticiones a URLs arbitrarias. Esos límites son los que pueden justificar la Etapa 3.
 
 ## Etapa 3: Monitoring extraído
 
