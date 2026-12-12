@@ -68,7 +68,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 
 ## Trampas del código
 
-- **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. En los canales de email, la fila del canal, después `CHANNELS_OF_ORGANIZATION` y después las de `recipient_confirmations`. Detalle: [database-design](docs/database/database-design.md).
+- **Orden de bloqueos.** La fila de `monitor_state` (`FOR UPDATE`) antes de escribir la de `monitors`. En los canales de email, `CHANNELS_OF_ORGANIZATION`, después las filas de `recipient_confirmations` y la del canal al final, en el `flush` del `update` (`@Version`, sin `FOR UPDATE`). Borrar un canal no toma el advisory lock. Detalle: [database-design](docs/database/database-design.md).
 - **Tokens de cuenta.** `AccountTokens` bloquea la fila de `users` antes que las de `account_tokens`, tanto en `issue` como en `consume`. Un método nuevo que gaste o invalide tokens dentro de una transacción que escribe la cuenta debe respetarlo, o se cruza con un `issue` y da deadlock.
 - **`shared.lock.LockSpace`.** Los números nunca se reutilizan ni se cambian: dos versiones de la aplicación conviven durante un despliegue.
 - **Reloj de `RecipientConfirmations`.** Trunca `Clock.instant()` a microsegundos: el listener busca la confirmación por `requested_at` con igualdad, y PostgreSQL guarda microsegundos. Una petición nueva que lo escriba con el reloj sin truncar nunca coincide, y el email no sale.

@@ -120,6 +120,11 @@ class RecipientConfirmationRateLimitIT {
         String c = RecipientKit.address();
         String d = RecipientKit.address();
         String channel = kit.createdEmailChannel(org.owner(), org.id(), "Guardia", a, b, c);
+        // The listener sends after the commit, on its own thread, and only to an address the channel still lists: wait
+        // for the three emails before b and c leave the channel, or one of them may never be sent
+        for (String address : List.of(a, b, c)) {
+            kit.awaitToken(address, 1);
+        }
         assertThat(kit.patchRecipients(org.owner(), channel, a)).hasStatus(200);
         assertThat(kit.patchRecipients(org.owner(), channel, a, b, c)).hasStatus(200);
 
