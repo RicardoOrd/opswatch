@@ -15,7 +15,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const BACKLOG = 'docs/roadmap/backlog.md';
-const TYPE_LABELS = ['feature', 'architecture', 'security', 'testing', 'devops', 'documentation', 'performance', 'refactor'];
+const TYPE_LABELS = ['feature', 'architecture', 'security', 'testing', 'devops', 'documentation', 'performance', 'refactor', 'bug'];
 const PRIORITY_LABELS = ['P0', 'P1', 'P2', 'P3'];
 const MANAGED_LABELS = new Set([...TYPE_LABELS, ...PRIORITY_LABELS]);
 
