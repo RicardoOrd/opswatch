@@ -47,11 +47,17 @@ public class PostgresTestcontainer {
     /**
      * Spring closes a container bean when its context closes (cache eviction, {@code @DirtiesContext}). The shared
      * container must outlive every context, so stopping it is a no-op: Ryuk removes it when the JVM exits.
+     *
+     * <p>Every cached context keeps its own Hikari pool open, up to 10 connections, and the test context cache holds
+     * up to 32 contexts. PostgreSQL's default of 100 connections ran out with about ten of them ("sorry, too many
+     * clients already"), so the container allows enough for a full cache. {@code fsync=off} is Testcontainers' own
+     * default, which the command replaces.
      */
     private static final class JvmScopedPostgreSQLContainer extends PostgreSQLContainer {
 
         JvmScopedPostgreSQLContainer(DockerImageName image) {
             super(image);
+            withCommand("postgres", "-c", "fsync=off", "-c", "max_connections=350");
             withReuse(true);
         }
 

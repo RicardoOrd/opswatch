@@ -2,7 +2,7 @@
 
 Estado: diseño inicial · Última revisión: 2026-12-11 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
-**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los cuatro de miembros (OW-017) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
+**Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038) y los cinco de proyectos (OW-019). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla.
 
 ## Autenticación (`identity`)
 
@@ -124,16 +124,10 @@ Validaciones: `email` con formato válido, solo ASCII imprimible y hasta 254 car
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
 | `GET` | `/api/v1/organizations/{orgId}/members` | `MEMBER_READ` | `200`, paginado. `sort` por `joinedAt` (por defecto, ascendente) | `400 invalid-parameter` | 1 |
-| `POST` | `/api/v1/organizations/{orgId}/members` | `MEMBER_MANAGE_BASIC` o `_PRIVILEGED`, según el rol asignado | `201` y `ETag` | `400`, `403`, `404` (email sin cuenta), `409 conflict` (ya es miembro), `422 quota-exceeded` (50 miembros) | 1 |
 | `PATCH` | `/api/v1/organizations/{orgId}/members/{userId}` | Según el rol de origen y el de destino; bajarse el propio rol no necesita permiso | `200` y `ETag` nuevo | `400`, `403` (también al subirse el propio rol), `404` (no es miembro), `409 business-rule-violation` (último `OWNER`), `412` | 1 |
 | `DELETE` | `/api/v1/organizations/{orgId}/members/{userId}` | Ídem, o el propio usuario (abandonar) | `204` | `403`, `404` (no es miembro), `409` (último `OWNER`) | 1 |
 
 ```jsonc
-// POST /api/v1/organizations/{orgId}/members
-{ "email": "luis@example.com", "role": "VIEWER" }
-// 201, Location: /api/v1/organizations/{orgId}/members/0192…, ETag: "0"
-{ "userId": "0192…", "email": "luis@example.com", "displayName": "Luis", "role": "VIEWER", "joinedAt": "…", "version": 0 }
-
 // PATCH /api/v1/organizations/{orgId}/members/{userId}, con If-Match: "0" (opcional)
 { "role": "MEMBER" }
 // 200, ETag: "1"
@@ -141,9 +135,42 @@ Validaciones: `email` con formato válido, solo ASCII imprimible y hasta 254 car
 
 - Tocar `OWNER` o `ADMIN`, antes o después del cambio, exige `MEMBER_MANAGE_PRIVILEGED` (solo `OWNER`). Entre `MEMBER` y `VIEWER` basta `MEMBER_MANAGE_BASIC` (`OWNER` y `ADMIN`).
 - Degradar o expulsar al único `OWNER` da `409` sea quien sea quien lo pida: la regla se comprueba antes que el permiso ([modelo de autorización](../security/authorization-model.md#reglas-que-la-matriz-no-expresa)).
-- El permiso se comprueba antes de buscar el email: solo quien puede añadir miembros llega a saber si está registrado.
+- **Cambio incompatible con la v0.4.0 (OW-038):** se retira `POST /api/v1/organizations/{orgId}/members`. Añadía a quien ya tenía cuenta, sin su consentimiento, y su `404` decía si un email estaba registrado ([T-06](../security/threat-model.md)). Ahora la ruta solo admite `GET` y cualquier `POST` da `405`; los miembros entran con una [invitación](#invitaciones) que acepta la persona invitada. Un cliente que usara el alta debe pasar a `POST /api/v1/organizations/{orgId}/invitations`, con el mismo cuerpo (`email` y `role`) y los mismos permisos por rol, pero con otra respuesta: `201` con la invitación, no con el miembro, y sin `ETag`.
 
-V1 solo añade usuarios que ya tienen cuenta. El `404` revela si el email está registrado a quien tiene permiso de gestionar miembros: es un riesgo aceptado hasta que las invitaciones de la Fase 5 lo sustituyan ([threat model](../security/threat-model.md), T-06).
+## Invitaciones
+
+Sumar miembros a una organización es cosa de las invitaciones (OW-038): las crea quien puede gestionar el rol invitado y las acepta la persona invitada, con su propia cuenta. Quien invita no averigua si el email tiene cuenta.
+
+| Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
+|---|---|---|---|---|---|
+| `POST` | `/api/v1/organizations/{orgId}/invitations` | `MEMBER_MANAGE_BASIC` o `_PRIVILEGED`, según el rol invitado | `201`, `Location: /api/v1/invitations/{id}` y la invitación, sin token | `400` (email o rol), `403`, `404`, `409 conflict` (ya es miembro, o ya tiene una invitación pendiente, caducada o no), `422 quota-exceeded` (miembros más invitaciones pendientes sin caducar: 50), `429 rate-limited` | 5 |
+| `GET` | `/api/v1/organizations/{orgId}/invitations` | `MEMBER_MANAGE_BASIC` | `200`, paginado, con las pendientes y las caducadas. `sort` por `createdAt` (por defecto, ascendente), `expiresAt` o `email` | `400 invalid-parameter`, `403`, `404` | 5 |
+| `GET` | `/api/v1/invitations/{invitationId}` | El de gestionar el rol de la invitación | `200`, la invitación, mientras esté pendiente o caducada | `403`, `404` (no existe, aceptada, revocada, o quien pide no es miembro de su organización) | 5 |
+| `POST` | `/api/v1/invitations/{invitationId}/resend` | El de gestionar el rol de la invitación | `202` sin cuerpo | `403`, `404` (como el anterior), `422 quota-exceeded` (estaba caducada y ya no hay sitio), `429 rate-limited` | 5 |
+| `DELETE` | `/api/v1/invitations/{invitationId}` | El de gestionar el rol de la invitación | `204`, también si estaba caducada | `403`, `404` | 5 |
+| `POST` | `/api/v1/invitations/accept` | Autenticado | `200` con el ingreso en la organización | `400 validation-error` (falta `token`), `400 invalid-token`, `409 conflict` (ya es miembro), `422 quota-exceeded` | 5 |
+
+```jsonc
+// POST /api/v1/organizations/{orgId}/invitations
+{ "email": "luis@example.com", "role": "VIEWER" }
+// 201, Location: /api/v1/invitations/0192…
+{ "id": "0192…", "organizationId": "0192…", "email": "luis@example.com", "role": "VIEWER", "status": "PENDING", "invitedBy": "0192…", "createdAt": "…", "expiresAt": "…" }
+
+// POST /api/v1/invitations/accept, con la sesión de quien la recibe
+{ "token": "oit_…" }
+// 200
+{ "organizationId": "0192…", "organizationName": "CharityLink", "role": "VIEWER", "joinedAt": "…" }
+```
+
+- **La respuesta de crear es la misma con y sin cuenta** ([T-06](../security/threat-model.md)): mismo estado, mismos headers y mismo cuerpo, sin el token. El `409` por un miembro solo le dice a quien invita algo que ya ve en la lista de miembros. El email se valida como en el registro (ASCII imprimible, hasta 254 caracteres) y se normaliza a minúsculas.
+- **El token solo viaja en el email.** `oit_…`, de un solo uso, 256 bits; la base guarda su SHA-256. El email lo genera el listener después del commit y dice, con texto fijo, quién invita, a qué organización y con qué rol (quien invita no añade mensaje: [T-35](../security/threat-model.md)). Explica `POST /api/v1/invitations/accept` y, con `opswatch.web.base-url`, enlaza a `<base-url>/invitations/accept#token=<token>`, con el token en el fragmento. A quien no tiene cuenta le dice que se registre con ese email, lo verifique y acepte; registrarse no hace miembro a nadie.
+- **Caducidad.** Una invitación vale 7 días (`opswatch.organization.invitations.ttl`). Una caducada sigue pendiente, con `status` `EXPIRED`, hasta que alguien la reenvía o la revoca: no se puede invitar otra vez al mismo email, y el `409` lo dice. No cuenta para la cuota de 50.
+- **Reenviar una caducada** vuelve a contar para la cuota (una caducada no cuenta): si los miembros y las demás pendientes ya llenan la organización, `422 quota-exceeded` y la invitación queda como estaba.
+- **Reenviar** fija una caducidad nueva y mata el token anterior en ese momento, antes de que salga el email con el nuevo: de los emails que hayan salido, solo vale el último. Crear y reenviar comparten dos límites: 20 por hora por organización y 20 por hora por usuario (`429 rate-limited` con `Retry-After`; [T-35](../security/threat-model.md)). Se autoriza antes de gastarlos, así que quien no puede invitar nunca gasta los de la organización.
+- **Aceptar.** La cuenta debe estar activa y tener verificado el mismo email al que se invitó. Un token mal formado, desconocido, sustituido por un reenvío, caducado, revocado, aceptado, de una organización borrada, o de otra cuenta, da siempre el mismo `400 invalid-token`, sin gastar ni tocar nada: quien lo recibió por error no averigua a quién se invitó, y la invitación sigue valiendo para quien debía aceptarla. El motivo real queda solo en el log de seguridad ([observabilidad](../devops/observability.md)). Si ya es miembro, `409` y la invitación no se gasta. Se comprueba la cuota otra vez (miembros más las demás pendientes sin caducar) y la membresía entra con el rol de la invitación. No hay límite propio: el token tiene 256 bits.
+- **Permisos y `404`.** Invitar, leer, reenviar y revocar piden el permiso del rol de la invitación (un `ADMIN` no toca invitaciones a `ADMIN` ni a `OWNER`); listar pide `MEMBER_MANAGE_BASIC`. Quien no es miembro recibe `404` sobre la invitación, sin nombrar la organización. Con una organización borrada, listar, leer, reenviar y revocar dan `404`, y aceptar da `invalid-token`.
+- **Una invitación no sobrevive al permiso de quien la hizo.** Al quitar a un miembro, o al salir él, se revocan sus invitaciones abiertas (caducadas o no); al cambiarle el rol, las de un rol que el nuevo no puede dar (un `OWNER` pasado a `ADMIN` pierde las de `OWNER` y `ADMIN`; uno pasado a `MEMBER` o `VIEWER`, todas). Aceptar una de ellas da `invalid-token` y reenviarla, `404`.
+- Las invitaciones aceptadas o revocadas dejan de salir en todos los endpoints. Se borran de la base 30 días después de caducar, aceptarse o revocarse ([retención](../database/data-retention.md)).
 
 ## Proyectos
 
@@ -379,7 +406,6 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Ruta | Fase |
 |---|---|
-| `POST` y `GET /api/v1/organizations/{orgId}/invitations`, `DELETE /api/v1/invitations/{invitationId}`, `POST /api/v1/invitations/{invitationId}/resend`, `POST /api/v1/invitations/accept` con el token en el cuerpo (OW-038). Se retira `POST /api/v1/organizations/{orgId}/members` | 5 |
 | `POST /api/v1/notification-recipients/confirm`, `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046) | 5 |
 | `GET /api/v1/organizations/{orgId}/audit-log` (OW-040) | 5 |
 | `GET /api/v1/public/status-pages/{slug}` | 8 |

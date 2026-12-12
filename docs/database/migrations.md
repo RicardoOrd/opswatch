@@ -13,13 +13,14 @@ src/main/resources/db/migration/
 ├── V5__organization_create_projects.sql                            (OW-019)
 ├── V6__monitoring_create_monitors_and_state.sql                    (OW-021)
 ├── V7__monitoring_add_monitor_request_headers.sql                  (OW-022)
-├── V8__monitoring_create_monitor_checks.sql                        (OW-027, prevista)
-├── V9__incident_create_incidents_and_timeline.sql                  (OW-032, prevista)
-├── V10__notification_create_channels_and_deliveries.sql            (OW-035, prevista)
-└── V11__identity_create_account_tokens.sql                         (OW-037)
+├── V8__monitoring_create_monitor_checks.sql                        (OW-027)
+├── V9__incident_create_incidents_and_timeline.sql                  (OW-032)
+├── V10__notification_create_channels_and_deliveries.sql            (OW-035)
+├── V11__identity_create_account_tokens.sql                         (OW-037)
+└── V12__organization_create_invitations.sql                        (OW-038)
 ```
 
-Hasta V7 son las migraciones reales, en el orden en que se aplicaron. Las demás son la secuencia prevista para las Fases 3 y 4: **los números reales se asignan al implementar cada una**, y por eso las issues nombran la migración sin número.
+Son las migraciones reales, en el orden en que se aplicaron. **El número se asigna al implementar cada una**, y por eso las issues nombran la migración sin número. La V12 (OW-038) crea `invitations`: el token solo como `token_hash` (SHA-256, nulo hasta el primer envío), un índice único parcial que permite una sola invitación pendiente por organización y email, un `CHECK` que impide aceptada y revocada a la vez, y los índices de la purga. Es aditiva: no toca otras tablas, y la versión anterior de la aplicación la ignora.
 
 - Formato: `V<n>__<módulo>_<descripción_en_snake_case>.sql`.
 - `<n>` es un entero secuencial global. El módulo en el nombre indica quién es el dueño de la migración sin necesidad de abrirla.

@@ -2,16 +2,14 @@ package io.github.ricardoord.opswatch.identity.application;
 
 import io.github.ricardoord.opswatch.identity.security.AccountTokenProperties;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
-import java.security.SecureRandom;
+import io.github.ricardoord.opswatch.shared.token.OpaqueTokens;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -30,15 +28,10 @@ import org.springframework.transaction.annotation.Transactional;
 @EnableConfigurationProperties(AccountTokenProperties.class)
 public class AccountTokens {
 
-    private static final int TOKEN_BYTES = 32;
-    /** Base64URL without padding: 32 bytes are 43 characters. */
-    private static final Pattern ENCODED_BYTES = Pattern.compile("[A-Za-z0-9_-]{43}");
-
     private final JdbcClient jdbc;
     private final AccountTokenProperties properties;
     private final IdGenerator ids;
     private final Clock clock;
-    private final SecureRandom random = new SecureRandom();
 
     public AccountTokens(JdbcClient jdbc, AccountTokenProperties properties, IdGenerator ids, Clock clock) {
         this.jdbc = jdbc;
@@ -64,7 +57,7 @@ public class AccountTokens {
         Instant now = now();
         invalidateUnused(userId, purpose, now);
 
-        String value = purpose.prefix() + newValue();
+        String value = OpaqueTokens.newValue(purpose.prefix());
         jdbc.sql("""
                         INSERT INTO account_tokens (id, user_id, purpose, token_hash, created_at, expires_at)
                         VALUES (:id, :userId, :purpose, :tokenHash, :now, :expiresAt)""")
@@ -150,9 +143,7 @@ public class AccountTokens {
 
     /** The shape of a value of the purpose, so a wrong one never reaches the database. */
     static boolean isWellFormed(String token, AccountTokenPurpose purpose) {
-        String prefix = purpose.prefix();
-        return token.startsWith(prefix)
-                && ENCODED_BYTES.matcher(token.substring(prefix.length())).matches();
+        return OpaqueTokens.hasShape(token, purpose.prefix());
     }
 
     /** @return false if the account does not exist */
@@ -180,12 +171,6 @@ public class AccountTokens {
             case VERIFY_EMAIL -> properties.verifyEmailTtl();
             case RESET_PASSWORD -> properties.resetPasswordTtl();
         };
-    }
-
-    private String newValue() {
-        byte[] bytes = new byte[TOKEN_BYTES];
-        random.nextBytes(bytes);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /** PostgreSQL keeps microseconds: truncating makes what is written match what a later read returns. */

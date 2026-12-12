@@ -4,9 +4,9 @@ import io.github.ricardoord.opswatch.identity.RegistrationAttemptedForExistingAc
 import io.github.ricardoord.opswatch.identity.VerificationEmailRequested;
 import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.identity.domain.UserRepository;
-import io.github.ricardoord.opswatch.identity.security.EmailHash;
 import io.github.ricardoord.opswatch.shared.error.InvalidFieldException;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.Optional;

@@ -68,6 +68,7 @@ La lógica pura, sin Spring, sin base de datos y sin red:
 | Módulos (`@ApplicationModuleTest`) | `incident` recibe `MonitorWentDown` y abre un incidente. `notification` recibe `IncidentOpened` y crea entregas. Idempotencia ante eventos duplicados |
 | Event Publication Registry | Una publicación incompleta se reenvía al reiniciar el contexto |
 | Emails de cuenta (OW-037) | El registro, la verificación y el reenvío contra el `TestMailServer` compartido, leyendo el token del email (`RegistrationApiIT`, `VerificationApiIT`). `AccountEmailListenerIT` llama a los listeners a mano con un transporte que registra. `AccountEmailDeliveryIT` (contexto propio, con el reintento de publicaciones activo y esperas de 1 s): el email sale después del commit, en otro hilo y sin transacción, y con el SMTP caído llega en el reintento con otro token |
+| Invitaciones (OW-038) | `InvitationApiIT` (crear con y sin cuenta, `409`, cuota con pendientes, permisos por rol, IDOR, reenviar, revocar y el orden estable del listado), `InvitationAcceptApiIT` (aceptar con el rol, cuenta equivocada o sin verificar, token caducado, revocado o de una organización borrada, cuota al aceptar, y dos aceptaciones o una aceptación y una revocación a la vez), `InvitationRateLimitIT` (contexto propio con los límites reales) e `InvitationPurgeJobIT`. El token se lee del email en `TestMailServer` y se comprueba que no está en ninguna columna ni en `event_publication` |
 | Entregas | Worker con backoff contra GreenMail (`com.icegreen:greenmail-junit5`), que se para dentro del test para simular el SMTP caído: fallo, reintento, `SENT` al volver y `FAILED` tras 6 intentos. Webhooks contra WireMock: firma HMAC verificable y `3xx` como intento fallido |
 
 ### API
@@ -114,7 +115,7 @@ String token = TestEmails.verificationToken(message);   // de identity: lee la p
 La matriz vive en `EndpointAuthorizationMatrixIT` (paquete raíz de los tests) y tiene dos partes:
 
 1. **`MATRIX`**: una fila por endpoint con el método, la ruta tal como la registra Spring MVC (`/api/v1/organizations/{orgId}`) y el código que recibe cada llamante, en este orden: `OWNER`, `ADMIN`, `MEMBER` y `VIEWER` de la organización de la ruta, un usuario autenticado que no es miembro y un anónimo. Un endpoint sin organización en la ruta responde igual a cualquier usuario autenticado.
-2. **`requests()`**: una petición **válida** al endpoint, construida con el `Fixture` del caso. Así el código solo depende de quién llama. Un endpoint que cambia o borra un miembro actúa sobre `fixture.subject()`, un `MEMBER`; uno que añade usa `fixture.newcomerEmail()`.
+2. **`requests()`**: una petición **válida** al endpoint, construida con el `Fixture` del caso. Así el código solo depende de quién llama. Un endpoint que cambia o borra un miembro actúa sobre `fixture.subject()`, un `MEMBER`; uno que opera sobre una invitación usa `fixture.invitation()`, una invitación pendiente de un `VIEWER` y, para aceptar, `fixture.invitationToken()`: el token de una invitación a un email que nadie tiene, así que todo firmante recibe `400` (el éxito está en `InvitationAcceptApiIT`).
 
 Cada caso crea su propia organización con un miembro de cada rol, por SQL y con los tokens emitidos directamente. Así ningún caso depende de otro, aunque borre la organización. Los recursos de fases siguientes (proyectos, monitores) necesitarán ampliar el `Fixture` con uno de cada.
 
@@ -123,6 +124,14 @@ Dos tests lo mantienen al día:
 - `answersEachCallerAsTheMatrixSays` recorre cada fila con cada llamante. Un cambio de permisos que la tabla no refleje rompe el build.
 
 La matriz prueba **quién** puede llamar. Las reglas que dependen del estado (el último `OWNER`, la cuota, `If-Match`) y el IDOR con datos de dos organizaciones siguen en los tests de API de cada recurso.
+
+#### Preparar miembros en un test de integración
+
+Desde OW-038 no hay endpoint que añada un miembro: se entra aceptando una invitación. Un test que necesita una organización con miembros de cada rol los **inserta por SQL** (`INSERT INTO memberships`, como `InvitationKit.memberOf` o `MemberApiIT.memberOf`) y no pasa por la API, para que no dependa de cómo se sumen. Solo los tests de invitaciones recorren el camino entero: invitar, leer el token del email y aceptar.
+
+- Si el test ordena por `createdAt` (`joinedAt`), la membresía insertada lleva la hora de la JVM (`Timestamp.from(Instant.now())`) y no `now()` de la base: la del dueño la escribe la aplicación con su `Clock`, y el reloj del contenedor va por detrás.
+- Una cuenta que va a aceptar una invitación se crea ya verificada (`TestAccounts.registerVerified`), con el email invitado. Si el test necesita una sin verificar, le quita la verificación por SQL después de iniciar sesión: el login la rechazaría antes.
+- Un empate (dos filas con la misma fecha) se fabrica por SQL con un solo `UPDATE`, que usa un solo `now()`.
 
 ### Arquitectura
 

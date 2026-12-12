@@ -1,0 +1,40 @@
+package io.github.ricardoord.opswatch.identity.application;
+
+import static io.github.ricardoord.opswatch.identity.domain.UserBuilder.aUser;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.ricardoord.opswatch.IntegrationTest;
+import io.github.ricardoord.opswatch.identity.UserDirectory;
+import io.github.ricardoord.opswatch.identity.domain.UserRepository;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+/** What other modules ask of the user directory, against PostgreSQL. */
+@IntegrationTest
+class DefaultUserDirectoryIT {
+
+    @Autowired
+    private UserDirectory directory;
+
+    @Autowired
+    private UserRepository users;
+
+    @Test
+    void aVerifiedActiveAccountGivesItsNormalizedEmail() {
+        var user = users.save(
+                aUser().withEmail("  Ana-Verified@Example.com ").verified().build());
+
+        assertThat(directory.verifiedEmailOf(user.id())).contains("ana-verified@example.com");
+    }
+
+    @Test
+    void anUnverifiedDisabledOrUnknownAccountGivesNothing() {
+        var unverified = users.save(aUser().build());
+        var disabled = users.save(aUser().verified().disabled().build());
+
+        assertThat(directory.verifiedEmailOf(unverified.id())).isEmpty();
+        assertThat(directory.verifiedEmailOf(disabled.id())).isEmpty();
+        assertThat(directory.verifiedEmailOf(UUID.randomUUID())).isEmpty();
+    }
+}

@@ -36,6 +36,12 @@ opswatch:
       password-reset-per-ip: 100000/1h
       password-reset-per-email: 100000/1h
       password-reset-confirm-per-ip: 100000/1m
+  organization:
+    invitations:
+      # Todos los tests de invitaciones comparten usuarios y organizaciones sembrados por SQL, y los 20 por hora de
+      # producción se sumarían entre ellos. Los límites reales se prueban en InvitationRateLimitIT, con su propio contexto
+      rate-limit-per-organization: 100000/1h
+      rate-limit-per-user: 100000/1h
   monitoring:
     engine:
       # Sin motor en el contexto compartido: haría peticiones reales por cada monitor que crean los tests (el DNS falso

@@ -16,9 +16,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import java.net.URI;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.Sort;
@@ -30,7 +28,6 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -38,7 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Members of an organization and their roles. Someone who is not a member gets {@code 404}, as for the organization
- * itself.
+ * itself. Members join by accepting an invitation ({@link InvitationController}), not by being added here.
  */
 @RestController
 @RequestMapping("/api/v1/organizations/{orgId}/members")
@@ -102,51 +99,6 @@ class MemberController {
         return PageResponse.from(
                 members.list(user.id(), orgId, page.toPageable(SORTABLE, DEFAULT_SORT, TIE_BREAKER)),
                 MemberResponse::from);
-    }
-
-    @PostMapping
-    @Operation(
-            summary = "Add a member",
-            description = "Someone who already has an account. MEMBER and VIEWER need MEMBER_MANAGE_BASIC; ADMIN and "
-                    + "OWNER, MEMBER_MANAGE_PRIVILEGED")
-    @ApiResponse(responseCode = "201", description = "Added, with its ETag")
-    @ApiResponse(
-            responseCode = "400",
-            description = "Invalid email or role",
-            content =
-                    @Content(
-                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-                            schema = @Schema(implementation = ProblemDetail.class)))
-    @ApiResponse(
-            responseCode = "403",
-            description = "The caller's role cannot give that role",
-            content =
-                    @Content(
-                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-                            schema = @Schema(implementation = ProblemDetail.class)))
-    @ApiResponse(
-            responseCode = "409",
-            description = "The user is already a member",
-            content =
-                    @Content(
-                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-                            schema = @Schema(implementation = ProblemDetail.class)))
-    @ApiResponse(
-            responseCode = "422",
-            description = "The organization has the most members allowed (50)",
-            content =
-                    @Content(
-                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-                            schema = @Schema(implementation = ProblemDetail.class)))
-    ResponseEntity<MemberResponse> add(
-            CurrentUser user, @PathVariable UUID orgId, @Valid @RequestBody AddMemberRequest request) {
-        // Bean Validation has already rejected null fields
-        Member added = members.add(
-                user.id(), orgId, Objects.requireNonNull(request.email()), Objects.requireNonNull(request.role()));
-        return ResponseEntity.created(URI.create("/api/v1/organizations/" + orgId + "/members/"
-                        + added.user().id()))
-                .eTag(ETags.of(added.membership().savedVersion()))
-                .body(MemberResponse.from(added));
     }
 
     @PatchMapping("/{userId}")

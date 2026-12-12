@@ -10,9 +10,7 @@ import io.github.ricardoord.opswatch.organization.domain.MembershipPolicy;
 import io.github.ricardoord.opswatch.organization.domain.MembershipRepository;
 import io.github.ricardoord.opswatch.organization.domain.OrganizationRepository;
 import io.github.ricardoord.opswatch.shared.error.BusinessRuleViolationException;
-import io.github.ricardoord.opswatch.shared.error.ConflictException;
 import io.github.ricardoord.opswatch.shared.error.PermissionDeniedException;
-import io.github.ricardoord.opswatch.shared.error.QuotaExceededException;
 import io.github.ricardoord.opswatch.shared.error.ResourceNotFoundException;
 import io.github.ricardoord.opswatch.shared.web.ETags;
 import java.time.Clock;
@@ -40,7 +38,7 @@ public class MembershipService {
     private final MembershipRepository memberships;
     private final AccessControl access;
     private final UserDirectory users;
-    private final OrganizationLimits limits;
+    private final InvitationService invitations;
     private final Clock clock;
 
     public MembershipService(
@@ -48,13 +46,13 @@ public class MembershipService {
             MembershipRepository memberships,
             AccessControl access,
             UserDirectory users,
-            OrganizationLimits limits,
+            InvitationService invitations,
             Clock clock) {
         this.organizations = organizations;
         this.memberships = memberships;
         this.access = access;
         this.users = users;
-        this.limits = limits;
+        this.invitations = invitations;
         this.clock = clock;
     }
 
@@ -66,33 +64,6 @@ public class MembershipService {
                 users.findAllById(page.map(Membership::userId).getContent());
         // A membership's user always exists: the foreign key deletes the membership with it
         return page.map(membership -> new Member(membership, byId.get(membership.userId())));
-    }
-
-    /**
-     * Adds a user who already has an account. Revealing whether an email is registered to whoever may manage members
-     * is an accepted risk until invitations arrive (T-06).
-     *
-     * @throws PermissionDeniedException if the role to give needs a permission the caller lacks (403)
-     * @throws ResourceNotFoundException if no account has that email (404)
-     * @throws ConflictException if the user is already a member (409)
-     * @throws QuotaExceededException if the organization is full (422)
-     */
-    @Transactional
-    public Member add(UUID actorId, UUID organizationId, String email, Role role) {
-        lockActive(organizationId);
-        // Before looking the email up, so that only members who may add others learn whether it is registered
-        access.require(actorId, organizationId, MembershipPolicy.toManage(role));
-        UserSummary user = users.findByEmail(email)
-                .orElseThrow(() -> new ResourceNotFoundException("user with email", email.strip()));
-        if (memberships.existsById(new Membership.Key(organizationId, user.id()))) {
-            throw new ConflictException("The user is already a member of the organization.");
-        }
-        int limit = limits.membersPerOrganization();
-        if (memberships.countByOrganizationId(organizationId) >= limit) {
-            throw new QuotaExceededException("The organization already has " + limit + " members, the most allowed.");
-        }
-        Membership membership = memberships.saveAndFlush(Membership.of(organizationId, user.id(), role, clock));
-        return new Member(membership, user);
     }
 
     /**
@@ -127,6 +98,8 @@ public class MembershipService {
         ETags.requireMatch(ifMatch, member.savedVersion());
         if (role != null) {
             member.changeRole(role, clock);
+            // What their new role cannot give no longer stands (T-11)
+            invitations.revokeBeyondRole(actorId, organizationId, userId, role);
             // Gives the response its new version
             memberships.flush();
         }
@@ -149,6 +122,8 @@ public class MembershipService {
             access.require(actorId, organizationId, MembershipPolicy.toManage(member.role()));
         }
         memberships.delete(member);
+        // An invitation they made must not outlive their permission to make it (T-11)
+        invitations.revokeBeyondRole(actorId, organizationId, userId, null);
     }
 
     private void lockActive(UUID organizationId) {

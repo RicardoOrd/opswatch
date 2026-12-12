@@ -7,7 +7,7 @@ import io.github.ricardoord.opswatch.identity.domain.UserRepository;
 import io.github.ricardoord.opswatch.identity.domain.UserStatus;
 import io.github.ricardoord.opswatch.identity.security.AccessToken;
 import io.github.ricardoord.opswatch.identity.security.AccessTokenIssuer;
-import io.github.ricardoord.opswatch.identity.security.EmailHash;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Optional;

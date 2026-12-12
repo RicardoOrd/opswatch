@@ -83,7 +83,11 @@ Solo llevan el `userId`: ni el email, ni el token. El registro de eventos guarda
 public record ProjectDeleted(UUID projectId, UUID organizationId, Instant occurredAt, UUID deletedBy) {}
 
 public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
+
+public record InvitationEmailRequested(UUID invitationId) {}
 ```
+
+`InvitationEmailRequested` solo lleva el id de la invitación, por lo mismo que los de `identity`: ni el email ni el token pasan por el registro de eventos. El listener lee la invitación al enviar y genera el token justo antes ([detalle](#organization-emails-de-invitación-ow-038)).
 
 ### Nombres
 
@@ -110,6 +114,7 @@ public record OrganizationDeleted(UUID organizationId, Instant occurredAt) {}
 | `RegistrationAttemptedForExistingAccount` | `identity` (el registro con un email ya registrado, como mucho uno por cuenta y hora) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño del email (OW-037) |
 | `PasswordResetRequested` | `identity` (`POST /auth/password-reset`, solo para una cuenta activa, verificada o no) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el listener emite el token y envía el email; solo lleva el id de la cuenta (OW-047) |
 | `PasswordChanged` | `identity` (el reset de contraseña y `POST /me/password`, dentro de la transacción del cambio) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño de que su contraseña cambió, sin token; un cambio que se deshace no avisa (OW-047) |
+| `InvitationEmailRequested` | `organization` (crear y reenviar una invitación, dentro de la transacción) | `organization` | **Asíncrono, después del commit, con registro** | Ídem: el email sale después del commit y sin hacer esperar a la petición, un SMTP caído deja la publicación `FAILED` para el reintento, y el envío no retiene el bloqueo de la organización (OW-038). Se usa un evento y no una llamada porque el listener es lo que da el commit previo y el reintento |
 | `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
 | `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
 
@@ -206,6 +211,14 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Listeners.** Dos métodos nuevos de `AccountEmailListener`, con las mismas anotaciones que los demás. `on(PasswordResetRequested)` lee la cuenta, termina sin enviar si no existe o no está `ACTIVE`, emite el token `RESET_PASSWORD` con `AccountTokens.issue` (que invalida los anteriores del mismo propósito) y envía el email. `on(PasswordChanged)` envía el aviso, sin token, si la cuenta existe. Si el envío falla, la publicación queda `FAILED` y el reintento vuelve a correr el listener: el reset emite otro token y solo cuenta el último.
 - **Orden de bloqueos.** `AccountTokens.issue` bloquea la fila de `users` y luego actualiza los tokens; `consume` hace lo mismo desde OW-047 (lee de quién es el token sin bloquear, bloquea `users` y entonces gasta el token). Si `consume` gastara primero el token, un reset que coincidiera con una nueva petición de la misma cuenta podría quedar en deadlock con el `issue` del listener.
 - **Cuidado al renombrar:** igual que en OW-037; los métodos nuevos son sobrecargas `on(...)` por tipo de evento.
+
+### `organization`: emails de invitación (OW-038)
+
+- **Publicación.** `InvitationService.create` y `resend` publican `InvitationEmailRequested` dentro de su transacción, con la organización bloqueada. Reenviar, en esa misma transacción, pone `token_hash = NULL` y fija la caducidad nueva: el token del email anterior deja de servir antes de que exista el siguiente.
+- **Listener.** `InvitationEmailListener` (`@ApplicationModuleListener` con `@Transactional(NOT_SUPPORTED)`, como `AccountEmailListener`). Genera el token (`oit_…`) y lo guarda, solo su SHA-256, con un `UPDATE invitations SET token_hash = … WHERE id = … AND pendiente AND expires_at > ahora RETURNING …` que también lee la organización activa. Si no devuelve fila (aceptada, revocada, caducada, de una organización borrada), no envía. Después envía fuera de toda transacción. Si el envío falla, la excepción sube y `EventPublicationRetryJob` lo reintenta con otro token, que sustituye al del intento fallido.
+- **Orden de bloqueos.** El listener solo toca la fila de la invitación y no espera a la organización: el `UPDATE` lee `organizations` sin bloquearla, así que no forma ciclo con crear, reenviar, revocar y aceptar, que toman la organización y luego la invitación.
+- **Cuidado al renombrar:** como en OW-037, la clase y el método del listener forman su `listener_id`.
+- **Pruebas:** `InvitationApiIT` (el email llega con el token, y el token no está en ninguna columna de `invitations` ni en `event_publication`), `InvitationAcceptApiIT` (reenviar mata el token anterior) y `InvitationEmailsTest` (la plantilla).
 
 ## 5. Cuándo usar cada tipo de listener
 

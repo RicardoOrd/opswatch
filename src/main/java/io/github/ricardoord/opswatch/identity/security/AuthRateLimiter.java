@@ -4,6 +4,7 @@ import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.shared.error.RateLimitExceededException;
 import io.github.ricardoord.opswatch.shared.ratelimit.KeyedRateLimiter;
 import io.github.ricardoord.opswatch.shared.ratelimit.RateLimit;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.time.Clock;
