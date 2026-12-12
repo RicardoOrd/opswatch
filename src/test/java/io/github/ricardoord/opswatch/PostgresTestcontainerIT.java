@@ -2,6 +2,10 @@ package io.github.ricardoord.opswatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -28,6 +32,21 @@ class PostgresTestcontainerIT {
         assertThat(containerIds).hasSize(2).doesNotContainNull();
         assertThat(containerIds.get(1)).isEqualTo(containerIds.get(0));
         assertThat(isRunning(containerIds.get(0))).isTrue();
+    }
+
+    @Test
+    void allowsAConnectionPoolForEveryCachedContext() {
+        runner.run(context -> {
+            PostgreSQLContainer postgres = context.getBean(PostgreSQLContainer.class);
+            try (Connection connection = DriverManager.getConnection(
+                            postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                    Statement statement = connection.createStatement();
+                    ResultSet rs = statement.executeQuery("SHOW max_connections")) {
+                assertThat(rs.next()).isTrue();
+                // 32 cached contexts with a pool of up to 10 each, plus room
+                assertThat(Integer.parseInt(rs.getString(1))).isGreaterThanOrEqualTo(350);
+            }
+        });
     }
 
     @Test
