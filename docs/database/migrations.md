@@ -18,15 +18,22 @@ src/main/resources/db/migration/
 ├── V10__notification_create_channels_and_deliveries.sql            (OW-035)
 ├── V11__identity_create_account_tokens.sql                         (OW-037)
 ├── V12__organization_create_invitations.sql                        (OW-038)
-└── V13__notification_create_recipient_confirmations.sql            (OW-046)
+├── V13__notification_create_recipient_confirmations.sql            (OW-046)
+└── V14__notification_add_recipient_opt_out.sql                     (OW-049)
 ```
 
 Son las migraciones reales, en el orden en que se aplicaron. **El número se asigna al implementar cada una**, y por eso las issues nombran la migración sin número. La V12 (OW-038) crea `invitations`: el token solo como `token_hash` (SHA-256, nulo hasta el primer envío), un índice único parcial que permite una sola invitación pendiente por organización y email, un `CHECK` que impide aceptada y revocada a la vez, y los índices de la purga. Es aditiva: no toca otras tablas, y la versión anterior de la aplicación la ignora. La V13 (OW-046) crea `recipient_confirmations` (una confirmación por organización y dirección: la dirección cifrada, buscada por una huella con clave, y el token solo como `token_hash`) y `channel_recipients` (qué canales usan cada confirmación, con `ON DELETE CASCADE` en las dos claves). También es aditiva: no toca `notification_channels`, y la versión anterior de la aplicación la ignora (pero entonces envía a todas las direcciones, como antes de OW-046). Detalles de la V13:
-  - `status` es `PENDING` o `CONFIRMED` (`CHECK`); OW-049 añadirá `OPTED_OUT` con otra migración que cambie ese `CHECK`;
+  - `status` es `PENDING` o `CONFIRMED` (`CHECK`); la V14 (OW-049) lo amplía con `OPTED_OUT`;
   - un `CHECK` exige `confirmed_at` en las `CONFIRMED`, y `token_hash` es nulo mientras no hay un envío en curso;
   - la FK `requested_by` a `users` es `ON DELETE SET NULL`: borrar la cuenta de quien pidió no borra la confirmación;
   - la FK a `organizations` no tiene cascada, como la de `notification_channels`: borrar la organización borra sus confirmaciones desde `ChannelCleanupListener`, no desde la base;
   - **sin relleno de datos:** no copia las direcciones de los canales que ya existen, porque no puede descifrarlas ni calcular su huella (la clave de la huella es configuración de la aplicación, no de la base). Esas direcciones salen con `confirmed: false` hasta que alguien cambia los destinatarios del canal o llama a `recipients/resend`, que crean las filas y piden la confirmación. No hay producción que migrar.
+
+La V14 (OW-049) añade la baja de los destinatarios a `recipient_confirmations`:
+  - la columna `opted_out_at timestamptz`, nula hasta la primera baja (deshacerla la conserva, como rastro);
+  - sustituye `ck_recipient_confirmations_status` por `CHECK (status IN ('PENDING', 'CONFIRMED', 'OPTED_OUT'))` (borra y vuelve a crear la restricción, con el mismo nombre);
+  - un `CHECK` nuevo, `ck_recipient_confirmations_opted_out`, exige `opted_out_at` en las `OPTED_OUT`;
+  - es aditiva: una instancia anterior que conviva durante un despliegue nunca escribe `OPTED_OUT`. No hace falta relleno. Lo que sí puede pasar en esa ventana es que una instancia anterior **lea** una fila `OPTED_OUT`. Si edita un canal con una dirección dada de baja, falla con `500`, porque su enum no conoce el valor. Y como no excluye las bajas de los miembros, puede enviar un aviso a un miembro dado de baja. La ventana dura lo que el despliegue, y se acepta.
 
 - Formato: `V<n>__<módulo>_<descripción_en_snake_case>.sql`.
 - `<n>` es un entero secuencial global. El módulo en el nombre indica quién es el dueño de la migración sin necesidad de abrirla.

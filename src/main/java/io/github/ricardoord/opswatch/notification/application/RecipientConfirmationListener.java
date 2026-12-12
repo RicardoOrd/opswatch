@@ -66,6 +66,7 @@ class RecipientConfirmationListener {
                 organizationName.get(),
                 confirmation.channelName(),
                 confirmation.expiresAt(),
-                token));
+                token,
+                event.confirmationId()));
     }
 }

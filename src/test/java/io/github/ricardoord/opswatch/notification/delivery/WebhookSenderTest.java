@@ -203,7 +203,7 @@ class WebhookSenderTest {
         ChannelConfig.Webhook rebound =
                 new ChannelConfig.Webhook("https://" + PRIVATE_HOST + ":" + receiver.getHttpsPort() + "/hooks", SECRET);
 
-        assertThatThrownBy(() -> sender.send(opened(), rebound))
+        assertThatThrownBy(() -> sender.send(opened(), new SendTarget.Webhook(rebound)))
                 .isInstanceOfSatisfying(
                         DeliveryFailedException.class,
                         ex -> assertThat(ex.reason())
@@ -219,7 +219,7 @@ class WebhookSenderTest {
         ChannelConfig.Webhook plain =
                 new ChannelConfig.Webhook("http://" + HOST + ":" + receiver.getPort() + "/hooks", SECRET);
 
-        assertThatThrownBy(() -> sender.send(opened(), plain))
+        assertThatThrownBy(() -> sender.send(opened(), new SendTarget.Webhook(plain)))
                 .isInstanceOfSatisfying(
                         DeliveryFailedException.class,
                         ex -> assertThat(ex.reason()).isEqualTo("target not allowed"));
@@ -252,7 +252,7 @@ class WebhookSenderTest {
                     new ChannelConfig.Webhook("https://" + HOST + ":" + dripping.port() + "/hooks", SECRET);
             long start = System.nanoTime();
 
-            assertThatThrownBy(() -> sender.send(opened(), target))
+            assertThatThrownBy(() -> sender.send(opened(), new SendTarget.Webhook(target)))
                     .isInstanceOfSatisfying(
                             DeliveryFailedException.class,
                             ex -> assertThat(ex.reason()).isEqualTo(WebhookSender.TIMED_OUT));
@@ -295,8 +295,9 @@ class WebhookSenderTest {
                 clock);
     }
 
-    private ChannelConfig.Webhook webhook(String path) {
-        return new ChannelConfig.Webhook("https://" + HOST + ":" + receiver.getHttpsPort() + path, SECRET);
+    private SendTarget webhook(String path) {
+        return new SendTarget.Webhook(
+                new ChannelConfig.Webhook("https://" + HOST + ":" + receiver.getHttpsPort() + path, SECRET));
     }
 
     private static LoggedRequest onlyRequest() {

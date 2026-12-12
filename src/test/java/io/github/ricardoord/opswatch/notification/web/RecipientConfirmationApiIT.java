@@ -316,6 +316,11 @@ class RecipientConfirmationApiIT {
                 .bodyJson()
                 .extractingPath("$.items[*].email.recipients[*].confirmed")
                 .isEqualTo(List.of(true, true, false, true));
+        // Nobody opted out: every recipient says so
+        assertThat(list)
+                .bodyJson()
+                .extractingPath("$.items[*].email.recipients[*].optedOut")
+                .isEqualTo(List.of(false, false, false, false));
     }
 
     /** What reaches the database and the event registry: no token, no address. */

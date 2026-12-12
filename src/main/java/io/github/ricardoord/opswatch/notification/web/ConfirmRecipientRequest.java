@@ -5,8 +5,9 @@ import jakarta.validation.constraints.Size;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Body of {@code POST /api/v1/notification-recipients/confirm}. Only the shape is validated: whether the token works is
- * always answered with the same {@code 400 invalid-token}. The size limit only keeps huge bodies away from the lookup.
+ * Body of {@code POST /api/v1/notification-recipients/confirm}, {@code unsubscribe} and {@code resubscribe}. Only the
+ * shape is validated: whether the token works is always answered with the same {@code 400 invalid-token}. The size limit
+ * only keeps huge bodies away from the lookup.
  */
 public record ConfirmRecipientRequest(
         @NotBlank @Size(max = MAX_TOKEN_LENGTH) @Nullable String token) {

@@ -18,14 +18,20 @@ import io.github.ricardoord.opswatch.notification.NotificationRows;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfigs;
 import io.github.ricardoord.opswatch.notification.application.ChannelDestination;
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
+import io.github.ricardoord.opswatch.notification.application.DeliverableRecipient;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
 import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
+import io.github.ricardoord.opswatch.notification.application.UnsubscribeLinks;
+import io.github.ricardoord.opswatch.notification.application.UnsubscribeTokens;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 import io.github.ricardoord.opswatch.notification.domain.ClaimedDelivery;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryEventType;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryQueue;
 import io.github.ricardoord.opswatch.notification.domain.NotificationChannelRepository;
+import io.github.ricardoord.opswatch.shared.mail.MailMessage;
 import io.github.ricardoord.opswatch.shared.mail.MailProperties;
+import io.github.ricardoord.opswatch.shared.mail.MailResult;
+import io.github.ricardoord.opswatch.shared.mail.MailTransport;
 import io.github.ricardoord.opswatch.shared.mail.SmtpMailTransport;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
@@ -33,6 +39,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.mail.Address;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.io.IOException;
@@ -42,8 +50,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -118,6 +129,12 @@ class DeliveryWorkerIT {
     private RecipientConfirmations recipientConfirmations;
 
     @Autowired
+    private UnsubscribeLinks unsubscribeLinks;
+
+    @Autowired
+    private UnsubscribeTokens unsubscribeTokens;
+
+    @Autowired
     private IncidentDirectory incidents;
 
     @Autowired
@@ -143,10 +160,16 @@ class DeliveryWorkerIT {
         clearThePast();
         smtp.start();
         rows = new NotificationRows(jdbc);
-        EmailSender sender = new EmailSender(
-                new SmtpMailTransport(mailSender(), new MailProperties("OpsWatch <alerts@opswatch.test>"), clock),
-                new EmailTemplates());
-        worker = new DeliveryWorker(
+        worker = workerOver(smtpTransport());
+    }
+
+    private SmtpMailTransport smtpTransport() {
+        return new SmtpMailTransport(mailSender(), new MailProperties("OpsWatch <alerts@opswatch.test>"), clock);
+    }
+
+    private DeliveryWorker workerOver(MailTransport transport) {
+        EmailSender sender = new EmailSender(transport, new EmailTemplates(), unsubscribeLinks);
+        return new DeliveryWorker(
                 queue,
                 channels,
                 configs,
@@ -326,6 +349,31 @@ class DeliveryWorkerIT {
         assertThat(received.getSubject()).isEqualTo("[OpsWatch] RESOLVED: Payments API");
     }
 
+    /** The test of a channel is a message for each recipient too, with its own opt-out footer and headers. */
+    @Test
+    void theTestOfAChannelIsOneMessageForEachRecipientWithItsOwnOptOut() throws Exception {
+        Fixture fixture = newFixture();
+        String first = "first-" + UUID.randomUUID() + "@example.com";
+        String second = "second-" + UUID.randomUUID() + "@example.com";
+        UUID channel = channelTo(fixture, first, second);
+        confirmRecipientsOf(channel);
+        UUID delivery = UUID.randomUUID();
+        assertThat(queue.addTest(delivery, channel, EPOCH, EPOCH)).isTrue();
+
+        worker.deliver(EPOCH);
+
+        MimeMessage[] received = smtp.getReceivedMessages();
+        assertThat(received).hasSize(2);
+        Map<String, DeliverableRecipient> byAddress = deliverableAmong(fixture, first, second);
+        for (String address : List.of(first, second)) {
+            MimeMessage message = messageTo(received, address);
+            assertThat(message.getSubject()).isEqualTo("[OpsWatch] Test notification: On call");
+            assertThat(toOf(message)).containsExactly(address);
+            assertOptOutOf(message, byAddress.get(address), byAddress.get(address.equals(first) ? second : first));
+        }
+        assertThat(rows.delivery(delivery)).containsEntry("status", "SENT");
+    }
+
     @Test
     void aTestDeliveryIsSentAsAnyOther() throws Exception {
         Fixture fixture = newFixture();
@@ -338,9 +386,12 @@ class DeliveryWorkerIT {
         assertThat(rows.delivery(delivery)).containsEntry("status", "SENT");
     }
 
-    /** One message, to the confirmed address and the verified member, in the order of the channel; not to the pending one. */
+    /**
+     * One message for each deliverable recipient, in the order of the channel and each with its own address in To; none
+     * for the pending one (OW-049).
+     */
     @Test
-    void sendsOnlyToTheConfirmedAddressesAndTheVerifiedMembers() throws Exception {
+    void sendsOneMessageToEachConfirmedAddressAndVerifiedMemberAndNoneToThePendingOne() throws Exception {
         Fixture fixture = newFixture();
         String pending = "pending-" + UUID.randomUUID() + "@example.com";
         String confirmed = "confirmed-" + UUID.randomUUID() + "@example.com";
@@ -353,19 +404,151 @@ class DeliveryWorkerIT {
 
         worker.deliver(EPOCH);
 
-        // GreenMail keeps a copy of the one message in each mailbox it was addressed to
         MimeMessage[] received = smtp.getReceivedMessages();
         assertThat(received)
-                .as("one copy for each deliverable recipient, none for the pending one")
+                .as("one message for each deliverable recipient, none for the pending one")
                 .hasSize(2);
-        for (MimeMessage copy : received) {
-            assertThat(toOf(copy)).containsExactly(member, confirmed);
-            assertThat(copy.getHeader(EmailSender.DELIVERY_HEADER)).containsExactly(delivery.toString());
-            assertThat(copy.getMessageID()).isEqualTo(received[0].getMessageID());
+        for (MimeMessage message : received) {
+            assertThat(toOf(message)).as("nobody sees the others").hasSize(1);
+            assertThat(message.getHeader(EmailSender.DELIVERY_HEADER)).containsExactly(delivery.toString());
         }
         assertThat(smtp.getReceivedMessagesForDomain(pending)).isEmpty();
+        Map<String, DeliverableRecipient> byAddress = deliverableAmong(fixture, member, confirmed);
+        assertThat(byAddress).hasSize(2);
+        for (String address : List.of(member, confirmed)) {
+            MimeMessage message = messageTo(received, address);
+            assertThat(toOf(message)).containsExactly(address);
+            assertOptOutOf(message, byAddress.get(address), byAddress.get(address.equals(member) ? confirmed : member));
+        }
         assertThat(rows.delivery(delivery)).containsEntry("status", "SENT").containsEntry("attempts", 1);
         assertThat(count(DeliveryWorker.SENT)).isOne();
+    }
+
+    /** A member who opted out stays out, as a member still: the opt-out wins over the membership. */
+    @Test
+    void aVerifiedMemberWhoOptedOutReceivesNothingAndTheOthersDo() throws Exception {
+        Fixture fixture = newFixture();
+        String member = memberOf(fixture);
+        String confirmed = "confirmed-" + UUID.randomUUID() + "@example.com";
+        UUID channel = channelTo(fixture, member, confirmed);
+        confirmRecipientsOf(channel);
+        DeliverableRecipient optedOut = deliverableAmong(fixture, member).get(member);
+        recipientConfirmations.unsubscribe(
+                unsubscribeTokens.linkToken(optedOut.confirmationId()), UnsubscribeTokens.Kind.LINK, "198.51.100.1");
+        UUID delivery = UUID.randomUUID();
+        queue.addForIncident(delivery, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+
+        worker.deliver(EPOCH);
+
+        MimeMessage[] received = smtp.getReceivedMessages();
+        assertThat(received).hasSize(1);
+        assertThat(toOf(received[0])).containsExactly(confirmed);
+        assertThat(smtp.getReceivedMessagesForDomain(member)).isEmpty();
+        assertThat(rows.delivery(delivery)).containsEntry("status", "SENT");
+    }
+
+    /**
+     * T-35: after the opt-out, the organization sends the address neither notices nor tests, and another organization
+     * still does. The confirmation emails are those of {@code RecipientOptOutApiIT}.
+     */
+    @Test
+    void anAddressThatOptedOutOfOneOrganizationReceivesNothingFromItAndStillReceivesFromAnother() throws Exception {
+        Fixture left = newFixture();
+        Fixture stayed = newFixture();
+        String address = "shared-" + UUID.randomUUID() + "@example.com";
+        UUID leftChannel = channelTo(left, address);
+        UUID stayedChannel = channelTo(stayed, address);
+        confirmRecipientsOf(leftChannel);
+        confirmRecipientsOf(stayedChannel);
+        DeliverableRecipient optedOut = deliverableAmong(left, address).get(address);
+        recipientConfirmations.unsubscribe(
+                unsubscribeTokens.linkToken(optedOut.confirmationId()), UnsubscribeTokens.Kind.LINK, "198.51.100.1");
+        UUID leftNotice = UUID.randomUUID();
+        UUID leftTest = UUID.randomUUID();
+        queue.addForIncident(leftNotice, leftChannel, left.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+        assertThat(queue.addTest(leftTest, leftChannel, EPOCH, EPOCH)).isTrue();
+        UUID stayedNotice = UUID.randomUUID();
+        UUID stayedTest = UUID.randomUUID();
+        queue.addForIncident(
+                stayedNotice, stayedChannel, stayed.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+        assertThat(queue.addTest(stayedTest, stayedChannel, EPOCH, EPOCH)).isTrue();
+
+        worker.deliver(EPOCH);
+
+        for (UUID delivery : List.of(leftNotice, leftTest)) {
+            assertThat(rows.delivery(delivery)).containsEntry("last_error", "no confirmed recipients");
+        }
+        for (UUID delivery : List.of(stayedNotice, stayedTest)) {
+            assertThat(rows.delivery(delivery)).containsEntry("status", "SENT");
+        }
+        MimeMessage[] received = smtp.getReceivedMessages();
+        assertThat(received).hasSize(2);
+        DeliverableRecipient still = deliverableAmong(stayed, address).get(address);
+        for (MimeMessage message : received) {
+            assertThat(toOf(message)).containsExactly(address);
+            assertThat(textOf(message))
+                    .contains(unsubscribeTokens.linkToken(still.confirmationId()))
+                    .doesNotContain(unsubscribeTokens.linkToken(optedOut.confirmationId()));
+        }
+    }
+
+    /** The server takes one message and refuses the other: the delivery is sent, and nobody receives it twice. */
+    @Test
+    void ifTheServerTakesOneMessageAndRefusesTheOtherTheDeliveryIsSentAndNotRetried() throws Exception {
+        Fixture fixture = newFixture();
+        String refused = "refused-" + UUID.randomUUID() + "@example.com";
+        String taken = "taken-" + UUID.randomUUID() + "@example.com";
+        UUID channel = channelTo(fixture, refused, taken);
+        confirmRecipientsOf(channel);
+        UUID delivery = UUID.randomUUID();
+        queue.addForIncident(delivery, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+        worker = workerOver(new FailingFor(smtpTransport(), refused));
+
+        assertThat(worker.deliver(EPOCH)).isOne();
+
+        assertThat(rows.delivery(delivery))
+                .containsEntry("status", "SENT")
+                .containsEntry("attempts", 1)
+                .containsEntry("last_error", null);
+        MimeMessage[] received = smtp.getReceivedMessages();
+        assertThat(received).hasSize(1);
+        assertThat(toOf(received[0])).containsExactly(taken);
+        assertThat(count(DeliveryWorker.SENT)).isOne();
+        assertThat(count(DeliveryWorker.RETRY)).isZero();
+        assertThat(worker.deliver(EPOCH.plus(Duration.ofDays(1))))
+                .as("no retry")
+                .isZero();
+        assertThat(smtp.getReceivedMessages()).hasSize(1);
+    }
+
+    /** If the server takes none, the delivery is retried, and the retry sends to everyone. */
+    @Test
+    void ifTheServerTakesNoMessageTheDeliveryIsRetriedAndTheRetrySendsToEveryone() throws Exception {
+        Fixture fixture = newFixture();
+        String first = "first-" + UUID.randomUUID() + "@example.com";
+        String second = "second-" + UUID.randomUUID() + "@example.com";
+        UUID channel = channelTo(fixture, first, second);
+        confirmRecipientsOf(channel);
+        UUID delivery = UUID.randomUUID();
+        queue.addForIncident(delivery, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+        FailingFor failing = new FailingFor(smtpTransport(), first, second);
+        worker = workerOver(failing);
+
+        worker.deliver(EPOCH);
+
+        assertThat(rows.delivery(delivery))
+                .containsEntry("status", "PENDING")
+                .containsEntry("attempts", 1)
+                .containsEntry("last_error", "SMTP server rejected the message or a recipient");
+        assertThat(smtp.getReceivedMessages()).isEmpty();
+        assertThat(count(DeliveryWorker.RETRY)).isOne();
+
+        failing.refuse = Set.of();
+        clock.advance(Duration.ofSeconds(30));
+        worker.deliver(clock.instant());
+
+        assertThat(rows.delivery(delivery)).containsEntry("status", "SENT").containsEntry("attempts", 2);
+        assertThat(smtp.getReceivedMessages()).hasSize(2);
     }
 
     /** No retries, and not as the last attempt: the first one is the only one. */
@@ -606,6 +789,87 @@ class DeliveryWorkerIT {
                 WHERE organization_id = ? AND user_id = (SELECT id FROM users WHERE email = ?)""", fixture.organization(), memberEmail);
     }
 
+    private Map<String, DeliverableRecipient> deliverableAmong(Fixture fixture, String... addresses) {
+        Map<String, DeliverableRecipient> found = new HashMap<>();
+        for (DeliverableRecipient recipient :
+                recipientConfirmations.deliverable(fixture.organization(), List.of(addresses))) {
+            found.put(recipient.address(), recipient);
+        }
+        return found;
+    }
+
+    private static MimeMessage messageTo(MimeMessage[] received, String address) throws MessagingException {
+        for (MimeMessage message : received) {
+            if (toOf(message).contains(address)) {
+                return message;
+            }
+        }
+        throw new AssertionError("No message to the address");
+    }
+
+    /** The footer and the headers of the message are those of its own confirmation, and not of the other one. */
+    private void assertOptOutOf(MimeMessage message, DeliverableRecipient own, DeliverableRecipient other)
+            throws Exception {
+        String ownLink = unsubscribeTokens.linkToken(own.confirmationId());
+        String body = textOf(message);
+        assertThat(body).contains(ownLink).doesNotContain(unsubscribeTokens.linkToken(other.confirmationId()));
+        assertThat(message.getHeader("List-Unsubscribe"))
+                .containsExactly("<http://localhost/api/v1/notification-recipients/one-click-unsubscribe?token="
+                        + unsubscribeTokens.oneClickToken(own.confirmationId()) + ">");
+        assertThat(message.getHeader("List-Unsubscribe-Post")).containsExactly("List-Unsubscribe=One-Click");
+        assertThat(body).doesNotContain("ouc_");
+    }
+
+    /** The text and the HTML of the message, to look for what they carry. */
+    private static String textOf(Part part) throws MessagingException, IOException {
+        if (part.isMimeType("multipart/*")) {
+            StringBuilder text = new StringBuilder();
+            Multipart multipart = (Multipart) part.getContent();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                text.append(textOf(multipart.getBodyPart(i)));
+            }
+            return text.toString();
+        }
+        return part.isMimeType("text/*") ? (String) part.getContent() : "";
+    }
+
+    /**
+     * The transport of the test: the real one, except that the messages to some addresses are not sent and come back
+     * refused, as a server that rejects a recipient does.
+     */
+    private static final class FailingFor implements MailTransport {
+
+        private final MailTransport real;
+        Set<String> refuse;
+
+        FailingFor(MailTransport real, String... addresses) {
+            this.real = real;
+            this.refuse = Set.of(addresses);
+        }
+
+        @Override
+        public void send(MailMessage message) {
+            real.send(message);
+        }
+
+        @Override
+        public List<MailResult> sendEach(List<MailMessage> messages) {
+            List<MailMessage> toSend = messages.stream()
+                    .filter(message -> !refuse.contains(message.to().getFirst()))
+                    .toList();
+            List<MailResult> sent = real.sendEach(toSend);
+            List<MailResult> results = new ArrayList<>();
+            int next = 0;
+            for (MailMessage message : messages) {
+                results.add(
+                        refuse.contains(message.to().getFirst())
+                                ? MailResult.failed("SMTP server rejected the message or a recipient")
+                                : sent.get(next++));
+            }
+            return results;
+        }
+    }
+
     private static List<String> toOf(MimeMessage message) throws MessagingException {
         List<String> addresses = new ArrayList<>();
         for (Address address : message.getRecipients(Message.RecipientType.TO)) {
@@ -659,6 +923,9 @@ class DeliveryWorkerIT {
         Properties properties = new Properties();
         properties.setProperty("mail.smtp.connectiontimeout", "5000");
         properties.setProperty("mail.smtp.timeout", "10000");
+        // Without these two Jakarta Mail resolves the host name, which takes seconds per email on this machine
+        properties.setProperty("mail.smtp.localhost", "localhost");
+        properties.setProperty("mail.from", "alerts@opswatch.test");
         mail.setJavaMailProperties(properties);
         return mail;
     }

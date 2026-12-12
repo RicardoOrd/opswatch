@@ -94,6 +94,25 @@ class DeploymentGuardrailsTest {
     }
 
     @Test
+    void acceptsNoApiBaseUrlOrAnHttpsOne() {
+        production()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues("springdoc.swagger-ui.enabled=false", "opswatch.api.base-url=")
+                .run(context -> assertThat(context).hasNotFailed());
+        production()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues(
+                        "springdoc.swagger-ui.enabled=false", "opswatch.api.base-url=https://api.example.com")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    void requiresAnHttpsApiBaseUrlWhenItIsSet() {
+        // RFC 8058: the mail provider calls the URL of List-Unsubscribe, which carries a token
+        assertFailsWith("opswatch.api.base-url must be an https URL", "opswatch.api.base-url=http://api.example.com");
+    }
+
+    @Test
     void requiresAnHttpsIssuer() {
         assertFailsWith(
                 "opswatch.security.jwt.issuer must be an https URL",

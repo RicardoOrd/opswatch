@@ -4,6 +4,7 @@ import io.github.ricardoord.opswatch.incident.IncidentDirectory;
 import io.github.ricardoord.opswatch.incident.IncidentSummary;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfig;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfigs;
+import io.github.ricardoord.opswatch.notification.application.DeliverableRecipient;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
 import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
@@ -20,7 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,10 +48,10 @@ import org.springframework.transaction.support.TransactionOperations;
  * delivery is sent again. A disabled channel sends nothing: its delivery is {@code FAILED} at once.
  *
  * <p>An email channel sends only to the addresses that are deliverable when it sends ({@link
- * RecipientConfirmations#deliverable}): confirmed, or of a member of the organization with a verified email. The
- * others are left out of the message, in the order of the channel. If none is, the delivery is {@code FAILED} at once,
- * without an attempt to send and without retries, as for a disabled channel. The test of a channel goes through the same
- * check.
+ * RecipientConfirmations#deliverable}): with a confirmation that did not opt out, and confirmed or of a member of the
+ * organization with a verified email. The others are left out of the message, in the order of the channel. If none is,
+ * the delivery is {@code FAILED} at once, without an attempt to send and without retries, as for a disabled channel.
+ * The test of a channel goes through the same check.
  */
 @Component
 @ConditionalOnBooleanProperty(name = "opswatch.notification.delivery.enabled", matchIfMissing = true)
@@ -164,11 +164,11 @@ class DeliveryWorker {
             failed(delivery, channel.type(), CHANNEL_DISABLED, true);
             return;
         }
-        @Nullable ChannelConfig toSend;
+        @Nullable SendTarget toSend;
         try {
             ChannelSender sender = Objects.requireNonNull(senders.get(channel.type()));
             // Read inside the try: a failure reading the database is an internal error and is retried, never a send
-            toSend = deliverableConfig(channel);
+            toSend = target(channel);
             if (toSend != null) {
                 sender.send(notice(delivery, channel), toSend);
             }
@@ -198,26 +198,28 @@ class DeliveryWorker {
     }
 
     /**
-     * What the channel sends, right before sending: its configuration with only the recipients that are deliverable now.
+     * What the channel sends to, right before sending: for an email channel, only the recipients that are deliverable
+     * now, in its own order, each with its confirmation.
      *
      * @return {@code null} if it is an email channel with none
      */
-    private @Nullable ChannelConfig deliverableConfig(NotificationChannel channel) {
+    private @Nullable SendTarget target(NotificationChannel channel) {
         ChannelConfig config = configs.unseal(channel);
-        if (!(config instanceof ChannelConfig.Email email)) {
-            return config;
-        }
-        Set<String> deliverable = recipients.deliverable(channel.organizationId(), email.recipients());
-        List<String> kept =
-                email.recipients().stream().filter(deliverable::contains).toList();
-        if (kept.isEmpty()) {
-            return null;
-        }
-        int left = email.recipients().size() - kept.size();
-        if (left > 0) {
-            log.atDebug().log("Channel {} leaves out {} recipients that are not deliverable", channel.id(), left);
-        }
-        return new ChannelConfig.Email(kept);
+        return switch (config) {
+            case ChannelConfig.Webhook webhook -> new SendTarget.Webhook(webhook);
+            case ChannelConfig.Email email -> {
+                List<DeliverableRecipient> kept = recipients.deliverable(channel.organizationId(), email.recipients());
+                if (kept.isEmpty()) {
+                    yield null;
+                }
+                int left = email.recipients().size() - kept.size();
+                if (left > 0) {
+                    log.atDebug().log(
+                            "Channel {} leaves out {} recipients that are not deliverable", channel.id(), left);
+                }
+                yield new SendTarget.Email(kept);
+            }
+        };
     }
 
     private Notice notice(ClaimedDelivery delivery, NotificationChannel channel) {

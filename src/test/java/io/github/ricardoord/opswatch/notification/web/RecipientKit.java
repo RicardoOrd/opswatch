@@ -145,6 +145,47 @@ final class RecipientKit {
                 .exchange();
     }
 
+    /** Public: the opt-out with the token of the footer. */
+    MvcTestResult unsubscribe(String token) {
+        return postToken("unsubscribe", token);
+    }
+
+    /** Public: undoes the opt-out. */
+    MvcTestResult resubscribe(String token) {
+        return postToken("resubscribe", token);
+    }
+
+    /** Public: what the mail provider does with {@code List-Unsubscribe}, with the body RFC 8058 asks for. */
+    MvcTestResult oneClick(String token) {
+        return mvc.post()
+                .uri("/api/v1/notification-recipients/one-click-unsubscribe?token=" + token)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .formField("List-Unsubscribe", "One-Click")
+                .exchange();
+    }
+
+    /** What the mail provider does with the URL of {@code List-Unsubscribe}, as it finds it in the header. */
+    MvcTestResult oneClickAt(java.net.URI url) {
+        return mvc.post()
+                .uri(url.getRawPath() + "?" + url.getRawQuery())
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .formField("List-Unsubscribe", "One-Click")
+                .exchange();
+    }
+
+    private MvcTestResult postToken(String action, String token) {
+        return mvc.post()
+                .uri("/api/v1/notification-recipients/" + action)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"token\": \"%s\"}".formatted(token))
+                .exchange();
+    }
+
+    /** Whether the recipients of the channel opted out, in the order of the response. */
+    List<Boolean> optedOut(MvcTestResult channel) {
+        return JsonPath.read(content(channel), "$.email.recipients[*].optedOut");
+    }
+
     /** Whether notices go to each recipient of the channel, in the order of the response. */
     List<Boolean> confirmed(MvcTestResult channel) {
         return JsonPath.read(content(channel), "$.email.recipients[*].confirmed");
@@ -156,6 +197,15 @@ final class RecipientKit {
                 .atMost(Duration.ofSeconds(15))
                 .until(() -> TestMailServer.messagesTo(address, SUBJECT).size() >= nth);
         return TestEmails.recipientToken(
+                TestMailServer.messagesTo(address, SUBJECT).get(nth - 1));
+    }
+
+    /** The opt-out token ({@code ous_}) of the footer of the n-th confirmation email (from 1) that arrived at the address. */
+    String awaitUnsubscribeToken(String address, int nth) {
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(15))
+                .until(() -> TestMailServer.messagesTo(address, SUBJECT).size() >= nth);
+        return TestEmails.unsubscribeToken(
                 TestMailServer.messagesTo(address, SUBJECT).get(nth - 1));
     }
 

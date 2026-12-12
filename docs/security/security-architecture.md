@@ -248,6 +248,8 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/organizations/{orgId}/invitations` y `POST /api/v1/invitations/{id}/resend` | 20/hora y 20/hora, compartidos entre los dos | organización y usuario (OW-038, T-35) |
 | Crear un canal de email, cambiar sus destinatarios y `POST /api/v1/notification-channels/{id}/recipients/resend` (peticiones de confirmación) | 20/hora y 20/hora, compartidos entre los tres, y una petición por dirección y organización cada 24 h | organización y usuario, contados en la base (OW-046, T-35). Sin cupo, crear y cambiar guardan el canal igual; `resend` da `429` si no cabe ninguna |
 | `POST /api/v1/notification-recipients/confirm` | 10/min | IP (OW-046) |
+| `POST /api/v1/notification-recipients/unsubscribe` y `…/resubscribe` | 10/min, compartidos entre los dos | IP (OW-049) |
+| `POST /api/v1/notification-recipients/one-click-unsubscribe` | 60/min | IP (OW-049): lo hace el servidor del proveedor de correo, desde pocas IP compartidas por muchos lectores |
 | Resto de la API autenticada | 300/min (Fase 5) | usuario |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |
 

@@ -81,6 +81,12 @@ public class DeploymentGuardrails implements SmartInitializingSingleton {
             violations.add("opswatch.web.base-url must be an https URL when it is set");
         }
 
+        // The URL of List-Unsubscribe is called by the mail provider and carries a token: RFC 8058 requires https
+        String apiBaseUrl = environment.getProperty("opswatch.api.base-url", "");
+        if (StringUtils.hasText(apiBaseUrl) && !apiBaseUrl.startsWith("https://")) {
+            violations.add("opswatch.api.base-url must be an https URL when it is set");
+        }
+
         // The rate limits key on the client address. With "framework" any client could choose it in X-Forwarded-For,
         // and with Tomcat's default proxies any private address could, including every other container of the host
         String forwardHeaders = environment.getProperty("server.forward-headers-strategy", "");

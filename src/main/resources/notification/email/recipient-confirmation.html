@@ -25,8 +25,25 @@
     Or <a th:href="${confirmUrl}" href="#">confirm in the web client</a>.
 </p>
 <p style="margin-top: 24px; font-size: 12px; color: #59636e;">
-    If you do not want these notices, ignore this email: nothing is sent to this address and nothing else happens. Do
-    not share the token with anyone.
+    If you do not want these notices, ignore this email: nothing is sent to this address and nothing else happens.
+</p>
+<p style="margin: 24px 0 16px; font-size: 12px; color: #59636e;">
+    To stop every email that OpsWatch sends to this address for the organization
+    "<span th:text="${organizationName}">Acme</span>" (notices, tests and requests to confirm), opt out with this
+    token:
+</p>
+<p style="margin: 0 0 16px; font-family: Consolas, Menlo, monospace; font-size: 12px; color: #59636e;"><code th:text="${unsubscribeToken}">ous_…</code></p>
+<p style="margin: 0 0 16px; font-size: 12px; color: #59636e;">
+    To opt out with the API, send it in the body of <code>POST /api/v1/notification-recipients/unsubscribe</code>:
+    <code>{"token": "…"}</code>.
+</p>
+<p style="margin: 0 0 16px; font-size: 12px; color: #59636e;" th:if="${unsubscribeUrl != null}">
+    Or <a th:href="${unsubscribeUrl}" href="#">opt out in the web client</a>.
+</p>
+<p style="margin: 0 0 16px; font-size: 12px; color: #59636e;">
+    The opt-out holds until you undo it with the same token, in the body of
+    <code>POST /api/v1/notification-recipients/resubscribe</code><span th:if="${unsubscribeUrl != null}"> or with the
+    same link</span>. Do not share the tokens with anyone.
 </p>
 </body>
 </html>

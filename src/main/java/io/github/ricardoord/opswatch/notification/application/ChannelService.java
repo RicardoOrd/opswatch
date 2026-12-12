@@ -130,7 +130,7 @@ public class ChannelService {
             channels.save(channel);
             // Assigns the version for the ETag of the response
             channels.flush();
-            return new ChannelView(channel, config, true, askForRecipients(userId, channel, config));
+            return viewOf(channel, config, true, askForRecipients(userId, channel, config));
         });
     }
 
@@ -149,11 +149,8 @@ public class ChannelService {
             }
         }
         // Once for the whole page: the members and the confirmations of the organization, not one query per channel
-        Set<String> deliverable = recipients.deliverable(organizationId, addresses);
-        return page.map(channel -> {
-            ChannelConfig config = unsealed.get(channel.id());
-            return new ChannelView(channel, config, false, deliverableOf(config, deliverable));
-        });
+        RecipientConfirmations.Standing standing = recipients.standing(organizationId, addresses);
+        return page.map(channel -> viewOf(channel, unsealed.get(channel.id()), false, standing));
     }
 
     /** @throws ResourceNotFoundException if it is missing, or the user is not a member of its organization (404) */
@@ -219,12 +216,12 @@ public class ChannelService {
             }
             // The advisory lock of the organization, then the rows of the confirmations; the row of the channel last,
             // at the flush
-            Set<String> deliverable = recipientsChanged
+            RecipientConfirmations.Standing standing = recipientsChanged
                     ? askForRecipients(userId, channel, config)
-                    : deliverableOf(channel.organizationId(), config);
+                    : standingOf(channel.organizationId(), config);
             // Fails here on a concurrent change (@Version), and gives the response its new version
             channels.flush();
-            return new ChannelView(channel, config, false, deliverable);
+            return viewOf(channel, config, false, standing);
         });
     }
 
@@ -243,7 +240,7 @@ public class ChannelService {
             ChannelConfig rotated = new ChannelConfig.Webhook(webhook.url(), secrets.next());
             channel.reconfigure(configs.seal(channel.id(), rotated), clock);
             channels.flush();
-            return new ChannelView(channel, rotated, true, Set.of());
+            return new ChannelView(channel, rotated, true, Set.of(), Set.of());
         });
     }
 
@@ -335,32 +332,47 @@ public class ChannelService {
 
     private ChannelView view(NotificationChannel channel) {
         ChannelConfig config = configs.unseal(channel);
-        return new ChannelView(channel, config, false, deliverableOf(channel.organizationId(), config));
+        return viewOf(channel, config, false, standingOf(channel.organizationId(), config));
     }
 
     /** Points the channel at the confirmation of each recipient and asks for the ones that need it. */
-    private Set<String> askForRecipients(UUID userId, NotificationChannel channel, ChannelConfig config) {
+    private RecipientConfirmations.Standing askForRecipients(
+            UUID userId, NotificationChannel channel, ChannelConfig config) {
         if (!(config instanceof ChannelConfig.Email email)) {
-            return Set.of();
+            return RecipientConfirmations.Standing.NONE;
         }
         recipients.sync(channel.organizationId(), channel.id(), email.recipients(), userId);
-        return deliverableOf(channel.organizationId(), config);
+        return standingOf(channel.organizationId(), config);
     }
 
-    private Set<String> deliverableOf(UUID organizationId, ChannelConfig config) {
+    private RecipientConfirmations.Standing standingOf(UUID organizationId, ChannelConfig config) {
         return config instanceof ChannelConfig.Email email
-                ? recipients.deliverable(organizationId, email.recipients())
-                : Set.of();
+                ? recipients.standing(organizationId, email.recipients())
+                : RecipientConfirmations.Standing.NONE;
     }
 
-    /** Of the recipients of this channel, the ones in {@code deliverable}, which can come from other channels too. */
-    private static Set<String> deliverableOf(ChannelConfig config, Set<String> deliverable) {
+    /**
+     * Of the recipients of this channel, the ones that are deliverable and the ones that opted out in {@code standing},
+     * which can come from other channels too.
+     */
+    private static ChannelView viewOf(
+            NotificationChannel channel,
+            ChannelConfig config,
+            boolean showSecret,
+            RecipientConfirmations.Standing standing) {
         if (!(config instanceof ChannelConfig.Email email)) {
-            return Set.of();
+            return new ChannelView(channel, config, showSecret, Set.of(), Set.of());
         }
         Set<String> own = new HashSet<>(email.recipients());
-        own.retainAll(deliverable);
-        return own;
+        Set<String> deliverable = new HashSet<>();
+        for (DeliverableRecipient recipient : standing.deliverable()) {
+            if (own.contains(recipient.address())) {
+                deliverable.add(recipient.address());
+            }
+        }
+        Set<String> optedOut = new HashSet<>(standing.optedOut());
+        optedOut.retainAll(own);
+        return new ChannelView(channel, config, showSecret, deliverable, optedOut);
     }
 
     private static void requireEmail(ChannelType type) {

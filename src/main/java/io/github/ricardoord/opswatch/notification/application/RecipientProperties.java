@@ -17,6 +17,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param rateLimitPerUser the same per user who asks: with several organizations a user would otherwise multiply the
  *     limit of one
  * @param confirmPerIp attempts to confirm per client address (the endpoint is public)
+ * @param unsubscribePerIp attempts to opt out or to undo it, with the token of the footer, per client address; one limit
+ *     for both endpoints (they are public)
+ * @param oneClickPerIp attempts of the one-click opt-out ({@code List-Unsubscribe}) per client address. Higher than the
+ *     others: the mail provider makes that request, from a few addresses shared by many of its users, and a low limit
+ *     would lose legitimate opt-outs. The tokens have 256 bits of HMAC, so the limit curbs abuse, not guessing
  */
 @ConfigurationProperties("opswatch.notification.recipients")
 public record RecipientProperties(
@@ -24,7 +29,9 @@ public record RecipientProperties(
         @DefaultValue("24h") Duration requestInterval,
         @DefaultValue("20/1h") RateLimit rateLimitPerOrganization,
         @DefaultValue("20/1h") RateLimit rateLimitPerUser,
-        @DefaultValue("10/1m") RateLimit confirmPerIp) {
+        @DefaultValue("10/1m") RateLimit confirmPerIp,
+        @DefaultValue("10/1m") RateLimit unsubscribePerIp,
+        @DefaultValue("60/1m") RateLimit oneClickPerIp) {
 
     public RecipientProperties {
         if (ttl.isNegative() || ttl.isZero()) {

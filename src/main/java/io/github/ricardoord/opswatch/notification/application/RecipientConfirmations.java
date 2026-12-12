@@ -4,6 +4,7 @@ import io.github.ricardoord.opswatch.notification.domain.ConfirmationStatus;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmation;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository.Attached;
+import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository.Known;
 import io.github.ricardoord.opswatch.notification.domain.RecipientConfirmationRepository.Requests;
 import io.github.ricardoord.opswatch.organization.OrganizationDirectory;
 import io.github.ricardoord.opswatch.shared.crypto.Fingerprints;
@@ -42,9 +43,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Whether an address of an email channel agreed to receive the notices (T-35). A channel only sends to an address whose
- * confirmation is {@code CONFIRMED}, or that now belongs to a member of the organization with a verified email; the
- * members are worked out every time and never stored, so a member who leaves stops receiving at once.
+ * Whether an address of an email channel agreed to receive the notices (T-35). A channel only sends to an address that
+ * has a confirmation, is not {@code OPTED_OUT}, and is {@code CONFIRMED} or now belongs to a member of the organization
+ * with a verified email; the members are worked out every time and never stored, so a member who leaves stops receiving
+ * at once. An address that opted out ({@link #unsubscribe}) receives nothing from the organization until its owner
+ * undoes it ({@link #resubscribe}), a member's included.
  *
  * <p>There is one confirmation per organization and address, shared by every channel of the organization. The address
  * is sealed with {@link SecretCipher} and found by a keyed fingerprint ({@link Fingerprints}).
@@ -86,7 +89,10 @@ public class RecipientConfirmations {
     private final ApplicationEventPublisher events;
     private final IdGenerator ids;
     private final Clock clock;
+    private final UnsubscribeTokens unsubscribeTokens;
     private final KeyedRateLimiter confirmPerIp;
+    private final KeyedRateLimiter unsubscribePerIp;
+    private final KeyedRateLimiter oneClickPerIp;
 
     RecipientConfirmations(
             RecipientConfirmationRepository confirmations,
@@ -97,7 +103,8 @@ public class RecipientConfirmations {
             RecipientProperties properties,
             ApplicationEventPublisher events,
             IdGenerator ids,
-            Clock clock) {
+            Clock clock,
+            UnsubscribeTokens unsubscribeTokens) {
         this.confirmations = confirmations;
         this.organizations = organizations;
         this.fingerprints = fingerprints;
@@ -107,7 +114,10 @@ public class RecipientConfirmations {
         this.events = events;
         this.ids = ids;
         this.clock = clock;
+        this.unsubscribeTokens = unsubscribeTokens;
         this.confirmPerIp = new KeyedRateLimiter(properties.confirmPerIp(), clock);
+        this.unsubscribePerIp = new KeyedRateLimiter(properties.unsubscribePerIp(), clock);
+        this.oneClickPerIp = new KeyedRateLimiter(properties.oneClickPerIp(), clock);
     }
 
     /**
@@ -214,33 +224,48 @@ public class RecipientConfirmations {
     }
 
     /**
-     * Which of {@code addresses} are confirmed or belong to a member of the organization with a verified email, now: the
-     * only ones a channel may send to. One query for the members and one for the confirmations, whatever the number of
-     * addresses. A list of channels asks once for all of theirs.
+     * Which of {@code addresses} a channel may send to now, with the id of each one's confirmation (the notice carries
+     * the opt-out token that comes from it). One that has a confirmation, is not opted out, and is confirmed or belongs to
+     * a member of the organization with a verified email. An address without a confirmation is not deliverable, a
+     * member's included: there would be no token to opt out with. One query for the members and one for the
+     * confirmations, whatever the number of addresses. A list of channels asks once for all of theirs.
      *
      * @param addresses normalized
+     * @return in the order of {@code addresses}, without repetitions
      */
-    public Set<String> deliverable(UUID organizationId, Collection<String> addresses) {
+    public List<DeliverableRecipient> deliverable(UUID organizationId, Collection<String> addresses) {
+        return standing(organizationId, addresses).deliverable();
+    }
+
+    /** What {@link #deliverable} finds and which of the addresses opted out, from the same two queries. */
+    Standing standing(UUID organizationId, Collection<String> addresses) {
         if (addresses.isEmpty()) {
-            return Set.of();
+            return Standing.NONE;
         }
         Set<String> members = organizations.verifiedMemberEmails(organizationId);
-        Set<String> deliverable = new LinkedHashSet<>();
-        Map<String, String> byFingerprint = new HashMap<>();
+        Set<String> distinct = new LinkedHashSet<>(addresses);
         List<byte[]> toLookUp = new ArrayList<>();
-        for (String address : addresses) {
-            if (members.contains(address)) {
-                deliverable.add(address);
-            } else {
-                byte[] fingerprint = fingerprints.of(FINGERPRINT_PURPOSE, address);
-                byFingerprint.put(HexFormat.of().formatHex(fingerprint), address);
-                toLookUp.add(fingerprint);
+        Map<String, String> fingerprintOf = new HashMap<>();
+        for (String address : distinct) {
+            byte[] fingerprint = fingerprints.of(FINGERPRINT_PURPOSE, address);
+            fingerprintOf.put(address, HexFormat.of().formatHex(fingerprint));
+            toLookUp.add(fingerprint);
+        }
+        Map<String, Known> known = confirmations.deliverableAmong(organizationId, toLookUp);
+        List<DeliverableRecipient> deliverable = new ArrayList<>();
+        Set<String> optedOut = new LinkedHashSet<>();
+        for (String address : distinct) {
+            Known row = known.get(fingerprintOf.get(address));
+            if (row == null) {
+                continue;
+            }
+            if (row.status() == ConfirmationStatus.OPTED_OUT) {
+                optedOut.add(address);
+            } else if (row.status() == ConfirmationStatus.CONFIRMED || members.contains(address)) {
+                deliverable.add(new DeliverableRecipient(address, row.id()));
             }
         }
-        for (String fingerprint : confirmations.confirmedAmong(organizationId, toLookUp)) {
-            deliverable.add(byFingerprint.get(fingerprint));
-        }
-        return Set.copyOf(deliverable);
+        return new Standing(List.copyOf(deliverable), Set.copyOf(optedOut));
     }
 
     /**
@@ -271,6 +296,77 @@ public class RecipientConfirmations {
                 .addKeyValue("confirmation.id", confirmed.get().id())
                 .addKeyValue("client.address", clientAddress)
                 .log("Recipient confirmed");
+    }
+
+    /**
+     * Opts the address of the confirmation out: from then on the organization sends it nothing (notices, tests or
+     * confirmation requests) until its owner undoes it. Idempotent: repeating it answers alike and logs nothing. Public,
+     * so it is limited by client address first, with its own limit for the one-click request.
+     *
+     * @param token as sent. {@code ous_} for {@link UnsubscribeTokens.Kind#LINK} and {@code ouc_} for {@link
+     *     UnsubscribeTokens.Kind#ONE_CLICK}: the other kind of token is rejected like a malformed one
+     * @param clientAddress for the rate limit and the security log
+     * @throws InvalidRecipientTokenException for every token that cannot be used (400)
+     * @throws RateLimitExceededException if the address tried too many times (429)
+     */
+    public void unsubscribe(String token, UnsubscribeTokens.Kind kind, String clientAddress) {
+        KeyedRateLimiter limiter = kind == UnsubscribeTokens.Kind.ONE_CLICK ? oneClickPerIp : unsubscribePerIp;
+        limiter.consume(ClientAddressKey.of(clientAddress), () -> logRateLimitedByAddress(clientAddress));
+        UUID id = verified(token, kind, clientAddress);
+        Optional<RecipientConfirmation> optedOut = confirmations.optOut(id, now());
+        if (optedOut.isEmpty()) {
+            // Nothing changed: either there is no such confirmation, or it was already opted out
+            if (confirmations.find(id).isEmpty()) {
+                throw unsubscribeFailed("unknown", clientAddress);
+            }
+            return;
+        }
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "notification.recipient.unsubscribed")
+                .addKeyValue("event.reason", kind == UnsubscribeTokens.Kind.ONE_CLICK ? "one-click" : "link")
+                .addKeyValue("organization.id", optedOut.get().organizationId())
+                .addKeyValue("confirmation.id", id)
+                .addKeyValue("client.address", clientAddress)
+                .log("Recipient opted out");
+    }
+
+    /**
+     * Undoes the opt-out: the address goes back to confirmed, which is what following the token of the footer says. Only
+     * an address that was opted out changes: any other answers alike and stays as it is, so the token does not confirm an
+     * address that never opted out. Only {@code ous_} works.
+     *
+     * @param token as sent
+     * @param clientAddress for the rate limit and the security log
+     * @throws InvalidRecipientTokenException for every token that cannot be used (400)
+     * @throws RateLimitExceededException if the address tried too many times (429)
+     */
+    public void resubscribe(String token, String clientAddress) {
+        unsubscribePerIp.consume(ClientAddressKey.of(clientAddress), () -> logRateLimitedByAddress(clientAddress));
+        UUID id = verified(token, UnsubscribeTokens.Kind.LINK, clientAddress);
+        Optional<RecipientConfirmation> optedIn = confirmations.optIn(id, now());
+        if (optedIn.isEmpty()) {
+            if (confirmations.find(id).isEmpty()) {
+                throw unsubscribeFailed("unknown", clientAddress);
+            }
+            return;
+        }
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "notification.recipient.resubscribed")
+                .addKeyValue("organization.id", optedIn.get().organizationId())
+                .addKeyValue("confirmation.id", id)
+                .addKeyValue("client.address", clientAddress)
+                .log("Recipient opt-out undone");
+    }
+
+    /** The confirmation the token belongs to, checking its shape and signature before anything reaches the database. */
+    private UUID verified(String token, UnsubscribeTokens.Kind kind, String clientAddress) {
+        return switch (unsubscribeTokens.verify(token, kind)) {
+            case UnsubscribeTokens.Verification.Valid valid -> valid.confirmationId();
+            case UnsubscribeTokens.Verification.Invalid invalid ->
+                throw unsubscribeFailed(invalid.reason(), clientAddress);
+        };
     }
 
     /**
@@ -329,6 +425,15 @@ public class RecipientConfirmations {
     }
 
     /**
+     * @param deliverable in the order asked
+     * @param optedOut the addresses that opted out of the organization
+     */
+    record Standing(List<DeliverableRecipient> deliverable, Set<String> optedOut) {
+
+        static final Standing NONE = new Standing(List.of(), Set.of());
+    }
+
+    /**
      * @param requested confirmations asked for now
      * @param notRequested addresses that needed a request and did not fit in the budget
      * @param retryAfter when the budget has room again; only if nothing at all was asked for
@@ -382,6 +487,16 @@ public class RecipientConfirmations {
                 .addKeyValue("client.address", clientAddress)
                 .log("Recipient confirmation token rejected");
         return ex;
+    }
+
+    private static InvalidRecipientTokenException unsubscribeFailed(String reason, String clientAddress) {
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "notification.recipient.unsubscribe_failed")
+                .addKeyValue("event.reason", reason)
+                .addKeyValue("client.address", clientAddress)
+                .log("Recipient opt-out token rejected");
+        return new InvalidRecipientTokenException(reason);
     }
 
     /** PostgreSQL keeps microseconds: truncating makes what is written match what a later read returns. */
