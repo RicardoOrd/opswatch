@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037. OW-039, OW-037, OW-047 y OW-038 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046. OW-039, OW-037, OW-047 y OW-038 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1106,7 +1106,7 @@ Decisiones de Ricardo en el refinamiento (2026-10-05):
 
 ## v0.5.0 — Endurecimiento de seguridad
 
-Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-040 → OW-041 → OW-048 → OW-042. La lista de contraseñas comunes (OW-039) va primero porque la validan el registro y el reset. La infraestructura de emails de cuenta de OW-037 la reutilizan el reset (OW-047), las invitaciones (OW-038) y la confirmación de destinatarios (OW-046). El audit log (OW-040) llega después, para registrar las acciones de esas tres desde el principio. La revisión completa (OW-042) cierra la fase sobre todo lo construido.
+Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-042. La lista de contraseñas comunes (OW-039) va primero porque la validan el registro y el reset. La infraestructura de emails de cuenta de OW-037 la reutilizan el reset (OW-047), las invitaciones (OW-038) y la confirmación de destinatarios (OW-046). El audit log (OW-040) llega después, para registrar las acciones de esas tres desde el principio. La revisión completa (OW-042) cierra la fase sobre todo lo construido.
 
 Refinada el 2026-10-12 contra lo que dejó construido la v0.4.0:
 - el envío de emails vive en `notification.delivery` (`EmailSender`: Spring Mail, timeouts de SMTP y una clasificación de errores que nunca nombra destinatarios), y solo existe con `opswatch.notification.delivery.enabled`. Ni `identity` ni `organization` pueden depender de `notification`;
@@ -1338,6 +1338,36 @@ Huecos y contradicciones corregidos:
 - **Security considerations:** cierra T-35: OpsWatch solo envía avisos a quien los aceptó, y el único email que recibe una dirección sin confirmar es la confirmación, limitada. La huella con clave permite buscar sin descifrar y no es un diccionario de emails.
 - **Dependencies:** OW-037 (`shared.mail` y tokens), OW-035 y OW-036.
 - **Definition of Done:** catálogo de endpoints, modelo de dominio y threat model (T-35 con riesgo residual bajo).
+
+### OW-049 · Baja de un destinatario de los avisos por email
+`feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+
+- **Context:** sale del plan de OW-046 (decisión de Ricardo del 2026-12-11). Con OW-046, un destinatario externo solo recibe avisos después de confirmar su dirección, pero una vez confirmada no puede dejar de recibirlos sin pedírselo a la organización. Además, cada aviso sale en un solo mensaje con todos los destinatarios en `To` (`EmailSender`), así que cada uno ve las direcciones de los demás y no hay forma de poner un enlace distinto para cada persona.
+- **Objective:** quien recibe avisos de una organización puede darse de baja desde el propio email, sin cuenta ni contraseña. Desde ese momento, esa organización no le envía nada más (ni avisos, ni pruebas, ni confirmaciones) hasta que la propia persona deshaga la baja.
+- **Tasks:**
+  - [ ] Un mensaje por destinatario, en avisos y pruebas. La entrega sigue siendo una sola y queda `SENT` si sale al menos uno. El fallo de un destinatario se registra sin nombrarlo, igual que hoy.
+  - [ ] Token de baja `ous_` por confirmación, **derivado, sin guardarlo**: lleva el id de la confirmación más un HMAC con la clave de huellas de OW-046 y un propósito propio. Se puede volver a calcular al enviar cada aviso, no caduca y solo sirve para darse de baja o deshacerla.
+  - [ ] `POST /api/v1/notification-recipients/unsubscribe` y `POST /api/v1/notification-recipients/resubscribe`, con `{ "token": "…" }` → `204`. **Públicos**, con límite por IP. Son idempotentes, y un token inválido da `400 invalid-token`.
+  - [ ] Estado `OPTED_OUT` en `recipient_confirmations`. Una dirección dada de baja no es entregable aunque sea de un miembro, y no recibe peticiones de confirmación de esa organización. Deshacer la baja la devuelve a `CONFIRMED`. La purga de huérfanas no borra las bajas: si las borrara, quitar y volver a añadir la dirección reabriría los envíos.
+  - [ ] En cada aviso y cada prueba, el pie explica la baja y enlaza con `<base-url>/notification-recipients/unsubscribe#token=…`. Además, `List-Unsubscribe` y `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) apuntan a un endpoint que acepta el `POST` de un clic. Ese token viaja en la URL, pero solo sirve para darse de baja.
+  - [ ] La API del canal muestra cada destinatario dado de baja, enmascarado, con su estado. `resend` no lo toca.
+- **Acceptance Criteria:**
+  - quien se da de baja no recibe más avisos, pruebas ni confirmaciones de esa organización, y sí de otras;
+  - deshacer la baja con el mismo token se los devuelve;
+  - quitar y volver a añadir la dirección no reabre los envíos;
+  - cada destinatario recibe su propio mensaje, sin ver a los demás.
+- **Testing:**
+  - IT contra GreenMail:
+    - un mensaje por destinatario, cada uno con su token;
+    - la baja y la vuelta;
+    - una baja que sobrevive a quitar y volver a añadir la dirección;
+    - un miembro dado de baja;
+    - el `POST` de un clic de RFC 8058;
+    - el límite por IP.
+  - Unitarios: el token derivado (forma, verificación, propósito distinto del de la huella).
+- **Security considerations:** completa T-35, porque quien recibe puede cortar los envíos por su cuenta. El token de baja no da acceso a nada más, así que llevarlo en la URL del `List-Unsubscribe` es aceptable. Un mensaje por destinatario deja de mostrar las direcciones de los demás.
+- **Dependencies:** OW-046.
+- **Definition of Done:** catálogo de endpoints, modelo de dominio, threat model (T-35) y la guía de los avisos por email.
 
 ### OW-040 · Audit log de acciones sensibles
 `feature` `security` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
