@@ -1,5 +1,5 @@
 -- Audit log of the sensitive actions of an organization (audit module, OW-040, T-07): who did what, to what and when.
--- Written in the transaction of the action (a revoked action leaves nothing; an entry that cannot be written fails the
+-- Written in the transaction of the action (an action that rolls back leaves nothing; an entry that cannot be written fails the
 -- action) and never edited: the only delete is the purge by age (data-retention.md, 365 days).
 -- Additive: an instance of an earlier version that lives next to this one during a deployment does not know the table.
 CREATE TABLE audit_log_entries (
