@@ -21,12 +21,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
-import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -166,11 +164,11 @@ class DeliveryWorker {
             failed(delivery, channel.type(), CHANNEL_DISABLED, true);
             return;
         }
-        @Nullable ChannelConfig toSend;
+        @Nullable SendTarget toSend;
         try {
             ChannelSender sender = Objects.requireNonNull(senders.get(channel.type()));
             // Read inside the try: a failure reading the database is an internal error and is retried, never a send
-            toSend = deliverableConfig(channel);
+            toSend = target(channel);
             if (toSend != null) {
                 sender.send(notice(delivery, channel), toSend);
             }
@@ -200,29 +198,28 @@ class DeliveryWorker {
     }
 
     /**
-     * What the channel sends, right before sending: its configuration with only the recipients that are deliverable now,
-     * in its own order.
+     * What the channel sends to, right before sending: for an email channel, only the recipients that are deliverable
+     * now, in its own order, each with its confirmation.
      *
      * @return {@code null} if it is an email channel with none
      */
-    private @Nullable ChannelConfig deliverableConfig(NotificationChannel channel) {
+    private @Nullable SendTarget target(NotificationChannel channel) {
         ChannelConfig config = configs.unseal(channel);
-        if (!(config instanceof ChannelConfig.Email email)) {
-            return config;
-        }
-        Set<String> deliverable = recipients.deliverable(channel.organizationId(), email.recipients()).stream()
-                .map(DeliverableRecipient::address)
-                .collect(Collectors.toSet());
-        List<String> kept =
-                email.recipients().stream().filter(deliverable::contains).toList();
-        if (kept.isEmpty()) {
-            return null;
-        }
-        int left = email.recipients().size() - kept.size();
-        if (left > 0) {
-            log.atDebug().log("Channel {} leaves out {} recipients that are not deliverable", channel.id(), left);
-        }
-        return new ChannelConfig.Email(kept);
+        return switch (config) {
+            case ChannelConfig.Webhook webhook -> new SendTarget.Webhook(webhook);
+            case ChannelConfig.Email email -> {
+                List<DeliverableRecipient> kept = recipients.deliverable(channel.organizationId(), email.recipients());
+                if (kept.isEmpty()) {
+                    yield null;
+                }
+                int left = email.recipients().size() - kept.size();
+                if (left > 0) {
+                    log.atDebug().log(
+                            "Channel {} leaves out {} recipients that are not deliverable", channel.id(), left);
+                }
+                yield new SendTarget.Email(kept);
+            }
+        };
     }
 
     private Notice notice(ClaimedDelivery delivery, NotificationChannel channel) {

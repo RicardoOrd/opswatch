@@ -1,6 +1,5 @@
 package io.github.ricardoord.opswatch.notification.delivery;
 
-import io.github.ricardoord.opswatch.notification.application.ChannelConfig;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 
 /**
@@ -14,8 +13,8 @@ public interface ChannelSender {
     /**
      * Never inside a transaction: it does I/O with a third party, bounded by timeouts.
      *
-     * @param config of a channel of {@link #type()}
+     * @param target of a channel of {@link #type()}
      * @throws DeliveryFailedException if this attempt failed and a later one may succeed
      */
-    void send(Notice notice, ChannelConfig config);
+    void send(Notice notice, SendTarget target);
 }

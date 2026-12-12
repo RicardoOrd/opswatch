@@ -95,6 +95,33 @@ class RecipientOptOutApiIT {
         assertThat(TestEmails.html(message)).contains(token);
     }
 
+    /** What a mail provider does: it reads the header, and posts to the URL it finds, with the body of RFC 8058. */
+    @Test
+    void theConfirmationEmailCarriesTheListUnsubscribeHeadersAndTheUrlOptsOutForReal() throws Exception {
+        Organization org = kit.organization();
+        String external = RecipientKit.address();
+        String channel = kit.createdEmailChannel(org.owner(), org.id(), "Guardia", external);
+        kit.awaitToken(external, 1);
+        var message = TestMailServer.messagesTo(external, RecipientKit.SUBJECT).get(0);
+        UUID id = idOf(org.id(), external);
+
+        String header = message.getHeader("List-Unsubscribe")[0];
+
+        // application-test.yml sets opswatch.api.base-url to http://localhost
+        assertThat(header)
+                .isEqualTo("<http://localhost" + ONE_CLICK_URI + "?token=" + unsubscribeTokens.oneClickToken(id) + ">");
+        assertThat(message.getHeader("List-Unsubscribe-Post")).containsExactly("List-Unsubscribe=One-Click");
+        // The one-click token travels in the URL only: the body has the one of the footer
+        assertThat(TestEmails.text(message)).doesNotContain("ouc_");
+        assertThat(TestEmails.html(message)).doesNotContain("ouc_");
+        java.net.URI url = java.net.URI.create(header.substring(1, header.length() - 1));
+
+        assertThat(kit.oneClickAt(url)).hasStatus(204);
+
+        assertThat(kit.optedOut(kit.get(org.owner(), channel))).containsExactly(true);
+        assertThat(rowOf(org.id(), external)).containsEntry("status", "OPTED_OUT");
+    }
+
     @Test
     void optingOutWithTheTokenOfTheFooterStopsTheAddressAndIsIdempotent() {
         Organization org = kit.organization();

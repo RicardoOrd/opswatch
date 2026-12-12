@@ -26,6 +26,10 @@ spring:
       "[mail.from]": alerts@opswatch.test
 
 opswatch:
+  api:
+    # La dirección pública de la API, para List-Unsubscribe de los emails (RFC 8058): con ella los avisos llevan la
+    # cabecera y se ve en Mailpit. Sin ella, los emails solo llevan el pie de baja
+    base-url: http://localhost:8080
   security:
     jwt:
       issuer: http://localhost:8080

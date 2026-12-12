@@ -65,7 +65,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 ### `notification`
 
 - **Es dueño de:** `notification_channels`, `notification_deliveries`, `recipient_confirmations` y `channel_recipients`.
-- **Hace:** CRUD de canales (email y webhook), creación de entregas a partir de eventos de incidentes, envío con reintentos y backoff, firma HMAC de webhooks y la confirmación de los destinatarios de los canales de email (OW-046): pedirla, enviarla, confirmarla, purgar las que nadie usa y decidir, antes de cada envío, a qué direcciones se puede enviar.
+- **Hace:** CRUD de canales (email y webhook), creación de entregas a partir de eventos de incidentes, envío con reintentos y backoff, firma HMAC de webhooks y la confirmación de los destinatarios de los canales de email (OW-046): pedirla, enviarla, confirmarla, purgar las que nadie usa y decidir, antes de cada envío, a qué direcciones se puede enviar; y su baja (OW-049): los tokens `ous_` y `ouc_` (`UnsubscribeTokens`), `OPTED_OUT` y un mensaje por destinatario.
 - **Publica:** `RecipientConfirmationRequested`, interno: no es API de otros módulos.
 - **Escucha:** `IncidentOpened` e `IncidentResolved`, y `RecipientConfirmationRequested`, su propio evento: el listener (`RecipientConfirmationListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción ([eventos](events.md)).
 - **Usa:** `AccessControl`, `ProjectDirectory` y `OrganizationDirectory` de `organization`, `TargetPolicy` de `egress`, `IncidentDirectory` de `incident`, y de `shared`, `shared.mail` para enviar, `shared.crypto.Fingerprints` para buscar direcciones sin descifrarlas y `shared.ratelimit.ClientAddressKey` para el límite por IP de `confirm`.

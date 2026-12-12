@@ -164,6 +164,15 @@ final class RecipientKit {
                 .exchange();
     }
 
+    /** What the mail provider does with the URL of {@code List-Unsubscribe}, as it finds it in the header. */
+    MvcTestResult oneClickAt(java.net.URI url) {
+        return mvc.post()
+                .uri(url.getRawPath() + "?" + url.getRawQuery())
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .formField("List-Unsubscribe", "One-Click")
+                .exchange();
+    }
+
     private MvcTestResult postToken(String action, String token) {
         return mvc.post()
                 .uri("/api/v1/notification-recipients/" + action)

@@ -35,19 +35,16 @@ class RecipientConfirmationListener {
     private final RecipientConfirmations confirmations;
     private final OrganizationDirectory organizations;
     private final RecipientConfirmationEmails emails;
-    private final UnsubscribeTokens unsubscribeTokens;
     private final MailTransport mail;
 
     RecipientConfirmationListener(
             RecipientConfirmations confirmations,
             OrganizationDirectory organizations,
             RecipientConfirmationEmails emails,
-            UnsubscribeTokens unsubscribeTokens,
             MailTransport mail) {
         this.confirmations = confirmations;
         this.organizations = organizations;
         this.emails = emails;
-        this.unsubscribeTokens = unsubscribeTokens;
         this.mail = mail;
     }
 
@@ -70,6 +67,6 @@ class RecipientConfirmationListener {
                 confirmation.channelName(),
                 confirmation.expiresAt(),
                 token,
-                unsubscribeTokens.linkToken(event.confirmationId())));
+                event.confirmationId()));
     }
 }

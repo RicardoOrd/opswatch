@@ -72,7 +72,7 @@ public class UnsubscribeTokens {
 
     private final Fingerprints fingerprints;
 
-    UnsubscribeTokens(Fingerprints fingerprints) {
+    public UnsubscribeTokens(Fingerprints fingerprints) {
         this.fingerprints = fingerprints;
     }
 

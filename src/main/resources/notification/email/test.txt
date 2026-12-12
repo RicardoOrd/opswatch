@@ -3,3 +3,20 @@ Test notification
 Someone asked OpsWatch to test the channel [(${channelName})]. If you are reading this, it works: the incidents it covers will be announced here.
 
 Delivery [(${deliveryId})]
+
+To stop every email that OpsWatch sends to this address for this organization (notices, tests and requests to confirm), opt out with this token:
+
+[(${unsubscribeToken})]
+
+To opt out with the API, send it in the body:
+
+POST /api/v1/notification-recipients/unsubscribe
+{"token": "[(${unsubscribeToken})]"}
+[# th:if="${unsubscribeUrl != null}"]
+Or open this link, which does the same in the web client:
+
+[(${unsubscribeUrl})]
+[/]
+The opt-out holds until you undo it with the same token, in the body of POST /api/v1/notification-recipients/resubscribe[# th:if="${unsubscribeUrl != null}"] or with the same link[/].
+
+Do not share the token with anyone.

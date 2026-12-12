@@ -17,6 +17,10 @@ logging:
     # destinatario: los tests que comprueban que un log no lleva el email lo verían como una fuga de la aplicación
     com.icegreen.greenmail: WARN
 opswatch:
+  api:
+    # Con ella, los emails llevan List-Unsubscribe (OW-049) sin que un test cree un contexto nuevo por una propiedad.
+    # El caso sin ella se prueba en unitarios
+    base-url: http://localhost
   security:
     password:
       # bcrypt barato: los tests no miden la resistencia del hash y el coste 12 los haría lentos.

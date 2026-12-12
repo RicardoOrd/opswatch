@@ -70,9 +70,9 @@ class WebhookSender implements ChannelSender, AutoCloseable {
     }
 
     @Override
-    public void send(Notice notice, ChannelConfig config) {
-        if (!(config instanceof ChannelConfig.Webhook webhook)) {
-            throw new IllegalArgumentException("Not the configuration of a webhook channel: " + config);
+    public void send(Notice notice, SendTarget target) {
+        if (!(target instanceof SendTarget.Webhook(ChannelConfig.Webhook webhook))) {
+            throw new IllegalArgumentException("Not the target of a webhook channel: " + target);
         }
         byte[] body = WebhookPayloads.of(notice);
         HttpPost request = new HttpPost(URI.create(webhook.url()));

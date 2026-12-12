@@ -44,6 +44,7 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Webhooks firmados con HMAC-SHA256 y marca de tiempo, sin redirects, con la política SSRF en cada envío y un plazo de 5 s; guía de verificación para los receptores (OW-043) | **Implemented** |
 | Rechazo de contraseñas comunes al registrarse y al cambiarla: 46 146 de una lista pública de filtraciones, dentro del jar y sin distinguir mayúsculas (OW-039) | **Implemented** |
 | Los canales de email solo envían a direcciones que confirmaron que quieren los avisos o a miembros de la organización con el email verificado; la dirección se guarda cifrada y se busca por una huella con clave (OW-046) | **Implemented** |
+| Baja de los destinatarios de los avisos por email: desde el propio email, sin cuenta, con un token para darse de baja y deshacerla y otro, solo de baja, para el clic de `List-Unsubscribe` (RFC 8058); un mensaje por destinatario y las bajas se guardan como lista de supresión (OW-049, v0.5.0 en curso) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
 **Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).

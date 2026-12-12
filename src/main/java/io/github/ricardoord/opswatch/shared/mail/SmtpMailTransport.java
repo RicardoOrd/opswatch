@@ -11,9 +11,12 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.mail.MailAuthenticationException;
@@ -47,6 +50,45 @@ public class SmtpMailTransport implements MailTransport {
 
     @Override
     public void send(MailMessage message) {
+        MimeMessage mime = mimeOf(message);
+        try {
+            this.mail.send(mime);
+        } catch (MailException ex) {
+            throw new MailSendException(reasonOf(ex), ex);
+        }
+    }
+
+    @Override
+    public List<MailResult> sendEach(List<MailMessage> messages) {
+        if (messages.isEmpty()) {
+            return List.of();
+        }
+        // All built before the first send: an error of ours (IllegalStateException) must not leave half of them sent
+        MimeMessage[] mimes = messages.stream().map(this::mimeOf).toArray(MimeMessage[]::new);
+        MailResult[] results = new MailResult[mimes.length];
+        try {
+            // One connection for all of them: JavaMailSender opens the transport once and sends in order
+            this.mail.send(mimes);
+            Arrays.fill(results, MailResult.sent());
+        } catch (org.springframework.mail.MailSendException ex) {
+            Map<Object, Exception> failed = ex.getFailedMessages();
+            if (failed.isEmpty()) {
+                // Not the failure of a message, such as the end of the connection: which ones got through is unknown
+                Arrays.fill(results, MailResult.failed(reasonOf(ex)));
+            } else {
+                for (int i = 0; i < mimes.length; i++) {
+                    Exception failure = failed.get(mimes[i]);
+                    results[i] = failure == null ? MailResult.sent() : MailResult.failed(reasonOf(failure));
+                }
+            }
+        } catch (MailException ex) {
+            // The authentication, or the preparation of a message: nothing was sent
+            Arrays.fill(results, MailResult.failed(reasonOf(ex)));
+        }
+        return List.of(results);
+    }
+
+    private MimeMessage mimeOf(MailMessage message) {
         MimeMessage mime = this.mail.createMimeMessage();
         try {
             boolean multipart = message.html() != null;
@@ -67,15 +109,11 @@ public class SmtpMailTransport implements MailTransport {
         } catch (MessagingException ex) {
             throw new IllegalStateException("The email \"" + message.subject() + "\" could not be built", ex);
         }
-        try {
-            this.mail.send(mime);
-        } catch (MailException ex) {
-            throw new MailSendException(reasonOf(ex), ex);
-        }
+        return mime;
     }
 
-    /** What went wrong, from the exceptions under the one of Spring Mail. */
-    public static String reasonOf(MailException failure) {
+    /** What went wrong, from an exception of Spring Mail and the ones under it: the same reasons for any of them. */
+    public static String reasonOf(Throwable failure) {
         if (failure instanceof MailAuthenticationException) {
             return "SMTP authentication failed";
         }
@@ -88,7 +126,7 @@ public class SmtpMailTransport implements MailTransport {
             if (!seen.add(current)) {
                 continue;
             }
-            reason = reasonOf(current);
+            reason = classify(current);
             if (current.getCause() != null) {
                 pending.add(current.getCause());
             }
@@ -102,7 +140,7 @@ public class SmtpMailTransport implements MailTransport {
         return reason != null ? reason : "SMTP send failed";
     }
 
-    private static @Nullable String reasonOf(Throwable failure) {
+    private static @Nullable String classify(Throwable failure) {
         return switch (failure) {
             case AuthenticationFailedException _ -> "SMTP authentication failed";
             case SocketTimeoutException _ -> "SMTP server timed out";
