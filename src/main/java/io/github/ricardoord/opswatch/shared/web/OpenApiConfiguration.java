@@ -27,5 +27,7 @@ public class OpenApiConfiguration {
         SpringDocUtils.getConfig().addRequestWrapperToIgnore(PageQuery.class);
         // Read from limit and cursor by CursorQueryArgumentResolver; each list documents those two itself
         SpringDocUtils.getConfig().addRequestWrapperToIgnore(CursorQuery.class);
+        // The same two, with the id of the row in the cursor, read by KeysetQueryArgumentResolver
+        SpringDocUtils.getConfig().addRequestWrapperToIgnore(KeysetQuery.class);
     }
 }

@@ -1,5 +1,11 @@
 package io.github.ricardoord.opswatch.audit.domain;
 
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
 /**
  * The closed catalog of what the audit log records. The database only checks the shape of {@code action}
  * ({@code ^[a-z]+\.[a-z_]+$}); what exists is decided here, so a new action needs no migration. Every action has one
@@ -26,12 +32,20 @@ public enum AuditAction {
     RECIPIENT_OPTED_OUT("recipient.opted_out", "recipient"),
     RECIPIENT_OPTED_IN("recipient.opted_in", "recipient");
 
+    private static final Map<String, AuditAction> BY_VALUE =
+            Arrays.stream(values()).collect(Collectors.toUnmodifiableMap(AuditAction::value, Function.identity()));
+
     private final String value;
     private final String targetType;
 
     AuditAction(String value, String targetType) {
         this.value = value;
         this.targetType = targetType;
+    }
+
+    /** @return the action stored as {@code value}, or empty if the catalog has no such action */
+    public static Optional<AuditAction> of(String value) {
+        return Optional.ofNullable(BY_VALUE.get(value));
     }
 
     /** As stored in {@code audit_log_entries.action}. */

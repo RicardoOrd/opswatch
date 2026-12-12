@@ -115,6 +115,7 @@ class EndpointAuthorizationMatrixIT {
             POST   /api/v1/notification-recipients/resubscribe              204 204 204 204 204 204
             POST   /api/v1/notification-recipients/one-click-unsubscribe    204 204 204 204 204 204
             GET    /api/v1/notification-channels/{channelId}/deliveries     200 200 200 403 404 401
+            GET    /api/v1/organizations/{orgId}/audit-log                  200 200 403 403 404 401
             """;
 
     private static final Pattern ROW = Pattern.compile("(GET|POST|PATCH|DELETE)\\s+(\\S+)((?:\\s+\\d{3}){6})");
@@ -453,6 +454,9 @@ class EndpointAuthorizationMatrixIT {
                 "GET /api/v1/notification-channels/{channelId}/deliveries",
                 (mvc, fixture) ->
                         mvc.get().uri("/api/v1/notification-channels/{channelId}/deliveries", fixture.channel()));
+        requests.put(
+                "GET /api/v1/organizations/{orgId}/audit-log",
+                (mvc, fixture) -> mvc.get().uri("/api/v1/organizations/{orgId}/audit-log", fixture.organization()));
         return requests;
     }
 

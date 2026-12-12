@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.ricardoord.opswatch.PostgresTestcontainer;
 import io.github.ricardoord.opswatch.TestEncryptionKeys;
+import io.github.ricardoord.opswatch.identity.UserDirectory;
 import io.github.ricardoord.opswatch.notification.RecipientConfirmed;
+import io.github.ricardoord.opswatch.organization.AccessControl;
 import io.github.ricardoord.opswatch.organization.MemberRoleChanged;
 import io.github.ricardoord.opswatch.organization.OrganizationRenamed;
 import io.github.ricardoord.opswatch.organization.Role;
@@ -23,6 +25,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.modulith.test.Scenario;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.IllegalTransactionStateException;
 
 /**
@@ -35,6 +38,13 @@ import org.springframework.transaction.IllegalTransactionStateException;
 @Import({PostgresTestcontainer.class, TestEncryptionKeys.class})
 @ActiveProfiles("test")
 class AuditModuleIT {
+
+    /** What {@code AuditLogQueries} needs; nothing here reads the log. */
+    @MockitoBean
+    private AccessControl access;
+
+    @MockitoBean
+    private UserDirectory users;
 
     @Autowired
     private JdbcTemplate jdbc;

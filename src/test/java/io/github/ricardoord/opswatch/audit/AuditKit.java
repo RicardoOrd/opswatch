@@ -14,6 +14,7 @@ import java.io.UnsupportedEncodingException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -305,6 +306,36 @@ public final class AuditKit {
     }
 
     // The entries
+
+    /** {@code GET} of the audit log of the organization; {@code query} is the raw query string, without the {@code ?}. */
+    public MvcTestResult auditLog(Caller caller, UUID organization, String query) {
+        return exchange(
+                caller,
+                mvc.get()
+                        .uri("/api/v1/organizations/" + organization + "/audit-log"
+                                + (query.isEmpty() ? "" : "?" + query)));
+    }
+
+    /**
+     * Writes a row of the table directly, for what a test needs at a given instant or in a given amount. The target is
+     * a random id of the kind the action has.
+     */
+    public UUID entry(UUID organization, Instant occurredAt, UUID id, String action, @Nullable UUID actor) {
+        UUID target = UUID.randomUUID();
+        jdbc.update(
+                """
+                INSERT INTO audit_log_entries (id, organization_id, occurred_at, actor_user_id, action, target_type, target_id,
+                                               details, request_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '{}', NULL)""",
+                id,
+                organization,
+                OffsetDateTime.ofInstant(occurredAt, ZoneOffset.UTC),
+                actor,
+                action,
+                action.substring(0, action.indexOf('.')),
+                target);
+        return id;
+    }
 
     /** The entries of the organization, oldest first, those of one instant in the order they were written. */
     public List<Row> entries(UUID organization) {

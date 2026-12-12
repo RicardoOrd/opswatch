@@ -31,7 +31,8 @@ public class CursorQueryArgumentResolver implements HandlerMethodArgumentResolve
         return new CursorQuery(limit(webRequest.getParameter("limit")), after);
     }
 
-    private static int limit(@Nullable String value) {
+    /** The {@code limit} parameter, or the default; shared with {@link KeysetQueryArgumentResolver}. */
+    static int limit(@Nullable String value) {
         if (value == null) {
             return CursorQuery.DEFAULT_LIMIT;
         }
