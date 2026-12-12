@@ -10,6 +10,7 @@ import io.github.ricardoord.opswatch.shared.web.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -265,6 +266,54 @@ class ChannelController {
                             schema = @Schema(implementation = ProblemDetail.class)))
     void delete(CurrentUser user, @PathVariable UUID channelId) {
         channels.delete(user.id(), channelId);
+    }
+
+    @PostMapping("/notification-channels/{channelId}/recipients/resend")
+    @Operation(
+            summary = "Ask the recipients of an email channel to confirm again",
+            description = "Needs CHANNEL_WRITE in its organization. Asks for the confirmation of the addresses that are"
+                    + " still pending, do not belong to a member of the organization and were not asked for in the last"
+                    + " 24 hours. The emails go out after the response. Creating a channel and changing its recipients"
+                    + " ask the same way, and they share the budget (20 per hour per organization and 20 per hour per"
+                    + " user)")
+    @ApiResponse(responseCode = "202", description = "Accepted, with no body. There may have been nothing to ask for")
+    @ApiResponse(
+            responseCode = "403",
+            description = "The caller's role does not allow it",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "404",
+            description = "It does not exist or the caller is not a member of its organization",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "409",
+            description = "It is not an email channel",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "429",
+            description = "There are addresses to ask for and the budget of the organization or of the caller has run"
+                    + " out; see Retry-After",
+            headers =
+                    @Header(
+                            name = HttpHeaders.RETRY_AFTER,
+                            description = "Seconds until there is room in the budget",
+                            schema = @Schema(type = "integer")),
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    ResponseEntity<Void> resendRecipients(CurrentUser user, @PathVariable UUID channelId) {
+        channels.resendConfirmations(user.id(), channelId);
+        return ResponseEntity.accepted().build();
     }
 
     @PostMapping("/notification-channels/{channelId}/rotate-secret")

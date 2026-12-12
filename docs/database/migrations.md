@@ -17,10 +17,11 @@ src/main/resources/db/migration/
 ├── V9__incident_create_incidents_and_timeline.sql                  (OW-032)
 ├── V10__notification_create_channels_and_deliveries.sql            (OW-035)
 ├── V11__identity_create_account_tokens.sql                         (OW-037)
-└── V12__organization_create_invitations.sql                        (OW-038)
+├── V12__organization_create_invitations.sql                        (OW-038)
+└── V13__notification_create_recipient_confirmations.sql            (OW-046)
 ```
 
-Son las migraciones reales, en el orden en que se aplicaron. **El número se asigna al implementar cada una**, y por eso las issues nombran la migración sin número. La V12 (OW-038) crea `invitations`: el token solo como `token_hash` (SHA-256, nulo hasta el primer envío), un índice único parcial que permite una sola invitación pendiente por organización y email, un `CHECK` que impide aceptada y revocada a la vez, y los índices de la purga. Es aditiva: no toca otras tablas, y la versión anterior de la aplicación la ignora.
+Son las migraciones reales, en el orden en que se aplicaron. **El número se asigna al implementar cada una**, y por eso las issues nombran la migración sin número. La V12 (OW-038) crea `invitations`: el token solo como `token_hash` (SHA-256, nulo hasta el primer envío), un índice único parcial que permite una sola invitación pendiente por organización y email, un `CHECK` que impide aceptada y revocada a la vez, y los índices de la purga. Es aditiva: no toca otras tablas, y la versión anterior de la aplicación la ignora. La V13 (OW-046) crea `recipient_confirmations` (una confirmación por organización y dirección: la dirección cifrada, buscada por una huella con clave, y el token solo como `token_hash`) y `channel_recipients` (qué canales usan cada confirmación, con `ON DELETE CASCADE` en las dos claves). También es aditiva.
 
 - Formato: `V<n>__<módulo>_<descripción_en_snake_case>.sql`.
 - `<n>` es un entero secuencial global. El módulo en el nombre indica quién es el dueño de la migración sin necesidad de abrirla.

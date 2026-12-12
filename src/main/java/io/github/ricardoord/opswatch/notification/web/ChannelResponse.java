@@ -14,7 +14,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * A notification channel, with its configuration masked (docs/security/authorization-model.md): every reader sees the
- * same, and nobody reads it back whole. {@code version} is the value of its {@code ETag}, for {@code If-Match}.
+ * same, and nobody reads it back whole. Each recipient says whether notices go to it ({@code confirmed}). {@code version} is the value of its {@code ETag}, for {@code If-Match}.
  *
  * @param projectId null: every project of the organization
  * @param email only for an {@code EMAIL} channel
@@ -40,7 +40,8 @@ public record ChannelResponse(
         switch (view.config()) {
             case ChannelConfig.Email config ->
                 email = new EmailResponse(config.recipients().stream()
-                        .map(ChannelResponse::maskEmail)
+                        .map(address -> new RecipientResponse(
+                                maskEmail(address), view.deliverable().contains(address)))
                         .toList());
             case ChannelConfig.Webhook config ->
                 webhook = new WebhookResponse(maskUrl(config.url()), view.showSecret() ? config.signingSecret() : null);
@@ -79,8 +80,15 @@ public record ChannelResponse(
         return more ? origin + "/…" : origin;
     }
 
-    /** @param recipients masked */
-    public record EmailResponse(List<String> recipients) {}
+    /** @param recipients masked, each with whether notices go to it now */
+    public record EmailResponse(List<RecipientResponse> recipients) {}
+
+    /**
+     * @param address masked
+     * @param confirmed true if the address confirmed that it wants the notices, or belongs to a member of the
+     *     organization with a verified email. Only then does the channel send to it
+     */
+    public record RecipientResponse(String address, boolean confirmed) {}
 
     /**
      * @param url masked

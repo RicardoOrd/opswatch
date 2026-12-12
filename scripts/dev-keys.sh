@@ -5,6 +5,7 @@
 #   secrets/jwt-dev-private.pem  RSA de 2048 bits para firmar los access tokens (OW-013)
 #   secrets/jwt-dev-public.pem   su clave pública
 #   secrets/encryption-dev-key   AES-256 en Base64 para los headers cifrados de los monitores (OW-022)
+#   secrets/fingerprint-dev-key  32 bytes en Base64 para la huella con clave de los destinatarios de email (OW-046)
 #
 # No sobrescribe nada: para regenerar un secreto, borrar su fichero y volver a ejecutar.
 # En Windows se ejecuta desde Git Bash, que incluye openssl.
@@ -49,4 +50,11 @@ if [[ -f secrets/encryption-dev-key ]]; then
 else
   openssl rand -base64 32 > secrets/encryption-dev-key
   echo "Creada secrets/encryption-dev-key"
+fi
+
+if [[ -f secrets/fingerprint-dev-key ]]; then
+  echo "Se conserva secrets/fingerprint-dev-key"
+else
+  openssl rand -base64 32 > secrets/fingerprint-dev-key
+  echo "Creada secrets/fingerprint-dev-key"
 fi

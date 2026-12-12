@@ -83,7 +83,8 @@ class ChannelApiIT {
                 .bodyJson()
                 .isLenientlyEqualTo("""
                 {"organizationId": "%s", "projectId": null, "name": "Guardia", "type": "EMAIL", "enabled": true,
-                 "email": {"recipients": ["o***@example.com", "a***@charitylink.org"]}, "webhook": null,
+                 "email": {"recipients": [{"address": "o***@example.com", "confirmed": false},
+                                          {"address": "a***@charitylink.org", "confirmed": false}]}, "webhook": null,
                  "version": 0}""".formatted(org.id()));
         String id = read(created, "$.id");
         assertThat(created.getResponse().getHeader(HttpHeaders.LOCATION))
@@ -280,7 +281,7 @@ class ChannelApiIT {
                 .hasStatus(200)
                 .bodyJson()
                 .extractingPath("$.email.recipients")
-                .isEqualTo(List.of("l***@example.com"));
+                .isEqualTo(List.of(Map.of("address", "l***@example.com", "confirmed", false)));
         assertThat(unsealed(id)).isEqualTo(new ChannelConfig.Email(List.of("luis@example.com")));
     }
 
