@@ -89,6 +89,14 @@ public record InvitationEmailRequested(UUID invitationId) {}
 
 `InvitationEmailRequested` solo lleva el id de la invitación, por lo mismo que los de `identity`: ni el email ni el token pasan por el registro de eventos. El listener lee la invitación al enviar y genera el token justo antes ([detalle](#organization-emails-de-invitación-ow-038)).
 
+### `notification`
+
+```java
+public record RecipientConfirmationRequested(UUID confirmationId, UUID channelId, Instant requestedAt) {}
+```
+
+Es interno de `notification`, en `notification.application`: ningún otro módulo lo escucha ni forma parte de su API. No lleva la dirección ni el token, por lo mismo que los de `identity` y `organization`: el registro de eventos guarda una copia hasta que el listener completa, y ahí no deben quedar. `requestedAt` identifica la petición: el listener solo envía si es la vigente ([detalle](#notification-emails-de-confirmación-de-destinatarios-ow-046)).
+
 ### Nombres
 
 - En **pasado** y en lenguaje de dominio: `MonitorWentDown`, no `MonitorDownEvent` ni `NotifyIncident`.
@@ -115,6 +123,7 @@ public record InvitationEmailRequested(UUID invitationId) {}
 | `PasswordResetRequested` | `identity` (`POST /auth/password-reset`, solo para una cuenta activa, verificada o no) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el listener emite el token y envía el email; solo lleva el id de la cuenta (OW-047) |
 | `PasswordChanged` | `identity` (el reset de contraseña y `POST /me/password`, dentro de la transacción del cambio) | `identity` | **Asíncrono, después del commit, con registro** | Ídem: el aviso al dueño de que su contraseña cambió, sin token; un cambio que se deshace no avisa (OW-047) |
 | `InvitationEmailRequested` | `organization` (crear y reenviar una invitación, dentro de la transacción) | `organization` | **Asíncrono, después del commit, con registro** | Ídem: el email sale después del commit y sin hacer esperar a la petición, un SMTP caído deja la publicación `FAILED` para el reintento, y el envío no retiene el bloqueo de la organización (OW-038). Se usa un evento y no una llamada porque el listener es lo que da el commit previo y el reintento |
+| `RecipientConfirmationRequested` | `notification` (crear un canal de email, cambiar sus destinatarios y `POST …/recipients/resend`, dentro de la transacción, una vez por dirección pedida) | `notification` | **Asíncrono, después del commit, con registro** | Ídem: el email sale después del commit y sin hacer esperar a la petición, y un SMTP caído deja la publicación `FAILED` para el reintento. El envío no retiene el bloqueo de los canales de la organización (OW-046) |
 | `ProjectDeleted` | `organization` | `monitoring`, `notification` (OW-035) | **Asíncrono, después del commit, con registro** | Limpieza que puede tardar y no tiene que bloquear la petición. Borra cada monitor por el mismo camino que `DELETE`, así que cada uno publica su `MonitorDeleted` con el `deletedBy` del proyecto (OW-044). `notification` borra los canales limitados al proyecto, con sus entregas (OW-035) |
 | `OrganizationDeleted` | `organization` | `notification` (OW-035) | **Asíncrono, después del commit, con registro** | `notification` borra todos los canales de la organización, también los de todos los proyectos: si no, les llegaría la resolución de los incidentes que cierra el borrado de sus monitores. Los proyectos no se borran escuchándolo: `OrganizationService` llama a `ProjectService` en la misma transacción (OW-019). Dentro de un módulo, un evento solo añadiría indirección |
 
@@ -219,6 +228,15 @@ La entrega es **at-least-once**, así que el listener tiene que ser idempotente:
 - **Orden de bloqueos.** El listener solo toca la fila de la invitación y no espera a la organización: el `UPDATE` lee `organizations` sin bloquearla, así que no forma ciclo con crear, reenviar, revocar y aceptar, que toman la organización y luego la invitación.
 - **Cuidado al renombrar:** como en OW-037, la clase y el método del listener forman su `listener_id`.
 - **Pruebas:** `InvitationApiIT` (el email llega con el token, y el token no está en ninguna columna de `invitations` ni en `event_publication`), `InvitationAcceptApiIT` (reenviar mata el token anterior) y `InvitationEmailsTest` (la plantilla).
+
+### `notification`: emails de confirmación de destinatarios (OW-046)
+
+- **Publicación.** `RecipientConfirmations.sync` (lo llaman crear, cambiar y reenviar un canal) publica un `RecipientConfirmationRequested` por cada dirección que pide, dentro de su transacción y con `CHANNELS_OF_ORGANIZATION` tomado. Pedir, en esa misma transacción, fija `requested_at` y pone `token_hash = NULL`: el token del email anterior deja de servir antes de que exista el siguiente.
+- **Listener.** `RecipientConfirmationListener` (`@ApplicationModuleListener` con `@Transactional(NOT_SUPPORTED)`). Genera el token (`oct_…`) y lo guarda, solo su SHA-256, con un `UPDATE recipient_confirmations … WHERE id = … AND status = 'PENDING' AND requested_at = <el del evento>` que además exige que el canal del evento siga listando la dirección, y que devuelve lo que el email necesita. Si no devuelve fila (la petición la sustituyó otra más reciente, la dirección ya se confirmó o el canal se borró), no envía y la publicación completa. Después consulta `OrganizationDirectory.nameOf`: con la organización borrada no envía. Si el envío falla, la excepción sube y `EventPublicationRetryJob` lo reintenta con otro token, que sustituye al del intento fallido. Un reintento de la misma petición vuelve a enviar; el de una petición anterior no envía nada.
+- **`requested_at` por igualdad.** El `UPDATE` compara el `requested_at` del evento con el de la fila, así que ambos tienen que ser el mismo valor. PostgreSQL guarda microsegundos y `Instant` guarda nanosegundos: `RecipientConfirmations` trunca su reloj a microsegundos, para que lo que se escribe y lo que se compara después coincidan.
+- **Orden de bloqueos.** El listener solo toca la fila de la confirmación, con un `UPDATE`, y no espera nada más: no forma ciclo con crear, cambiar y reenviar, que toman el bloqueo de los canales de la organización y luego las confirmaciones.
+- **Cuidado al renombrar:** la clase y el método del listener forman su `listener_id`.
+- **Pruebas:** `RecipientConfirmationApiIT` (el email llega con el token y el token no está en `recipient_confirmations` ni en `event_publication`) y `RecipientConfirmationListenerIT` (una petición sustituida no envía, un reintento envía con un token nuevo, una organización borrada no envía; llama al listener sin su proxy, porque con él `@ApplicationModuleListener` es asíncrono y los casos de «no envía nada» no probarían nada).
 
 ## 5. Cuándo usar cada tipo de listener
 

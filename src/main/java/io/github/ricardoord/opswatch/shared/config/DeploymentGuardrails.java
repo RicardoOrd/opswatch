@@ -16,7 +16,7 @@ import org.springframework.util.StringUtils;
  *
  * <p>A missing JWT key already stops every environment (validation of {@code JwtProperties}), and so does one shorter
  * than 2048 bits ({@code JwtKeys}). So does a missing active encryption key, or one that is not 32 bytes
- * ({@code EncryptionProperties}).
+ * ({@code EncryptionProperties}). So does a missing fingerprint key, or one that is not 32 bytes ({@code Fingerprints}).
  */
 @Component
 public class DeploymentGuardrails implements SmartInitializingSingleton {

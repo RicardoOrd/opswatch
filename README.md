@@ -43,6 +43,7 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Avisos por email de la apertura y la resolución de cada incidente: entregas fiables tras el commit (sobreviven a un reinicio), reintentos con backoff, prueba de canales limitada a 5 por minuto e historial de entregas (OW-036) | **Implemented** |
 | Webhooks firmados con HMAC-SHA256 y marca de tiempo, sin redirects, con la política SSRF en cada envío y un plazo de 5 s; guía de verificación para los receptores (OW-043) | **Implemented** |
 | Rechazo de contraseñas comunes al registrarse y al cambiarla: 46 146 de una lista pública de filtraciones, dentro del jar y sin distinguir mayúsculas (OW-039) | **Implemented** |
+| Los canales de email solo envían a direcciones que confirmaron que quieren los avisos o a miembros de la organización con el email verificado; la dirección se guarda cifrada y se busca por una huella con clave (OW-046) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
 **Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
@@ -189,7 +190,7 @@ curl -i localhost:8080/api/v1/me -H "Authorization: Bearer <accessToken>"       
 
 Desde el IDE: `OpsWatchApplication` con el perfil `local` y la raíz del repositorio como directorio de trabajo, que es de donde se leen `.env` y `secrets/`.
 
-Si el arranque falla con `Could not resolve placeholder 'jwt-dev-private.pem'`, falta la clave de firma de los access tokens: `bash scripts/dev-keys.sh` la crea en `secrets/`.
+Si el arranque falla con `Could not resolve placeholder 'jwt-dev-private.pem'`, falta la clave de firma de los access tokens: `bash scripts/dev-keys.sh` la crea en `secrets/`. Con `Could not resolve placeholder 'fingerprint-dev-key'` falta la clave de la huella de los destinatarios de email (OW-046): quien ya tenía `secrets/` corre `dev-keys.sh` otra vez, que crea la que falta y conserva las demás.
 
 Si el arranque falla con `password authentication failed for user "opswatch"`, falta `.env` o su contraseña no es la del volumen, que PostgreSQL fija al crearlo. Para empezar de cero: `docker compose down -v` (**borra los datos locales**).
 

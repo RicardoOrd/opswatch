@@ -10,6 +10,7 @@ import io.github.ricardoord.opswatch.incident.IncidentResolved;
 import io.github.ricardoord.opswatch.incident.Resolution;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 import io.github.ricardoord.opswatch.organization.AccessControl;
+import io.github.ricardoord.opswatch.organization.OrganizationDirectory;
 import io.github.ricardoord.opswatch.organization.ProjectDirectory;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -42,6 +43,9 @@ class NotificationModuleIT {
 
     @MockitoBean
     private ProjectDirectory projects;
+
+    @MockitoBean
+    private OrganizationDirectory organizations;
 
     @MockitoBean
     private TargetPolicy targets;

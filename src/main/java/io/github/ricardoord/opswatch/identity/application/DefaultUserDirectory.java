@@ -51,6 +51,17 @@ class DefaultUserDirectory implements UserDirectory {
                 .map(User::email);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> verifiedEmailsOf(Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return users.findAllById(ids).stream()
+                .filter(user -> user.status() == UserStatus.ACTIVE && user.emailVerifiedAt() != null)
+                .collect(Collectors.toMap(User::id, User::email));
+    }
+
     private static UserSummary summary(User user) {
         return new UserSummary(user.id(), user.email(), user.displayName());
     }

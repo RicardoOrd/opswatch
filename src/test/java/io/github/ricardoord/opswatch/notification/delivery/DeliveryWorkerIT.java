@@ -19,6 +19,7 @@ import io.github.ricardoord.opswatch.notification.application.ChannelConfigs;
 import io.github.ricardoord.opswatch.notification.application.ChannelDestination;
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
+import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 import io.github.ricardoord.opswatch.notification.domain.ClaimedDelivery;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryEventType;
@@ -29,7 +30,10 @@ import io.github.ricardoord.opswatch.shared.mail.SmtpMailTransport;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.Address;
+import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
+import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -111,6 +115,9 @@ class DeliveryWorkerIT {
     private ChannelService channelService;
 
     @Autowired
+    private RecipientConfirmations recipientConfirmations;
+
+    @Autowired
     private IncidentDirectory incidents;
 
     @Autowired
@@ -140,7 +147,16 @@ class DeliveryWorkerIT {
                 new SmtpMailTransport(mailSender(), new MailProperties("OpsWatch <alerts@opswatch.test>"), clock),
                 new EmailTemplates());
         worker = new DeliveryWorker(
-                queue, channels, configs, incidents, List.of(sender), PROPERTIES, transactions, meters, clock);
+                queue,
+                channels,
+                configs,
+                recipientConfirmations,
+                incidents,
+                List.of(sender),
+                PROPERTIES,
+                transactions,
+                meters,
+                clock);
     }
 
     @AfterEach
@@ -322,6 +338,99 @@ class DeliveryWorkerIT {
         assertThat(rows.delivery(delivery)).containsEntry("status", "SENT");
     }
 
+    /** One message, to the confirmed address and the verified member, in the order of the channel; not to the pending one. */
+    @Test
+    void sendsOnlyToTheConfirmedAddressesAndTheVerifiedMembers() throws Exception {
+        Fixture fixture = newFixture();
+        String pending = "pending-" + UUID.randomUUID() + "@example.com";
+        String confirmed = "confirmed-" + UUID.randomUUID() + "@example.com";
+        String member = memberOf(fixture);
+        // The confirmation is shared by the channels of the organization: confirmed through another channel
+        confirmRecipientsOf(channelTo(fixture, confirmed));
+        UUID channel = channelTo(fixture, pending, member, confirmed);
+        UUID delivery = UUID.randomUUID();
+        queue.addForIncident(delivery, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+
+        worker.deliver(EPOCH);
+
+        // GreenMail keeps a copy of the one message in each mailbox it was addressed to
+        MimeMessage[] received = smtp.getReceivedMessages();
+        assertThat(received)
+                .as("one copy for each deliverable recipient, none for the pending one")
+                .hasSize(2);
+        for (MimeMessage copy : received) {
+            assertThat(toOf(copy)).containsExactly(member, confirmed);
+            assertThat(copy.getHeader(EmailSender.DELIVERY_HEADER)).containsExactly(delivery.toString());
+            assertThat(copy.getMessageID()).isEqualTo(received[0].getMessageID());
+        }
+        assertThat(smtp.getReceivedMessagesForDomain(pending)).isEmpty();
+        assertThat(rows.delivery(delivery)).containsEntry("status", "SENT").containsEntry("attempts", 1);
+        assertThat(count(DeliveryWorker.SENT)).isOne();
+    }
+
+    /** No retries, and not as the last attempt: the first one is the only one. */
+    @Test
+    void aChannelWithoutDeliverableRecipientsFailsAtOnceWithoutSending() {
+        Fixture fixture = newFixture();
+        UUID channel = channelTo(fixture, "pending-" + UUID.randomUUID() + "@example.com");
+        UUID delivery = UUID.randomUUID();
+        queue.addForIncident(delivery, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+
+        worker.deliver(EPOCH);
+
+        assertThat(rows.delivery(delivery))
+                .containsEntry("status", "FAILED")
+                .containsEntry("attempts", 1)
+                .containsEntry("next_attempt_at", null)
+                .containsEntry("last_error", "no confirmed recipients");
+        assertThat(smtp.getReceivedMessages()).isEmpty();
+        assertThat(count(DeliveryWorker.FAILED)).isOne();
+        assertThat(count(DeliveryWorker.RETRY)).isZero();
+        assertThat(worker.deliver(EPOCH.plus(Duration.ofDays(1))))
+                .as("never again")
+                .isZero();
+    }
+
+    @Test
+    void theTestOfAChannelWithoutDeliverableRecipientsFailsAsAnyOther() {
+        Fixture fixture = newFixture();
+        UUID channel = channelTo(fixture, "pending-" + UUID.randomUUID() + "@example.com");
+        UUID delivery = UUID.randomUUID();
+        assertThat(queue.addTest(delivery, channel, EPOCH, EPOCH)).isTrue();
+
+        worker.deliver(EPOCH);
+
+        assertThat(rows.delivery(delivery))
+                .containsEntry("status", "FAILED")
+                .containsEntry("attempts", 1)
+                .containsEntry("last_error", "no confirmed recipients");
+        assertThat(smtp.getReceivedMessages()).isEmpty();
+        assertThat(count(DeliveryWorker.FAILED)).isOne();
+    }
+
+    @Test
+    void aMemberWhoLeavesTheOrganizationStopsReceiving() throws Exception {
+        Fixture fixture = newFixture();
+        String member = memberOf(fixture);
+        UUID channel = channelTo(fixture, member);
+        UUID before = UUID.randomUUID();
+        queue.addForIncident(before, channel, fixture.incident(), DeliveryEventType.INCIDENT_OPENED, EPOCH, EPOCH);
+        worker.deliver(EPOCH);
+        assertThat(rows.delivery(before)).containsEntry("status", "SENT");
+        assertThat(smtp.getReceivedMessages()).hasSize(1);
+
+        leave(fixture, member);
+        UUID after = UUID.randomUUID();
+        queue.addForIncident(after, channel, fixture.incident(), DeliveryEventType.INCIDENT_RESOLVED, EPOCH, EPOCH);
+        worker.deliver(EPOCH);
+
+        assertThat(rows.delivery(after))
+                .containsEntry("status", "FAILED")
+                .containsEntry("attempts", 1)
+                .containsEntry("last_error", "no confirmed recipients");
+        assertThat(smtp.getReceivedMessages()).as("nothing more than the first").hasSize(1);
+    }
+
     /**
      * A worker claims only the types it has a sender for: one built with the email sender alone leaves the deliveries
      * of a webhook in the queue, untouched, for one that can send them.
@@ -450,11 +559,59 @@ class DeliveryWorkerIT {
         }
     }
 
+    /** With its recipient confirmed. */
     private UUID emailChannel(UUID owner, UUID organization, @Nullable UUID project, String recipient) {
-        return channelService
+        UUID channel = channelService
                 .create(owner, organization, "On call", project, new ChannelDestination.Email(List.of(recipient)))
                 .channel()
                 .id();
+        confirmRecipientsOf(channel);
+        return channel;
+    }
+
+    /**
+     * Confirms every address of the channel as the confirmation does, on the rows that the service wrote with the real
+     * fingerprint and ciphertext, so the worker finds them as it finds the real ones.
+     */
+    private void confirmRecipientsOf(UUID channel) {
+        jdbc.update("""
+                UPDATE recipient_confirmations SET status = 'CONFIRMED', confirmed_at = now(), token_hash = NULL
+                WHERE id IN (SELECT confirmation_id FROM channel_recipients WHERE channel_id = ?)""", channel);
+    }
+
+    private UUID channelTo(Fixture fixture, String... recipients) {
+        return channelService
+                .create(
+                        fixture.owner(),
+                        fixture.organization(),
+                        "On call",
+                        null,
+                        new ChannelDestination.Email(List.of(recipients)))
+                .channel()
+                .id();
+    }
+
+    /** Joins the organization with a verified email: its address is deliverable without a confirmation. */
+    private String memberOf(Fixture fixture) {
+        UUID member = rows.user();
+        jdbc.update("""
+                INSERT INTO memberships (organization_id, user_id, role, created_at, updated_at)
+                VALUES (?, ?, 'MEMBER', now(), now())""", fixture.organization(), member);
+        return jdbc.queryForObject("SELECT email FROM users WHERE id = ?", String.class, member);
+    }
+
+    private void leave(Fixture fixture, String memberEmail) {
+        jdbc.update("""
+                DELETE FROM memberships
+                WHERE organization_id = ? AND user_id = (SELECT id FROM users WHERE email = ?)""", fixture.organization(), memberEmail);
+    }
+
+    private static List<String> toOf(MimeMessage message) throws MessagingException {
+        List<String> addresses = new ArrayList<>();
+        for (Address address : message.getRecipients(Message.RecipientType.TO)) {
+            addresses.add(((InternetAddress) address).getAddress());
+        }
+        return addresses;
     }
 
     private List<String> subjectsTo(String recipient) throws MessagingException {
@@ -476,7 +633,7 @@ class DeliveryWorkerIT {
                 .count();
     }
 
-    /** An email channel of every project with one recipient, and an open incident of one of its projects. */
+    /** An email channel of every project with one confirmed recipient, and an open incident of one of its projects. */
     private Fixture newFixture() {
         UUID owner = rows.user();
         UUID organization = rows.organizationOwnedBy(owner);
@@ -491,6 +648,7 @@ class DeliveryWorkerIT {
                         new ChannelDestination.Email(List.of("oncall-" + UUID.randomUUID() + "@example.com")))
                 .channel()
                 .id();
+        confirmRecipientsOf(channel);
         return new Fixture(owner, organization, incident, channel);
     }
 

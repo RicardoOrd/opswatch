@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -62,6 +63,9 @@ public class SecurityConfiguration {
                         .requestMatchers("/actuator/**")
                         .permitAll()
                         .requestMatchers("/api/v1/auth/**")
+                        .permitAll()
+                        // Whoever holds the token of a confirmation email confirms its address, with no account
+                        .requestMatchers(HttpMethod.POST, "/api/v1/notification-recipients/confirm")
                         .permitAll()
                         .anyRequest()
                         .authenticated())

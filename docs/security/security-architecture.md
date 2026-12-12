@@ -150,6 +150,7 @@ El detalle está en [Modelo de autorización](authorization-model.md). En resume
 |---|---|---|
 | Clave privada JWT (RSA) | Fichero montado como Docker secret (`/run/secrets/jwt_private_key`) | Con `kid`, sin cortar sesiones (sección 2) |
 | Clave de cifrado de datos (AES-256) | Docker secret | Versionada: cada texto cifrado lleva el `keyId`, y una clave retirada sigue configurada mientras haya textos cifrados con ella. Recifrarlos con la clave nueva queda fuera de V1 |
+| Clave de la huella de los destinatarios de email (32 bytes en Base64) | Docker secret `opswatch.security.fingerprint.key` | **No rota en V1**: cambiarla cambia todas las huellas, y recalcularlas exigiría descifrar cada dirección guardada. No es una clave de cifrado y no se reutiliza una como ella (OW-046) |
 | Contraseña de PostgreSQL | Docker secret | Manual, con reinicio coordinado |
 | Credenciales SMTP | Docker secret | Manual |
 
@@ -164,7 +165,8 @@ El detalle está en [Modelo de autorización](authorization-model.md). En resume
 Se cifran con **AES-256-GCM** (`SecretCipher` en `shared`):
 
 - los headers de los monitores (pueden llevar `Authorization`, API keys);
-- la configuración de los canales de notificación (URL del webhook con token, secreto de firma, destinatarios).
+- la configuración de los canales de notificación (URL del webhook con token, secreto de firma, destinatarios);
+- las direcciones de `recipient_confirmations` (OW-046), con `recipient_confirmations.address:<id>` como propósito. La fila se busca por una **huella** de la dirección (`Fingerprints`: HMAC-SHA256 con su propia clave y el propósito `notification.recipient`), no por un SHA-256 sin clave: quien leyera la tabla lo invertiría con un diccionario de emails, y con la huella con clave no puede sin la clave.
 
 Formato: `keyId (1 byte) ‖ nonce (12 bytes) ‖ ciphertext ‖ tag (16 bytes)`. El nonce es aleatorio por cifrado. Se usa como dato asociado (AAD) el propósito y el id de la entidad (`monitors.request_headers:<monitorId>`, `notification_channels.config:<channelId>` desde OW-035), para que un texto cifrado no se pueda copiar de una fila a otra ni de una tabla a otra.
 
@@ -244,13 +246,15 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/auth/password-reset/confirm` | 10/min | IP |
 | `POST /api/v1/me/password` | 5 cada 15 min | usuario |
 | `POST /api/v1/organizations/{orgId}/invitations` y `POST /api/v1/invitations/{id}/resend` | 20/hora y 20/hora, compartidos entre los dos | organización y usuario (OW-038, T-35) |
+| Crear un canal de email, cambiar sus destinatarios y `POST /api/v1/notification-channels/{id}/recipients/resend` (peticiones de confirmación) | 20/hora y 20/hora, compartidos entre los tres, y una petición por dirección y organización cada 24 h | organización y usuario, contados en la base (OW-046, T-35). Sin cupo, crear y cambiar guardan el canal igual; `resend` da `429` si no cabe ninguna |
+| `POST /api/v1/notification-recipients/confirm` | 10/min | IP (OW-046) |
 | Resto de la API autenticada | 300/min (Fase 5) | usuario |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |
 
 - Implementación en V1: **Bucket4j en memoria** (una instancia), en `KeyedRateLimiter` (`shared.ratelimit`), que usan `AuthRateLimiter` y la prueba de canales (OW-036). La prueba se autoriza antes del límite: un rechazo por permisos no gasta pruebas del canal, y alcanzar el límite deja un evento `notification.test_rate_limited` por ráfaga. Respuesta `429 rate-limited` con `Retry-After` en segundos.
 - Relleno gradual: tras agotar el cupo, vuelve un intento cada `periodo / límite` (uno cada 6 s en el login por IP), no el cupo entero al acabar el periodo.
 - Nunca se bloquea una cuenta: solo se rechazan los intentos por encima del límite, así que un atacante no puede dejar fuera al dueño más allá de lo que dure el ataque. Un intento que rechaza el límite por IP no cuenta contra el email.
-- La clave por email usa el email normalizado. La clave por IP es la dirección IPv4 o el prefijo /64 de una IPv6: un cliente IPv6 suele tener el /64 entero, y con una clave por dirección tendría 2^64 cupos.
+- La clave por email usa el email normalizado. La clave por IP es la dirección IPv4 o el prefijo /64 de una IPv6: un cliente IPv6 suele tener el /64 entero, y con una clave por dirección tendría 2^64 cupos. La calcula `shared.ratelimit.ClientAddressKey`, que usan `identity` y el `confirm` de `notification`.
 - Los buckets viven en una cache de Caffeine acotada: 10 000 claves por límite y expiración tras un periodo sin uso, cuando el bucket ya está lleno y olvidarlo no cambia nada. Sin límite, millones de IP o de emails distintos agotarían la memoria.
 - Cada clave que alcanza un límite deja un evento de seguridad `auth.rate_limited` por ráfaga, no uno por petición rechazada.
 - Con varias instancias, los límites en memoria se multiplican por el número de instancias. Ese es uno de los disparadores de Redis ([ADR-009](../adr/ADR-009-redis.md)), o de Bucket4j sobre PostgreSQL como alternativa sin infraestructura nueva.
@@ -305,11 +309,11 @@ Con el perfil `production`, la aplicación **se niega a arrancar** si detecta:
 - un coste de bcrypt menor que 12 (el de los tests es 4);
 - Swagger UI activado sin autenticación, salvo que se haya permitido de forma explícita.
 
-En **cualquier** perfil, también en local, no arranca sin la clave JWT ni la de cifrado, ni con una clave RSA de menos de 2048 bits o una clave AES que no mida 32 bytes. No hay una lista de huellas de claves de desarrollo: no existe ninguna clave de desarrollo compartida que reconocer, porque cada máquina genera las suyas y ninguna puede llegar al repositorio ni a la imagen. El porqué está en [Entornos](../devops/environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo).
+En **cualquier** perfil, también en local, no arranca sin la clave JWT ni la de cifrado, ni la de la huella de los destinatarios (OW-046), ni con una clave RSA de menos de 2048 bits, una clave AES o una clave de huella que no mida 32 bytes. No hay una lista de huellas de claves de desarrollo: no existe ninguna clave de desarrollo compartida que reconocer, porque cada máquina genera las suyas y ninguna puede llegar al repositorio ni a la imagen. El porqué está en [Entornos](../devops/environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo).
 
 La lista completa y exacta, que incluye `staging`, está en [Entornos](../devops/environments.md#salvaguardas-de-arranque).
 
-Las reglas de los entornos desplegados están en `DeploymentGuardrails` (`SmartInitializingSingleton`, con `DeploymentGuardrailsTest`). Las de las claves, que valen en todos los perfiles, en `JwtProperties`, `JwtKeys` y `SecretCipher`, con sus tests de arranque.
+Las reglas de los entornos desplegados están en `DeploymentGuardrails` (`SmartInitializingSingleton`, con `DeploymentGuardrailsTest`). Las de las claves, que valen en todos los perfiles, en `JwtProperties`, `JwtKeys`, `SecretCipher` y `Fingerprints`, con sus tests de arranque.
 
 ## 14. Pruebas de seguridad
 

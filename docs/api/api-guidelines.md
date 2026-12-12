@@ -128,7 +128,7 @@ Todos los errores usan `application/problem+json` con el soporte `ProblemDetail`
 | <a id="validation-error"></a>`validation-error` | 400 | Campos inválidos (con `errors[]`) |
 | <a id="malformed-request"></a>`malformed-request` | 400 | JSON ilegible, tipo incorrecto, propiedad desconocida |
 | <a id="invalid-parameter"></a>`invalid-parameter` | 400 | Parámetro de query inválido (`sort` no permitido, `size` > 100) |
-| <a id="invalid-token"></a>`invalid-token` | 400 | Token de cuenta (verificación de email, reset de contraseña) o de invitación usado, caducado, revocado, sustituido por otro, mal formado, de otro propósito o, en una invitación, de una cuenta que no es la invitada. Un solo código para todos los casos |
+| <a id="invalid-token"></a>`invalid-token` | 400 | Token de cuenta (verificación de email, reset de contraseña), de invitación o de confirmación de un destinatario de email usado, caducado, revocado, sustituido por otro, mal formado, de otro propósito o, en una invitación, de una cuenta que no es la invitada. Un solo código para todos los casos |
 | <a id="unauthenticated"></a>`unauthenticated` | 401 | Falta el token, es inválido o caducó |
 | <a id="invalid-credentials"></a>`invalid-credentials` | 401 | Login fallido |
 | <a id="email-not-verified"></a>`email-not-verified` | 403 | Login con la contraseña correcta de una cuenta que no verificó su email |

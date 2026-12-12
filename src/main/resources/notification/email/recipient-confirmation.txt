@@ -1,0 +1,18 @@
+Someone set up the notification channel "[(${channelName})]" of the organization "[(${organizationName})]" on OpsWatch to send incident notices to this address.
+
+OpsWatch sends nothing to it until you confirm. If you want to receive them, use the token below. It works once and expires on [(${expiresAt})].
+
+Your confirmation token:
+
+[(${token})]
+
+To confirm with the API, send it in the body:
+
+POST /api/v1/notification-recipients/confirm
+{"token": "[(${token})]"}
+[# th:if="${confirmUrl != null}"]
+Or open this link, which does the same in the web client:
+
+[(${confirmUrl})]
+[/]
+If you do not want these notices, ignore this email: nothing is sent to this address and nothing else happens. Do not share the token with anyone.

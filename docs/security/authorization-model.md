@@ -53,7 +53,7 @@ public enum Permission {
 | `INCIDENT_READ` | Ver incidentes y su timeline | ✓ | ✓ | ✓ | ✓ |
 | `INCIDENT_ACKNOWLEDGE` | Reconocer incidentes | ✓ | ✓ | ✓ | |
 | `CHANNEL_READ` | Ver canales, con destinatarios y URL enmascarados | ✓ | ✓ | ✓ | |
-| `CHANNEL_WRITE` | Crear, editar, borrar y probar canales, y rotar el secreto | ✓ | ✓ | | |
+| `CHANNEL_WRITE` | Crear, editar, borrar y probar canales, rotar el secreto y reenviar la confirmación de los destinatarios (`POST …/recipients/resend`) | ✓ | ✓ | | |
 
 Nadie puede leer, con ningún rol, los valores de los headers de los monitores ni el secreto de firma de los webhooks después de crearlos: son **de solo escritura**.
 
@@ -69,6 +69,8 @@ Nadie puede leer, con ningún rol, los valores de los headers de los monitores n
 | Invitar, leer, reenviar o revocar una invitación | El permiso del **rol de la invitación** (`MembershipPolicy.toManage(rol)`): un `ADMIN` no toca invitaciones a `ADMIN` ni a `OWNER`. Listar las de una organización pide `MEMBER_MANAGE_BASIC` |
 | Una invitación sobrevive a quien la hizo mientras conserve el permiso | Quitar a un miembro (expulsión o salida) o cambiarle el rol revoca, en la misma transacción y con la organización bloqueada, sus invitaciones abiertas (caducadas o no) cuyo rol su rol nuevo no puede dar (`toManage`): todas si sale. Sin esto, un `OWNER` expulsado dejaría una invitación a un cómplice que entraría como `OWNER` dentro de los 7 días (T-11). `revoked_by` es quien hace el cambio, o el propio miembro si sale |
 | Aceptar una invitación | Cualquier usuario autenticado, pero solo si su cuenta está activa y tiene verificado el email invitado. No es un permiso sobre la organización: quien acepta aún no es miembro |
+| Reenviar la confirmación de los destinatarios de un canal | `CHANNEL_WRITE` sobre la organización del canal; un canal de otra organización da `404` a quien no es miembro, y uno de webhook, `409`. `ChannelService.resendConfirmations` autoriza antes de gastar el presupuesto (20 por hora por organización y por usuario, compartido con crear y cambiar canales), toma el bloqueo de los canales de la organización y repite la autorización con los roles de ese momento: quien no puede escribir el canal nunca gasta el de la organización |
+| Confirmar un destinatario (`POST /api/v1/notification-recipients/confirm`) | **Endpoint público**: no pide sesión, porque quien confirma es el dueño de un buzón que puede no tener cuenta. Lo único que da acceso es el token del email (256 bits, un solo uso, solo se guarda su SHA-256), más un límite de 10 por minuto por IP. Se suma a `/api/v1/auth/**` como ruta pública de la API, con `permitAll` solo para `POST` sobre esa ruta. Confirmar no es un permiso sobre la organización: no lee nada ni da ningún rol, y todo fallo da el mismo `400 invalid-token` |
 
 En `MembershipService`, cada cambio de miembros bloquea primero la fila de la organización y después comprueba, en este orden:
 1. que quien pide es miembro (`404`);
@@ -148,7 +150,7 @@ Con `403`, un atacante podría probar ids y saber cuáles existen en otras organ
 - se prueba sin el contexto de seguridad de Spring;
 - reutiliza la entidad ya cargada.
 
-Spring Security sigue protegiendo **la autenticación** de forma declarativa: todo `/api/**` exige un JWT válido salvo la lista pública.
+Spring Security sigue protegiendo **la autenticación** de forma declarativa: todo `/api/**` exige un JWT válido salvo la lista pública (`/api/v1/auth/**` y `POST /api/v1/notification-recipients/confirm`).
 
 ## 5. Prevención de IDOR y aislamiento entre organizaciones
 

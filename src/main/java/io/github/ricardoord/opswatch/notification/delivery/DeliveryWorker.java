@@ -2,8 +2,10 @@ package io.github.ricardoord.opswatch.notification.delivery;
 
 import io.github.ricardoord.opswatch.incident.IncidentDirectory;
 import io.github.ricardoord.opswatch.incident.IncidentSummary;
+import io.github.ricardoord.opswatch.notification.application.ChannelConfig;
 import io.github.ricardoord.opswatch.notification.application.ChannelConfigs;
 import io.github.ricardoord.opswatch.notification.application.DeliveryProperties;
+import io.github.ricardoord.opswatch.notification.application.RecipientConfirmations;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
 import io.github.ricardoord.opswatch.notification.domain.ClaimedDelivery;
 import io.github.ricardoord.opswatch.notification.domain.DeliveryQueue;
@@ -18,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,6 +46,12 @@ import org.springframework.transaction.support.TransactionOperations;
  *
  * <p>Delivery is at least once: if the instance stops between a send and its record, the lease runs out and the
  * delivery is sent again. A disabled channel sends nothing: its delivery is {@code FAILED} at once.
+ *
+ * <p>An email channel sends only to the addresses that are deliverable when it sends ({@link
+ * RecipientConfirmations#deliverable}): confirmed, or of a member of the organization with a verified email. The
+ * others are left out of the message, in the order of the channel. If none is, the delivery is {@code FAILED} at once,
+ * without an attempt to send and without retries, as for a disabled channel. The test of a channel goes through the same
+ * check.
  */
 @Component
 @ConditionalOnBooleanProperty(name = "opswatch.notification.delivery.enabled", matchIfMissing = true)
@@ -56,16 +65,20 @@ class DeliveryWorker {
     /** The attempt failed and another one follows. */
     static final String RETRY = "RETRY";
 
-    /** No attempt follows: the last one failed, or the channel is disabled. */
+    /** No attempt follows: the last one failed, the channel is disabled, or it has no recipient to send to. */
     static final String FAILED = "FAILED";
 
     static final String CHANNEL_DISABLED = "channel disabled";
+
+    /** The reason of an email delivery whose channel has no deliverable recipient. */
+    static final String NO_CONFIRMED_RECIPIENTS = "no confirmed recipients";
 
     private static final Logger log = LoggerFactory.getLogger(DeliveryWorker.class);
 
     private final DeliveryQueue queue;
     private final NotificationChannelRepository channels;
     private final ChannelConfigs configs;
+    private final RecipientConfirmations recipients;
     private final IncidentDirectory incidents;
     private final Map<ChannelType, ChannelSender> senders;
     private final DeliveryProperties properties;
@@ -77,6 +90,7 @@ class DeliveryWorker {
             DeliveryQueue queue,
             NotificationChannelRepository channels,
             ChannelConfigs configs,
+            RecipientConfirmations recipients,
             IncidentDirectory incidents,
             List<ChannelSender> senders,
             DeliveryProperties properties,
@@ -86,6 +100,7 @@ class DeliveryWorker {
         this.queue = queue;
         this.channels = channels;
         this.configs = configs;
+        this.recipients = recipients;
         this.incidents = incidents;
         this.senders = new EnumMap<>(ChannelType.class);
         for (ChannelSender sender : senders) {
@@ -149,9 +164,14 @@ class DeliveryWorker {
             failed(delivery, channel.type(), CHANNEL_DISABLED, true);
             return;
         }
+        @Nullable ChannelConfig toSend;
         try {
             ChannelSender sender = Objects.requireNonNull(senders.get(channel.type()));
-            sender.send(notice(delivery, channel), configs.unseal(channel));
+            // Read inside the try: a failure reading the database is an internal error and is retried, never a send
+            toSend = deliverableConfig(channel);
+            if (toSend != null) {
+                sender.send(notice(delivery, channel), toSend);
+            }
         } catch (DeliveryFailedException ex) {
             failed(delivery, channel.type(), ex.reason(), properties.isLast(delivery.attempt()));
             return;
@@ -168,9 +188,36 @@ class DeliveryWorker {
                     properties.isLast(delivery.attempt()));
             return;
         }
+        if (toSend == null) {
+            failed(delivery, channel.type(), NO_CONFIRMED_RECIPIENTS, true);
+            return;
+        }
         if (record(() -> queue.recordSent(delivery.id(), delivery.attempt(), clock.instant()))) {
             count(channel.type(), SENT);
         }
+    }
+
+    /**
+     * What the channel sends, right before sending: its configuration with only the recipients that are deliverable now.
+     *
+     * @return {@code null} if it is an email channel with none
+     */
+    private @Nullable ChannelConfig deliverableConfig(NotificationChannel channel) {
+        ChannelConfig config = configs.unseal(channel);
+        if (!(config instanceof ChannelConfig.Email email)) {
+            return config;
+        }
+        Set<String> deliverable = recipients.deliverable(channel.organizationId(), email.recipients());
+        List<String> kept =
+                email.recipients().stream().filter(deliverable::contains).toList();
+        if (kept.isEmpty()) {
+            return null;
+        }
+        int left = email.recipients().size() - kept.size();
+        if (left > 0) {
+            log.atDebug().log("Channel {} leaves out {} recipients that are not deliverable", channel.id(), left);
+        }
+        return new ChannelConfig.Email(kept);
     }
 
     private Notice notice(ClaimedDelivery delivery, NotificationChannel channel) {

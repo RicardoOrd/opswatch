@@ -5,7 +5,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Quotas of the notification module (docs/devops/environments.md#cuotas). Together they bound how much OpsWatch can be
- * used to send to third parties (T-35) until the recipients are verified (Phase 5).
+ * used to send to third parties (T-35) by whoever may set up a channel: its recipients only receive notices once they
+ * confirm (OW-046), and the confirmations are limited too ({@link RecipientProperties}).
  *
  * @param channelsPerOrganization channels of one organization, disabled ones included
  * @param recipientsPerChannel addresses of one email channel

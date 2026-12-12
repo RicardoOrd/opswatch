@@ -31,7 +31,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 
 - **Es dueño de:** `users` y `refresh_tokens`.
 - **Hace:** registro, login, emisión y validación de JWT, refresh token con rotación, logout, perfil del usuario actual, rate limiting de autenticación y la configuración de Spring Security (`SecurityFilterChain`).
-- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario y `verifiedEmailOf`: el email de una cuenta activa que lo verificó, para decidir sobre algo que exige que el email sea suyo, como aceptar una invitación, OW-038).
+- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario y `verifiedEmailOf`: el email de una cuenta activa que lo verificó, para decidir sobre algo que exige que el email sea suyo, como aceptar una invitación, OW-038, y `verifiedEmailsOf`: lo mismo para varias cuentas en una sola consulta, OW-046).
 - **Publica:** nada en V1.
 - **Escucha:** nada.
 
@@ -39,10 +39,11 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 
 - **Es dueño de:** `organizations`, `memberships`, `projects` e `invitations`.
 - **Hace:** CRUD de organizaciones y proyectos, gestión de miembros y roles, invitaciones (crear, reenviar, revocar y aceptar: la única forma de sumar miembros, OW-038), invariante del último `OWNER` y **decisiones de autorización**.
-- **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), los enums `Role` y `Permission`.
+- **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), `OrganizationDirectory` (`verifiedMemberEmails`: los emails de los miembros con la cuenta activa y el email verificado, y `nameOf`: el nombre de una organización no borrada; OW-046), los enums `Role` y `Permission`.
 - **Publica:** `ProjectDeleted`, `OrganizationDeleted` e `InvitationEmailRequested`.
 - **Escucha:** `InvitationEmailRequested`, su propio evento: el listener (`InvitationEmailListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción. Pasar por un evento y no llamar al envío desde el servicio mantiene el SMTP fuera de la transacción que bloquea la organización, y deja el reintento al registro de publicaciones ([eventos](events.md)).
 - **Usa:** `UserDirectory` de `identity`, `shared.mail` para enviar y `shared.token` para generar y resumir los tokens.
+- **Por qué `OrganizationDirectory`:** `notification` necesita saber qué direcciones son de miembros verificados para decidir a quién envía, y `identity` no está entre sus dependencias permitidas. La pregunta pasa por `organization`, que sí conoce a los miembros y se apoya en `UserDirectory.verifiedEmailsOf` para resolver sus cuentas con una sola consulta, en lugar de una por miembro.
 
 ### `monitoring`
 
@@ -63,11 +64,11 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 
 ### `notification`
 
-- **Es dueño de:** `notification_channels` y `notification_deliveries`.
-- **Hace:** CRUD de canales (email y webhook), creación de entregas a partir de eventos de incidentes, envío con reintentos y backoff, y firma HMAC de webhooks.
-- **Publica:** nada en V1.
-- **Escucha:** `IncidentOpened` e `IncidentResolved`.
-- **Usa:** `AccessControl` y `ProjectDirectory` de `organization`, `TargetPolicy` de `egress` e `IncidentDirectory` de `incident`.
+- **Es dueño de:** `notification_channels`, `notification_deliveries`, `recipient_confirmations` y `channel_recipients`.
+- **Hace:** CRUD de canales (email y webhook), creación de entregas a partir de eventos de incidentes, envío con reintentos y backoff, firma HMAC de webhooks y la confirmación de los destinatarios de los canales de email (OW-046): pedirla, enviarla, confirmarla, purgar las que nadie usa y decidir, antes de cada envío, a qué direcciones se puede enviar.
+- **Publica:** `RecipientConfirmationRequested`, interno: no es API de otros módulos.
+- **Escucha:** `IncidentOpened` e `IncidentResolved`, y `RecipientConfirmationRequested`, su propio evento: el listener (`RecipientConfirmationListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción ([eventos](events.md)).
+- **Usa:** `AccessControl`, `ProjectDirectory` y `OrganizationDirectory` de `organization`, `TargetPolicy` de `egress`, `IncidentDirectory` de `incident`, y de `shared`, `shared.mail` para enviar, `shared.crypto.Fingerprints` para buscar direcciones sin descifrarlas y `shared.ratelimit.ClientAddressKey` para el límite por IP de `confirm`.
 
 ### `egress`
 
@@ -79,7 +80,7 @@ Resultado: **siete módulos**: `shared`, `egress`, `identity`, `organization`, `
 ### `shared`
 
 - **Es dueño de:** nada persistente.
-- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales), el transporte de email (`shared.mail`: `MailTransport`, `MailMessage`, `MailProperties` y el ayudante de plantillas `MailTemplateEngines`, OW-037), los tokens opacos de un solo uso (`shared.token.OpaqueTokens`: generación, SHA-256 y forma; los usan `identity` para los de cuenta y `organization` para las invitaciones, OW-038) y el mantenimiento del registro de eventos (purga del archivo, gauge de pendientes y reintento de las publicaciones fallidas), que sirve a todos los módulos con listeners asíncronos.
+- **Contiene:** excepciones base y su traducción a Problem Details, `RequestIdFilter`, DTOs de paginación, `CurrentUser`, el bean `Clock`, `SecretCipher` (AES-GCM), `Fingerprints` (HMAC-SHA256 con clave propia, para buscar por un valor que se guarda cifrado: lo usa `notification` con las direcciones de los destinatarios, OW-046), los advisory locks de PostgreSQL con el registro único de sus espacios (`AdvisoryLocks`, `LockSpace`), el limitador de peticiones por clave (`KeyedRateLimiter`, que usan la autenticación y la prueba de canales) y `ClientAddressKey`, la clave por IP de esos límites (IPv4 tal cual, IPv6 por prefijo `/64`; la usan `identity` y `notification`, OW-046), el transporte de email (`shared.mail`: `MailTransport`, `MailMessage`, `MailProperties` y el ayudante de plantillas `MailTemplateEngines`, OW-037), los tokens opacos de un solo uso (`shared.token.OpaqueTokens`: generación, SHA-256 y forma; los usan `identity` para los de cuenta y `organization` para las invitaciones, OW-038) y el mantenimiento del registro de eventos (purga del archivo, gauge de pendientes y reintento de las publicaciones fallidas), que sirve a todos los módulos con listeners asíncronos.
 
 ## 4. Reglas de dependencia
 
@@ -138,11 +139,11 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── web/          RequestIdFilter, PageResponse, PageQuery, CursorPage, CursorQuery
 │   ├── security/     CurrentUser, CurrentUserArgumentResolver, EmailHash
 │   ├── token/        OpaqueTokens (token con prefijo, SHA-256 y comprobación de forma, OW-038)
-│   ├── crypto/       SecretCipher (AES-256-GCM con key id)
+│   ├── crypto/       SecretCipher (AES-256-GCM con key id), Fingerprints y FingerprintProperties (HMAC-SHA256 con clave propia, OW-046)
 │   ├── events/       EventPublicationPurgeJob, IncompleteEventPublicationsMonitor, EventPublicationRetryJob
 │   ├── mail/         MailTransport, MailMessage, MailProperties, MailSendException (transporte SMTP, OW-037)
 │   ├── lock/         AdvisoryLocks, LockSpace (un número por espacio, nunca repetido)
-│   ├── ratelimit/    KeyedRateLimiter, RateLimit (límites en memoria por clave, OW-036)
+│   ├── ratelimit/    KeyedRateLimiter, RateLimit (límites en memoria por clave, OW-036), ClientAddressKey (clave por IP, OW-046)
 │   └── time/         ClockConfiguration
 ├── egress/
 │   ├── TargetPolicy.java, TargetKind.java ← API pública
@@ -151,7 +152,7 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── BlockedTargetException.java       ← API pública
 │   └── internal/     TargetUrlParser, IpRangeClassifier, HostResolver, GuardedDnsResolver, RedirectValidator
 ├── identity/
-│   ├── UserDirectory.java, UserSummary.java          ← API pública
+│   ├── UserDirectory.java, UserSummary.java          ← API pública (UserDirectory incluye verifiedEmailOf y verifiedEmailsOf)
 │   ├── domain/       User, RefreshToken, UserRepository, RefreshTokenRepository
 │   ├── application/  RegistrationService, AuthenticationService, RefreshTokenService
 │   ├── security/     SecurityConfiguration, JwtConfiguration, AuthRateLimiter
@@ -159,6 +160,7 @@ src/main/java/io/github/ricardoord/opswatch/
 ├── organization/
 │   ├── AccessControl.java, Permission.java, Role.java  ← API pública
 │   ├── ProjectDirectory.java, ProjectRef.java           ← API pública
+│   ├── OrganizationDirectory.java                       ← API pública (OW-046; DefaultOrganizationDirectory en application)
 │   ├── ProjectDeleted.java, OrganizationDeleted.java,
 │   │   InvitationEmailRequested.java                    ← eventos publicados
 │   ├── domain/       Organization, Membership, Invitation, Project, repositorios (InvitationRepository, con JDBC)
@@ -187,12 +189,15 @@ src/main/java/io/github/ricardoord/opswatch/
 │   │                 DefaultIncidentDirectory
 │   └── web/          IncidentController, DTOs
 └── notification/
-    ├── domain/       NotificationChannel, NotificationDelivery, DeliveryQueue (JDBC), repositorios
+    ├── domain/       NotificationChannel, NotificationDelivery, RecipientConfirmation, ConfirmationStatus,
+    │                 DeliveryQueue (JDBC), repositorios (RecipientConfirmationRepository, con JDBC)
     ├── application/  ChannelService, ChannelConfigs, ChannelCleanupListener, IncidentEventsListener,
-    │                 DeliveryService, DeliveryRetentionJob, DeliveryProperties
+    │                 DeliveryService, DeliveryRetentionJob, DeliveryProperties, RecipientConfirmations,
+    │                 RecipientConfirmationRequested, RecipientConfirmationListener, RecipientConfirmationEmails,
+    │                 RecipientConfirmationPurgeJob, RecipientProperties
     ├── delivery/     DeliveryWorker, ChannelSender, EmailSender, EmailTemplates, WebhookSender, WebhookSigner,
     │                 WebhookPayloads, SendDeadline
-    └── web/          ChannelController, DTOs
+    └── web/          ChannelController, RecipientConfirmationController, DTOs
 ```
 
 Convenciones:

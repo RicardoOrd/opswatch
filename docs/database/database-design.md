@@ -90,9 +90,11 @@ Consecuencias del borrado lógico:
 | **Bloqueo optimista** (`version bigint` + `@Version`) | `users`, `organizations`, `memberships`, `projects`, `monitors`, `incidents`, `notification_channels` | Ediciones humanas poco frecuentes. Un conflicto → `409` |
 | **Bloqueo de fila pesimista** (`SELECT … FOR UPDATE`) | `monitor_state` en cada resultado, pausa, reanudación, borrado y cambio de intervalo. `monitors` al borrarlo, después de su `monitor_state`: el borrado lee la versión confirmada y un `PATCH` concurrente falla con `409` en vez de resucitarlo. `organizations` al cambiar roles, al crear un proyecto y al borrarla. `refresh_tokens` al rotar | Escrituras frecuentes o invariantes entre filas (último `OWNER`, un solo uso por refresh token, cuota y nombre de los proyectos, ningún proyecto vivo en una organización borrada) |
 | **Bloqueo compartido** (`SELECT … FOR SHARE`) | `projects` al añadirle un monitor (`ProjectDirectory.lockActive`) | El borrado del proyecto espera, así que su listener de limpieza ve todo lo que se le añadió |
-| **Advisory lock de transacción** (`pg_advisory_xact_lock(espacio, hashtext(clave))`) | Cuota de organizaciones por usuario y de monitores por organización (`shared.lock.AdvisoryLocks`, un espacio por cuota en `LockSpace`) | Una cuota no tiene una fila que bloquear: contar e insertar con el lock tomado no se pasa del límite con peticiones simultáneas |
+| **Advisory lock de transacción** (`pg_advisory_xact_lock(espacio, hashtext(clave))`) | Cuota de organizaciones por usuario y de monitores por organización (`shared.lock.AdvisoryLocks`, un espacio por cuota en `LockSpace`). `CHANNELS_OF_ORGANIZATION`: cuota de canales y presupuesto de confirmaciones de destinatarios por organización (OW-046) | Una cuota no tiene una fila que bloquear: contar e insertar con el lock tomado no se pasa del límite con peticiones simultáneas |
 | **`FOR UPDATE SKIP LOCKED`** | Claim de `monitor_state` y de `notification_deliveries` | Colas de trabajo con varios consumidores sin coordinación |
 | **Restricciones únicas** | Un incidente activo por monitor, una entrega por (canal, incidente, tipo), email único | Última línea de defensa ante carreras e idempotencia |
+
+**Orden de bloqueos de las confirmaciones de destinatarios (OW-046):** el advisory lock `CHANNELS_OF_ORGANIZATION`, después las filas de `recipient_confirmations` (y las de `channel_recipients`) y al final la fila del canal, que `update` escribe en el `flush` con su `@Version`, sin `FOR UPDATE` previo. Crear un canal toma el advisory lock antes de insertarlo, y `resend`, antes de leer el canal. Borrar un canal (o su proyecto) no toma el advisory lock: si el borrado confirma mientras `update` o `resend` escriben las referencias del mismo canal, la FK de `channel_recipients` hace fallar el cambio con un `500` y se deshace entero, en vez del `409` de un conflicto de versión. Es una carrera rara y no deja nada a medias. Confirmar y el listener que envía el email tocan cada uno una sola fila con un `UPDATE` y no esperan nada más, así que no forman ciclo. La purga toma las filas con `FOR UPDATE SKIP LOCKED` y no espera a nadie. Detalle en el [modelo de dominio](../architecture/domain-model.md#recipientconfirmation).
 
 Transacciones: `READ COMMITTED` (el valor por defecto) con los bloqueos anteriores donde hace falta. No se usa `SERIALIZABLE`: los reintentos por fallos de serialización complicarían todo el código, y los puntos críticos ya están cubiertos.
 
@@ -125,6 +127,8 @@ Dentro del monolito se mantienen por integridad. Son las que habría que sustitu
 | `incident_timeline.actor_user_id → users` | incident → identity | — |
 | `notification_channels (project_id, organization_id) → projects` | notification → organization | Notifications |
 | `notification_deliveries.incident_id → incidents` | notification → incident | Notifications |
+| `recipient_confirmations.organization_id → organizations` | notification → organization | Notifications |
+| `recipient_confirmations.requested_by → users` (`ON DELETE SET NULL`) | notification → identity | Notifications |
 
 ## 9. DDL preliminar
 

@@ -48,6 +48,13 @@ opswatch:
       # resuelve api.example.com a una IP pública). Los tests del motor lo activan en su propio contexto (OW-026)
       enabled: false
   notification:
+    recipients:
+      # Los tests de canales comparten usuarios y organizaciones, y los 20 por hora de producción se sumarían entre ellos;
+      # todas las peticiones de MockMvc llegan desde 127.0.0.1. Los límites reales se prueban en
+      # RecipientConfirmationRateLimitIT, con su propio contexto
+      rate-limit-per-organization: 100000/1h
+      rate-limit-per-user: 100000/1h
+      confirm-per-ip: 100000/1m
     delivery:
       # Sin worker en el contexto compartido: enviaría las entregas que crean los incidentes de los demás tests. Los tests
       # de entrega construyen el suyo contra GreenMail (OW-036)

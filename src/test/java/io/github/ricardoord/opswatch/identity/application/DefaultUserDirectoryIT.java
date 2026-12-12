@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.identity.UserDirectory;
 import io.github.ricardoord.opswatch.identity.domain.UserRepository;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,5 +37,21 @@ class DefaultUserDirectoryIT {
         assertThat(directory.verifiedEmailOf(unverified.id())).isEmpty();
         assertThat(directory.verifiedEmailOf(disabled.id())).isEmpty();
         assertThat(directory.verifiedEmailOf(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void verifiedEmailsOfSeveralAccountsOnlyCountsTheActiveAndVerifiedOnes() {
+        var verified =
+                users.save(aUser().withEmail(" Luis@Example.com").verified().build());
+        var another = users.save(aUser().verified().build());
+        var unverified = users.save(aUser().build());
+        var disabled = users.save(aUser().verified().disabled().build());
+
+        assertThat(directory.verifiedEmailsOf(
+                        List.of(verified.id(), another.id(), unverified.id(), disabled.id(), UUID.randomUUID())))
+                .containsOnlyKeys(verified.id(), another.id())
+                .containsEntry(verified.id(), "luis@example.com")
+                .containsEntry(another.id(), another.email());
+        assertThat(directory.verifiedEmailsOf(List.of())).isEmpty();
     }
 }

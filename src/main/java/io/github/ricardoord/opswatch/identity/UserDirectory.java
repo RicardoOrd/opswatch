@@ -22,4 +22,10 @@ public interface UserDirectory {
      * rest on the email being theirs, such as accepting an invitation sent to it.
      */
     Optional<String> verifiedEmailOf(UUID id);
+
+    /**
+     * {@link #verifiedEmailOf} for several accounts at once, in one query: the normalized email by user id, only for the
+     * ones that are {@code ACTIVE} and verified. Unknown, disabled and unverified accounts are left out.
+     */
+    Map<UUID, String> verifiedEmailsOf(Collection<UUID> ids);
 }

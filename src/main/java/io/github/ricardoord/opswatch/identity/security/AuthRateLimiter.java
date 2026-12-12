@@ -2,13 +2,11 @@ package io.github.ricardoord.opswatch.identity.security;
 
 import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.shared.error.RateLimitExceededException;
+import io.github.ricardoord.opswatch.shared.ratelimit.ClientAddressKey;
 import io.github.ricardoord.opswatch.shared.ratelimit.KeyedRateLimiter;
 import io.github.ricardoord.opswatch.shared.ratelimit.RateLimit;
 import io.github.ricardoord.opswatch.shared.security.EmailHash;
-import java.net.Inet6Address;
-import java.net.InetAddress;
 import java.time.Clock;
-import java.util.HexFormat;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
@@ -67,7 +65,7 @@ public class AuthRateLimiter {
      * @throws RateLimitExceededException with the time until the next attempt is allowed
      */
     public void checkLogin(String clientAddress, String email) {
-        loginPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        loginPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
         String normalizedEmail = User.normalizeEmail(email);
         loginPerEmail.consume(
                 normalizedEmail,
@@ -77,12 +75,12 @@ public class AuthRateLimiter {
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkRegistration(String clientAddress) {
-        registerPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        registerPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkVerifyEmail(String clientAddress) {
-        verifyEmailPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        verifyEmailPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /**
@@ -93,7 +91,7 @@ public class AuthRateLimiter {
      * @throws RateLimitExceededException with the time until the next attempt is allowed
      */
     public void checkResendVerification(String clientAddress, String email) {
-        resendVerificationPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        resendVerificationPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
         String normalizedEmail = User.normalizeEmail(email);
         resendVerificationPerEmail.consume(
                 normalizedEmail,
@@ -109,7 +107,7 @@ public class AuthRateLimiter {
      * @throws RateLimitExceededException with the time until the next attempt is allowed
      */
     public void checkPasswordReset(String clientAddress, String email) {
-        passwordResetPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        passwordResetPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
         String normalizedEmail = User.normalizeEmail(email);
         passwordResetPerEmail.consume(
                 normalizedEmail,
@@ -119,12 +117,12 @@ public class AuthRateLimiter {
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkPasswordResetConfirm(String clientAddress) {
-        passwordResetConfirmPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        passwordResetConfirmPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /** @throws RateLimitExceededException with the time until the next attempt is allowed */
     public void checkRefresh(String clientAddress) {
-        refreshPerIp.consume(addressKey(clientAddress), clientAddress, UnaryOperator.identity());
+        refreshPerIp.consume(ClientAddressKey.of(clientAddress), clientAddress, UnaryOperator.identity());
     }
 
     /**
@@ -134,23 +132,6 @@ public class AuthRateLimiter {
      */
     public void checkPasswordChange(UUID userId, String clientAddress) {
         passwordChangePerUser.consume(userId.toString(), clientAddress, event -> event.addKeyValue("user.id", userId));
-    }
-
-    /**
-     * An IPv4 address as is. An IPv6 address by its /64 prefix, the usual allocation to a single customer: otherwise an
-     * attacker would get a fresh bucket for each of its 2^64 addresses.
-     */
-    static String addressKey(String clientAddress) {
-        InetAddress address;
-        try {
-            address = InetAddress.ofLiteral(clientAddress);
-        } catch (IllegalArgumentException ex) {
-            return clientAddress;
-        }
-        if (address instanceof Inet6Address) {
-            return HexFormat.of().formatHex(address.getAddress(), 0, 8) + "/64";
-        }
-        return address.getHostAddress();
     }
 
     /** One named limit, with the security event it logs. */

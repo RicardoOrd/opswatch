@@ -7,9 +7,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.DynamicPropertyRegistrar;
 
 /**
- * The key of {@code SecretCipher} for the tests that start the application: a fresh AES-256 key per JVM, never the file
- * of {@code secrets/} (docs/devops/environments.md#perfiles). Imported by {@link IntegrationTest},
- * {@code ApplicationStartupIT} and {@code AuthRateLimitIT}.
+ * The keys of {@code SecretCipher} and of {@code Fingerprints} for the tests that start the application: a fresh key
+ * of each per JVM, never the files of {@code secrets/} (docs/devops/environments.md#perfiles). Imported by
+ * {@link IntegrationTest}, {@code ApplicationStartupIT} and {@code AuthRateLimitIT}.
  */
 @TestConfiguration(proxyBeanMethods = false)
 public class TestEncryptionKeys {
@@ -18,12 +18,14 @@ public class TestEncryptionKeys {
     public static final int ACTIVE_KEY_ID = 0;
 
     private static final String KEY = randomKey();
+    private static final String FINGERPRINT_KEY = randomKey();
 
     @Bean
     DynamicPropertyRegistrar testEncryptionProperties() {
         return registry -> {
             registry.add("opswatch.security.encryption.keys." + ACTIVE_KEY_ID, () -> KEY);
             registry.add("opswatch.security.encryption.active-key-id", () -> ACTIVE_KEY_ID);
+            registry.add("opswatch.security.fingerprint.key", () -> FINGERPRINT_KEY);
         };
     }
 

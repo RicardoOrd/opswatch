@@ -107,7 +107,9 @@ class EndpointAuthorizationMatrixIT {
             PATCH  /api/v1/notification-channels/{channelId}                200 200 403 403 404 401
             DELETE /api/v1/notification-channels/{channelId}                204 204 403 403 404 401
             POST   /api/v1/notification-channels/{channelId}/rotate-secret  200 200 403 403 404 401
+            POST   /api/v1/notification-channels/{channelId}/recipients/resend  202 202 403 403 404 401
             POST   /api/v1/notification-channels/{channelId}/test           202 202 403 403 404 401
+            POST   /api/v1/notification-recipients/confirm                  204 204 204 204 204 204
             GET    /api/v1/notification-channels/{channelId}/deliveries     200 200 200 403 404 401
             """;
 
@@ -406,6 +408,18 @@ class EndpointAuthorizationMatrixIT {
                 (mvc, fixture) ->
                         mvc.post().uri("/api/v1/notification-channels/{channelId}/rotate-secret", fixture.channel()));
         requests.put(
+                "POST /api/v1/notification-channels/{channelId}/recipients/resend",
+                (mvc, fixture) -> mvc.post()
+                        .uri("/api/v1/notification-channels/{channelId}/recipients/resend", fixture.emailChannel()));
+        // Public, like the endpoints of /api/v1/auth: the token of the email is what authorizes, and it works for every
+        // caller (the fixture of each case has its own)
+        requests.put(
+                "POST /api/v1/notification-recipients/confirm",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/notification-recipients/confirm",
+                        "{\"token\": \"%s\"}".formatted(fixture.recipientToken())));
+        requests.put(
                 "POST /api/v1/notification-channels/{channelId}/test",
                 (mvc, fixture) -> mvc.post().uri("/api/v1/notification-channels/{channelId}/test", fixture.channel()));
         requests.put(
@@ -491,6 +505,15 @@ class EndpointAuthorizationMatrixIT {
                         new ChannelDestination.Webhook("https://" + TestHostResolver.PUBLIC_HOST + "/hooks"))
                 .channel()
                 .id();
+        UUID emailChannel = channels.create(
+                        Objects.requireNonNull(owner),
+                        organization,
+                        "On call",
+                        null,
+                        new ChannelDestination.Email(List.of(uniqueEmail())))
+                .channel()
+                .id();
+        String recipientToken = insertPendingRecipient(organization);
         return new Fixture(
                 organization,
                 project,
@@ -498,6 +521,8 @@ class EndpointAuthorizationMatrixIT {
                 pausedMonitor,
                 incident,
                 channel,
+                emailChannel,
+                recipientToken,
                 callerTokens,
                 subject,
                 subjectEmail,
@@ -505,6 +530,22 @@ class EndpointAuthorizationMatrixIT {
                 resetPasswordToken,
                 invitation,
                 invitationToken);
+    }
+
+    /** An address of the organization waiting for its confirmation, whose email went out with this token. */
+    private String insertPendingRecipient(UUID organization) {
+        String token = OpaqueTokens.newValue("oct_");
+        jdbc.update(
+                """
+                INSERT INTO recipient_confirmations (id, organization_id, address_fingerprint, address_ciphertext, token_hash,
+                                                     requested_at, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, now(), now() + interval '7 days', now())""",
+                UUID.randomUUID(),
+                organization,
+                OpaqueTokens.sha256(UUID.randomUUID().toString()),
+                new byte[] {1, 2, 3},
+                OpaqueTokens.sha256(token));
+        return token;
     }
 
     /** A pending invitation to the organization for a VIEWER; with a token, the way the email would carry it. */
@@ -557,6 +598,8 @@ class EndpointAuthorizationMatrixIT {
      * @param pausedMonitor a paused monitor of the project, which can be resumed
      * @param incident an open incident of {@code monitor}, which can be acknowledged
      * @param channel a webhook channel of the organization, whose secret can be rotated
+     * @param emailChannel an email channel of the organization, whose recipients can be asked to confirm again
+     * @param recipientToken the token of the confirmation email of an address of the organization
      * @param tokens the access token of each caller; none for {@link Caller#ANONYMOUS}
      * @param subject a {@code MEMBER} that the member endpoints change or remove
      * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
@@ -571,6 +614,8 @@ class EndpointAuthorizationMatrixIT {
             UUID pausedMonitor,
             UUID incident,
             UUID channel,
+            UUID emailChannel,
+            String recipientToken,
             Map<Caller, @Nullable String> tokens,
             UUID subject,
             String subjectEmail,

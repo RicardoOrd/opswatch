@@ -13,6 +13,7 @@ import io.github.ricardoord.opswatch.shared.error.ConflictException;
 import io.github.ricardoord.opswatch.shared.error.InvalidFieldException;
 import io.github.ricardoord.opswatch.shared.error.PreconditionFailedException;
 import io.github.ricardoord.opswatch.shared.error.QuotaExceededException;
+import io.github.ricardoord.opswatch.shared.error.RateLimitExceededException;
 import io.github.ricardoord.opswatch.shared.error.ResourceNotFoundException;
 import io.github.ricardoord.opswatch.shared.error.TargetNotAllowedException;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
@@ -22,9 +23,11 @@ import io.github.ricardoord.opswatch.shared.web.ETags;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -56,6 +59,7 @@ public class ChannelService {
     private final SigningSecrets secrets;
     private final AccessControl access;
     private final ChannelAccess channelAccess;
+    private final RecipientConfirmations recipients;
     private final ProjectDirectory projects;
     private final TargetPolicy targets;
     private final AdvisoryLocks locks;
@@ -70,6 +74,7 @@ public class ChannelService {
             SigningSecrets secrets,
             AccessControl access,
             ChannelAccess channelAccess,
+            RecipientConfirmations recipients,
             ProjectDirectory projects,
             TargetPolicy targets,
             AdvisoryLocks locks,
@@ -82,6 +87,7 @@ public class ChannelService {
         this.secrets = secrets;
         this.access = access;
         this.channelAccess = channelAccess;
+        this.recipients = recipients;
         this.projects = projects;
         this.targets = targets;
         this.locks = locks;
@@ -94,7 +100,8 @@ public class ChannelService {
     /**
      * Enabled from the start. Creations in one organization take turns on an advisory lock for the quota, and a channel
      * limited to a project holds it ({@link ProjectDirectory#lockActive}), so that it is never born in a project whose
-     * deletion has gone through.
+     * deletion has gone through. An email channel asks its recipients to confirm, within the budget of the organization
+     * and of the user ({@link RecipientConfirmations#sync}); the channel is created even if the budget has run out.
      *
      * @param projectId a project of the organization; null for every project
      * @throws ResourceNotFoundException if the organization or the project is missing or deleted, the project is of
@@ -123,7 +130,7 @@ public class ChannelService {
             channels.save(channel);
             // Assigns the version for the ETag of the response
             channels.flush();
-            return new ChannelView(channel, config, true);
+            return new ChannelView(channel, config, true, askForRecipients(userId, channel, config));
         });
     }
 
@@ -131,7 +138,22 @@ public class ChannelService {
     @Transactional(readOnly = true)
     public Page<ChannelView> listOf(UUID userId, UUID organizationId, Pageable pageable) {
         access.require(userId, organizationId, Permission.CHANNEL_READ);
-        return channels.findByOrganizationId(organizationId, pageable).map(this::view);
+        Page<NotificationChannel> page = channels.findByOrganizationId(organizationId, pageable);
+        Map<UUID, ChannelConfig> unsealed = new HashMap<>();
+        Set<String> addresses = new HashSet<>();
+        for (NotificationChannel channel : page) {
+            ChannelConfig config = configs.unseal(channel);
+            unsealed.put(channel.id(), config);
+            if (config instanceof ChannelConfig.Email email) {
+                addresses.addAll(email.recipients());
+            }
+        }
+        // Once for the whole page: the members and the confirmations of the organization, not one query per channel
+        Set<String> deliverable = recipients.deliverable(organizationId, addresses);
+        return page.map(channel -> {
+            ChannelConfig config = unsealed.get(channel.id());
+            return new ChannelView(channel, config, false, deliverableOf(config, deliverable));
+        });
     }
 
     /** @throws ResourceNotFoundException if it is missing, or the user is not a member of its organization (404) */
@@ -142,7 +164,8 @@ public class ChannelService {
 
     /**
      * Only what is sent changes; the type never does. A new URL keeps the signing secret. The URL is checked before the
-     * transaction, which authorizes again and compares {@code If-Match}.
+     * transaction, which authorizes again and compares {@code If-Match}. Recipients that change are asked to confirm like
+     * those of a new channel, within the budget; the channel is saved even if the budget has run out.
      *
      * @param name null to keep it
      * @param enabled null to keep it
@@ -182,6 +205,7 @@ public class ChannelService {
                 channel.limitTo(checkedProject(channel.organizationId(), projectId.value()), clock);
             }
             ChannelConfig config = configs.unseal(channel);
+            boolean recipientsChanged = false;
             if (checked != null) {
                 // A webhook keeps its secret: only the URL was sent
                 ChannelConfig changed = checked instanceof ChannelConfig.Webhook webhook
@@ -190,11 +214,17 @@ public class ChannelService {
                 if (!changed.equals(config)) {
                     channel.reconfigure(configs.seal(channel.id(), changed), clock);
                     config = changed;
+                    recipientsChanged = changed instanceof ChannelConfig.Email;
                 }
             }
+            // The advisory lock of the organization, then the rows of the confirmations; the row of the channel last,
+            // at the flush
+            Set<String> deliverable = recipientsChanged
+                    ? askForRecipients(userId, channel, config)
+                    : deliverableOf(channel.organizationId(), config);
             // Fails here on a concurrent change (@Version), and gives the response its new version
             channels.flush();
-            return new ChannelView(channel, config, false);
+            return new ChannelView(channel, config, false, deliverable);
         });
     }
 
@@ -213,7 +243,35 @@ public class ChannelService {
             ChannelConfig rotated = new ChannelConfig.Webhook(webhook.url(), secrets.next());
             channel.reconfigure(configs.seal(channel.id(), rotated), clock);
             channels.flush();
-            return new ChannelView(channel, rotated, true);
+            return new ChannelView(channel, rotated, true, Set.of());
+        });
+    }
+
+    /**
+     * Asks again for the confirmation of the addresses of the channel that are still pending, are not those of a member
+     * and were not asked for in the last 24 hours, within the budget. For the addresses of a channel that nobody asked
+     * about (those of before OW-046) and for one whose email went missing. The organization's advisory lock is taken
+     * before the channel is read, so that a change to its recipients that commits meanwhile is not undone.
+     *
+     * @throws ResourceNotFoundException if it is missing, or the user is not a member of its organization (404)
+     * @throws ConflictException if it is not an email channel (409)
+     * @throws RateLimitExceededException if there is something to ask for and the budget of the organization or of the
+     *     user has run out (429)
+     */
+    public void resendConfirmations(UUID userId, UUID channelId) {
+        NotificationChannel seen = authorized(userId, channelId, Permission.CHANNEL_WRITE);
+        requireEmail(seen.type());
+        transactions.executeWithoutResult(transaction -> {
+            locks.lock(LockSpace.CHANNELS_OF_ORGANIZATION, seen.organizationId());
+            NotificationChannel channel = authorized(userId, channelId, Permission.CHANNEL_WRITE);
+            if (!(configs.unseal(channel) instanceof ChannelConfig.Email email)) {
+                throw notAnEmailChannel();
+            }
+            RecipientConfirmations.Outcome outcome =
+                    recipients.sync(channel.organizationId(), channel.id(), email.recipients(), userId);
+            if (outcome.outOfBudget()) {
+                throw new RateLimitExceededException(outcome.retryAfter());
+            }
         });
     }
 
@@ -276,7 +334,43 @@ public class ChannelService {
     }
 
     private ChannelView view(NotificationChannel channel) {
-        return new ChannelView(channel, configs.unseal(channel), false);
+        ChannelConfig config = configs.unseal(channel);
+        return new ChannelView(channel, config, false, deliverableOf(channel.organizationId(), config));
+    }
+
+    /** Points the channel at the confirmation of each recipient and asks for the ones that need it. */
+    private Set<String> askForRecipients(UUID userId, NotificationChannel channel, ChannelConfig config) {
+        if (!(config instanceof ChannelConfig.Email email)) {
+            return Set.of();
+        }
+        recipients.sync(channel.organizationId(), channel.id(), email.recipients(), userId);
+        return deliverableOf(channel.organizationId(), config);
+    }
+
+    private Set<String> deliverableOf(UUID organizationId, ChannelConfig config) {
+        return config instanceof ChannelConfig.Email email
+                ? recipients.deliverable(organizationId, email.recipients())
+                : Set.of();
+    }
+
+    /** Of the recipients of this channel, the ones in {@code deliverable}, which can come from other channels too. */
+    private static Set<String> deliverableOf(ChannelConfig config, Set<String> deliverable) {
+        if (!(config instanceof ChannelConfig.Email email)) {
+            return Set.of();
+        }
+        Set<String> own = new HashSet<>(email.recipients());
+        own.retainAll(deliverable);
+        return own;
+    }
+
+    private static void requireEmail(ChannelType type) {
+        if (type != ChannelType.EMAIL) {
+            throw notAnEmailChannel();
+        }
+    }
+
+    private static ConflictException notAnEmailChannel() {
+        return new ConflictException("Only an email channel has recipients to confirm.");
     }
 
     private <T> T inTransaction(Supplier<T> work) {
