@@ -16,7 +16,8 @@ src/main/resources/db/migration/
 ├── V8__monitoring_create_monitor_checks.sql                        (OW-027, prevista)
 ├── V9__incident_create_incidents_and_timeline.sql                  (OW-032, prevista)
 ├── V10__notification_create_channels_and_deliveries.sql            (OW-035, prevista)
-└── V11__identity_create_account_tokens.sql                         (OW-037)
+├── V11__identity_create_account_tokens.sql                         (OW-037)
+└── V12__organization_create_invitations.sql                        (OW-038)
 ```
 
 Hasta V7 son las migraciones reales, en el orden en que se aplicaron. Las demás son la secuencia prevista para las Fases 3 y 4: **los números reales se asignan al implementar cada una**, y por eso las issues nombran la migración sin número.

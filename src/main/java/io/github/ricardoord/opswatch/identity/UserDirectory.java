@@ -15,4 +15,11 @@ public interface UserDirectory {
 
     /** The users among {@code ids} that exist, by id. */
     Map<UUID, UserSummary> findAllById(Collection<UUID> ids);
+
+    /**
+     * The normalized email of the account, only if it is {@code ACTIVE} and has verified that email: whoever holds the
+     * account controls the mailbox. Empty for an account that is unknown, disabled or unverified. For decisions that
+     * rest on the email being theirs, such as accepting an invitation sent to it.
+     */
+    Optional<String> verifiedEmailOf(UUID id);
 }

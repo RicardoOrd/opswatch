@@ -4,6 +4,7 @@ import io.github.ricardoord.opswatch.identity.UserDirectory;
 import io.github.ricardoord.opswatch.identity.UserSummary;
 import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.identity.domain.UserRepository;
+import io.github.ricardoord.opswatch.identity.domain.UserStatus;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
@@ -40,6 +41,14 @@ class DefaultUserDirectory implements UserDirectory {
         return users.findAllById(ids).stream()
                 .map(DefaultUserDirectory::summary)
                 .collect(Collectors.toMap(UserSummary::id, Function.identity()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> verifiedEmailOf(UUID id) {
+        return users.findById(id)
+                .filter(user -> user.status() == UserStatus.ACTIVE && user.emailVerifiedAt() != null)
+                .map(User::email);
     }
 
     private static UserSummary summary(User user) {

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Every value goes through th:text, which escapes it: the names of the organization and of who invites are typed by users (T-34) -->
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>You have been invited to an OpsWatch organization</title>
+</head>
+<body style="font-family: Arial, Helvetica, sans-serif; color: #1f2328; line-height: 1.5;">
+<p style="font-size: 18px; margin: 0 0 16px;"><strong>You have been invited to an organization</strong></p>
+<p style="margin: 0 0 16px;">
+    <span th:text="${inviterName}">Ana</span> invited you to join the organization
+    "<span th:text="${organizationName}">Acme</span>" on OpsWatch with the role
+    <strong th:text="${role}">MEMBER</strong>.
+</p>
+<p style="margin: 0 0 16px;">
+    The invitation works once and expires on <span th:text="${expiresAt}">2026-12-18 12:00 UTC</span>.
+</p>
+<p style="margin: 0 0 16px;">
+    To accept it you need an OpsWatch account with this email address, already verified. If you do not have one,
+    register with this address, verify it, and then accept.
+</p>
+<p style="margin: 0 0 16px;">Your invitation token:</p>
+<p style="margin: 0 0 16px; font-family: Consolas, Menlo, monospace; font-size: 15px;"><code th:text="${token}">oit_…</code></p>
+<p style="margin: 0 0 16px;">
+    To accept with the API, signed in, send it in the body of <code>POST /api/v1/invitations/accept</code>:
+    <code>{"token": "…"}</code>.
+</p>
+<p style="margin: 0 0 16px;" th:if="${acceptUrl != null}">
+    Or <a th:href="${acceptUrl}" href="#">accept in the web client</a>.
+</p>
+<p style="margin-top: 24px; font-size: 12px; color: #59636e;">
+    If you were not expecting this invitation, ignore this email: nothing happens until the token is used. Do not share
+    the token with anyone.
+</p>
+</body>
+</html>

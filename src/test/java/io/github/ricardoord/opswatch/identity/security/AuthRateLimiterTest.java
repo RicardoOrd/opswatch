@@ -9,6 +9,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.ricardoord.opswatch.shared.error.RateLimitExceededException;
 import io.github.ricardoord.opswatch.shared.ratelimit.RateLimit;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import io.github.ricardoord.opswatch.shared.time.MutableClock;
 import java.time.Duration;
 import java.time.Instant;

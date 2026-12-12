@@ -1,4 +1,4 @@
-package io.github.ricardoord.opswatch.identity.security;
+package io.github.ricardoord.opswatch.shared.security;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

@@ -8,6 +8,7 @@ import io.github.ricardoord.opswatch.identity.application.AccountTokens;
 import io.github.ricardoord.opswatch.identity.security.AccessTokenIssuer;
 import io.github.ricardoord.opswatch.notification.application.ChannelDestination;
 import io.github.ricardoord.opswatch.notification.application.ChannelService;
+import io.github.ricardoord.opswatch.shared.token.OpaqueTokens;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -77,6 +78,12 @@ class EndpointAuthorizationMatrixIT {
             POST   /api/v1/organizations/{orgId}/members            201 201 403 403 404 401
             PATCH  /api/v1/organizations/{orgId}/members/{userId}   200 200 403 403 404 401
             DELETE /api/v1/organizations/{orgId}/members/{userId}   204 204 403 403 404 401
+            POST   /api/v1/organizations/{orgId}/invitations        201 201 403 403 404 401
+            GET    /api/v1/organizations/{orgId}/invitations        200 200 403 403 404 401
+            GET    /api/v1/invitations/{invitationId}               200 200 403 403 404 401
+            POST   /api/v1/invitations/{invitationId}/resend        202 202 403 403 404 401
+            DELETE /api/v1/invitations/{invitationId}               204 204 403 403 404 401
+            POST   /api/v1/invitations/accept                       400 400 400 400 400 401
             POST   /api/v1/organizations/{orgId}/projects           201 201 403 403 404 401
             GET    /api/v1/organizations/{orgId}/projects           200 200 200 200 404 401
             GET    /api/v1/projects/{projectId}                     200 200 200 200 404 401
@@ -291,6 +298,32 @@ class EndpointAuthorizationMatrixIT {
                                 fixture.organization(),
                                 fixture.subject()));
         requests.put(
+                "POST /api/v1/organizations/{orgId}/invitations",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/organizations/" + fixture.organization() + "/invitations",
+                        "{\"email\": \"%s\", \"role\": \"VIEWER\"}".formatted(uniqueEmail())));
+        requests.put(
+                "GET /api/v1/organizations/{orgId}/invitations",
+                (mvc, fixture) -> mvc.get().uri("/api/v1/organizations/{orgId}/invitations", fixture.organization()));
+        requests.put(
+                "GET /api/v1/invitations/{invitationId}",
+                (mvc, fixture) -> mvc.get().uri("/api/v1/invitations/{invitationId}", fixture.invitation()));
+        requests.put(
+                "POST /api/v1/invitations/{invitationId}/resend",
+                (mvc, fixture) -> mvc.post().uri("/api/v1/invitations/{invitationId}/resend", fixture.invitation()));
+        requests.put(
+                "DELETE /api/v1/invitations/{invitationId}",
+                (mvc, fixture) -> mvc.delete().uri("/api/v1/invitations/{invitationId}", fixture.invitation()));
+        // A valid token of an invitation to an email that none of the callers has: the answer is invalid-token for
+        // every signed-in caller. Accepting with success is in InvitationAcceptApiIT
+        requests.put(
+                "POST /api/v1/invitations/accept",
+                (mvc, fixture) -> json(
+                        mvc.post(),
+                        "/api/v1/invitations/accept",
+                        "{\"token\": \"%s\"}".formatted(fixture.invitationToken())));
+        requests.put(
                 "POST /api/v1/organizations/{orgId}/projects",
                 (mvc, fixture) -> json(
                         mvc.post(),
@@ -445,6 +478,9 @@ class EndpointAuthorizationMatrixIT {
                 accountTokens.issue(insertUnverifiedUser(passwordHash), AccountTokenPurpose.VERIFY_EMAIL);
         String resetPasswordToken =
                 accountTokens.issue(insertUser(uniqueEmail(), passwordHash), AccountTokenPurpose.RESET_PASSWORD);
+        UUID invitation = insertInvitation(organization, Objects.requireNonNull(owner), uniqueEmail(), null);
+        String invitationToken = OpaqueTokens.newValue("oit_");
+        insertInvitation(organization, Objects.requireNonNull(owner), uniqueEmail(), invitationToken);
         UUID project = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO projects (id, organization_id, name, created_at, updated_at)
@@ -476,7 +512,18 @@ class EndpointAuthorizationMatrixIT {
                 subjectEmail,
                 newcomerEmail,
                 verifyEmailToken,
-                resetPasswordToken);
+                resetPasswordToken,
+                invitation,
+                invitationToken);
+    }
+
+    /** A pending invitation to the organization for a VIEWER; with a token, the way the email would carry it. */
+    private UUID insertInvitation(UUID organization, UUID invitedBy, String email, @Nullable String token) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO invitations (id, organization_id, email, role, token_hash, invited_by, created_at, expires_at)
+                VALUES (?, ?, ?, 'VIEWER', ?, ?, now(), now() + interval '7 days')""", id, organization, email, token == null ? null : OpaqueTokens.sha256(token), invitedBy);
+        return id;
     }
 
     private UUID insertMonitor(UUID organization, UUID project, String name, boolean paused) {
@@ -525,6 +572,8 @@ class EndpointAuthorizationMatrixIT {
      * @param newcomerEmail a user with an account who is not a member yet
      * @param verifyEmailToken a verification token issued by {@link AccountTokens} to an unverified account
      * @param resetPasswordToken a password reset token issued by {@link AccountTokens} to an account of its own
+     * @param invitation a pending invitation of a {@code VIEWER} to the organization
+     * @param invitationToken the token of another invitation, addressed to an email that has no account
      */
     private record Fixture(
             UUID organization,
@@ -538,5 +587,7 @@ class EndpointAuthorizationMatrixIT {
             String subjectEmail,
             String newcomerEmail,
             String verifyEmailToken,
-            String resetPasswordToken) {}
+            String resetPasswordToken,
+            UUID invitation,
+            String invitationToken) {}
 }

@@ -15,7 +15,7 @@ import io.github.ricardoord.opswatch.identity.TestEmails;
 import io.github.ricardoord.opswatch.identity.application.AccountTokenPurpose;
 import io.github.ricardoord.opswatch.identity.application.AccountTokens;
 import io.github.ricardoord.opswatch.identity.application.PasswordResetService;
-import io.github.ricardoord.opswatch.identity.security.EmailHash;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;

@@ -4,7 +4,7 @@ import io.github.ricardoord.opswatch.identity.VerificationEmailRequested;
 import io.github.ricardoord.opswatch.identity.domain.User;
 import io.github.ricardoord.opswatch.identity.domain.UserRepository;
 import io.github.ricardoord.opswatch.identity.domain.UserStatus;
-import io.github.ricardoord.opswatch.identity.security.EmailHash;
+import io.github.ricardoord.opswatch.shared.security.EmailHash;
 import java.time.Clock;
 import java.util.UUID;
 import org.slf4j.Logger;

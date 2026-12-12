@@ -1,0 +1,20 @@
+[(${inviterName})] invited you to join the organization "[(${organizationName})]" on OpsWatch with the role [(${role})].
+
+The invitation works once and expires on [(${expiresAt})].
+
+To accept it you need an OpsWatch account with this email address, already verified. If you do not have one, register with this address, verify it, and then accept.
+
+Your invitation token:
+
+[(${token})]
+
+To accept with the API, signed in, send it in the body:
+
+POST /api/v1/invitations/accept
+{"token": "[(${token})]"}
+[# th:if="${acceptUrl != null}"]
+Or open this link, which does the same in the web client:
+
+[(${acceptUrl})]
+[/]
+If you were not expecting this invitation, ignore this email: nothing happens until the token is used. Do not share the token with anyone.
