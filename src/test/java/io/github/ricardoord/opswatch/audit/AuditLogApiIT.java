@@ -210,6 +210,9 @@ class AuditLogApiIT {
                 "actorId=",
                 "from=yesterday",
                 "to=2020-13-01T00:00:00Z",
+                "to=%2B300000-01-01T00:00:00Z",
+                "from=%2B1000000000-01-01T00:00:00Z",
+                "from=-0001-01-01T00:00:00Z",
                 "from=" + now + "&to=" + now,
                 "from=" + BASE.plusSeconds(1) + "&to=" + now,
                 "limit=0",
@@ -229,6 +232,18 @@ class AuditLogApiIT {
                 .extractingPath("$.code")
                 .isEqualTo("invalid-parameter");
         assertThat(kit.auditLog(owner, organization, "limit=200")).hasStatus(200);
+    }
+
+    /** Like no filter: the same parameter Spring turns into an empty list. */
+    @Test
+    void anEmptyActionIsNoFilter() {
+        Caller owner = kit.user();
+        UUID organization = kit.organizationOf(owner, "CharityLink");
+        UUID paused = kit.entry(organization, BASE, UUID.randomUUID(), "monitor.paused", owner.id());
+        UUID resumed = kit.entry(organization, BASE.plusSeconds(1), UUID.randomUUID(), "monitor.resumed", owner.id());
+
+        assertThat(ids(kit.auditLog(owner, organization, "action=")))
+                .containsExactly(resumed.toString(), paused.toString());
     }
 
     @Test

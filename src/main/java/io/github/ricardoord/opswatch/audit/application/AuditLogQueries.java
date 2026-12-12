@@ -34,6 +34,9 @@ public class AuditLogQueries {
     private static final String ACTIONS =
             Arrays.stream(AuditAction.values()).map(AuditAction::value).collect(Collectors.joining(", "));
 
+    private static final Instant EARLIEST = Instant.parse("0001-01-01T00:00:00Z");
+    private static final Instant LATEST = Instant.parse("9999-12-31T23:59:59.999999Z");
+
     private final AccessControl access;
     private final AuditLogRepository entries;
     private final UserDirectory users;
@@ -54,7 +57,7 @@ public class AuditLogQueries {
      * @throws io.github.ricardoord.opswatch.shared.error.PermissionDeniedException if the user's role lacks
      *     {@code AUDIT_READ} (403)
      * @throws InvalidParameterException if an action is not in the catalog, {@code actorId} is not a UUID or
-     *     {@code from} is not before {@code to} (400)
+     *     {@code from} or {@code to} is outside years 1 to 9999, or {@code from} is not before {@code to} (400)
      */
     @Transactional(readOnly = true)
     public CursorPage<AuditLogItem> entriesOf(
@@ -68,6 +71,8 @@ public class AuditLogQueries {
         access.require(userId, organizationId, Permission.AUDIT_READ);
         Set<AuditAction> wanted = actions(actions);
         UUID actor = actor(actorId);
+        checkInRange("from", from);
+        checkInRange("to", to);
         if (from != null && to != null && !from.isBefore(to)) {
             throw new InvalidParameterException("'from' must be before 'to'.");
         }
@@ -96,6 +101,16 @@ public class AuditLogQueries {
                 row.targetId(),
                 row.details(),
                 row.requestId());
+    }
+
+    /**
+     * Years 1 to 9999 cover any real search. Further out, {@code OffsetDateTime} or PostgreSQL's {@code timestamptz}
+     * gives up and the answer would be a 500, not a 400.
+     */
+    private static void checkInRange(String name, @Nullable Instant instant) {
+        if (instant != null && (instant.isBefore(EARLIEST) || instant.isAfter(LATEST))) {
+            throw new InvalidParameterException("'" + name + "' must be between " + EARLIEST + " and " + LATEST + ".");
+        }
     }
 
     private static Set<AuditAction> actions(Collection<String> names) {
