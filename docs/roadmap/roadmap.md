@@ -42,7 +42,7 @@ flowchart LR
     subgraph Cond["V3–V5: condicionadas a datos"]
         P10["10 Extracción de<br/>Monitoring"] --> P11["11 Broker de<br/>eventos"] --> P12["12 Notifications<br/>y Analytics"]
     end
-    P6 --> P7
+    P6 --> FE["Frontend<br/>(tras 1.0.0)"] --> P7
     P9 -. "solo si C1–C4" .-> P10
 ```
 
@@ -171,6 +171,14 @@ flowchart LR
 - **Riesgos:** configuración de producción distinta de la probada. Mitigación: staging casi idéntico y salvaguardas de arranque.
 - **Documentación:** runbook, README con la URL de la demo, nota del proyecto en el vault.
 
+## Frontend, tras la 1.0.0
+
+Decidido por Ricardo el 2026-12-14: la interfaz web empieza en cuanto la v1.0.0 esté desplegada, antes de la Fase 7. El portafolio necesita una demo visual, y sin despliegue no hay dónde enseñarla.
+
+- **Antes de empezar:** un ADR con el stack ([decisiones abiertas](../architecture/open-decisions.md)) y las pantallas de la primera entrega.
+- **Restricción:** se sirve desde el mismo sitio que la API, por la cookie `SameSite=Strict` del refresh token ([ADR-004](../adr/ADR-004-security-strategy.md)).
+- **Fuera de esta etapa:** el tiempo real y las páginas de estado, que siguen en la Fase 8.
+
 ## Fase 7: Observabilidad y benchmarks base (V2)
 
 - **Objetivo:** ver el sistema y **medir sus límites** para tomar las decisiones siguientes con datos.
@@ -185,7 +193,7 @@ flowchart LR
 ## Fase 8: Tiempo real y páginas de estado (V2)
 
 - **Objetivo:** las funcionalidades visibles que faltan para un producto de monitoreo completo.
-- **Funcionalidades:** stream de eventos de estado e incidentes por organización o proyecto ([ADR-013](../adr/ADR-013-realtime-transport.md)); páginas de estado públicas (`StatusPage`, `StatusPageComponent`); ventanas de mantenimiento; frontend mínimo si se decide ([decisiones abiertas](../architecture/open-decisions.md)).
+- **Funcionalidades:** stream de eventos de estado e incidentes por organización o proyecto ([ADR-013](../adr/ADR-013-realtime-transport.md)); páginas de estado públicas (`StatusPage`, `StatusPageComponent`); ventanas de mantenimiento; sus pantallas en el frontend, que ya existe desde la etapa [Frontend, tras la 1.0.0](#frontend-tras-la-100).
 - **Dependencias:** Fase 7 (para medir el costo del tiempo real).
 - **Definition of Done:** un usuario ve el cambio de estado de un monitor sin recargar; una página de estado pública no filtra nada privado (test).
 - **Criterios de aceptación:** latencia desde la transición hasta la notificación en el cliente < 2 s; la página de estado carga sin autenticación con cache y rate limit.
