@@ -43,14 +43,19 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Avisos por email de la apertura y la resolución de cada incidente: entregas fiables tras el commit (sobreviven a un reinicio), reintentos con backoff, prueba de canales limitada a 5 por minuto e historial de entregas (OW-036) | **Implemented** |
 | Webhooks firmados con HMAC-SHA256 y marca de tiempo, sin redirects, con la política SSRF en cada envío y un plazo de 5 s; guía de verificación para los receptores (OW-043) | **Implemented** |
 | Rechazo de contraseñas comunes al registrarse y al cambiarla: 46 146 de una lista pública de filtraciones, dentro del jar y sin distinguir mayúsculas (OW-039) | **Implemented** |
+| Registro sin enumeración: responde `202` exista o no el email, y una cuenta no inicia sesión hasta verificar su email con un token de un solo uso que llega por correo y nunca se guarda en claro (OW-037, v0.5.0 en curso) | **Implemented** |
+| Reset de contraseña por email: la petición responde `202` exista o no la cuenta, el token caduca a los 30 minutos y el cambio cierra todas las sesiones (OW-047, v0.5.0 en curso) | **Implemented** |
+| Invitaciones a organizaciones: un miembro entra solo si acepta la invitación que le llega por email, que caduca a los 7 días y no revela si el email tiene cuenta; sustituyen al alta directa por email (OW-038, v0.5.0 en curso) | **Implemented** |
 | Los canales de email solo envían a direcciones que confirmaron que quieren los avisos o a miembros de la organización con el email verificado; la dirección se guarda cifrada y se busca por una huella con clave (OW-046) | **Implemented** |
 | Baja de los destinatarios de los avisos por email: desde el propio email, sin cuenta, con un token para darse de baja y deshacerla y otro, solo de baja, para el clic de `List-Unsubscribe` (RFC 8058); un mensaje por destinatario y las bajas se guardan como lista de supresión (OW-049, v0.5.0 en curso) | **Implemented** |
 | Audit log de las acciones sensibles de cada organización (roles y miembros, invitaciones, borrados, pausas, canales y destinatarios): una entrada con quien la hizo, escrita en la transacción de la propia acción, legible por `OWNER` y `ADMIN` por la API y conservada 365 días (OW-040, v0.5.0 en curso) | **Implemented** |
 | Rate limiting general de la API: 300 peticiones por minuto por usuario autenticado (`sub` del JWT), en toda petición con JWT válido, además de los límites de cada endpoint; `429 rate-limited` con `Retry-After`, y un evento `api.rate_limited` por ráfaga (OW-041, v0.5.0 en curso) | **Implemented** |
 | Límite de concurrencia por host de destino en el motor: 10 checks en vuelo por host y por instancia, con el resto aplazado 5 s dentro de la transacción del claim, y gauge y aviso de concentración de monitores por host (OW-041, v0.5.0 en curso) | **Implemented** |
+| Reintento de las publicaciones de eventos: las fallidas se reenvían con esperas crecientes bajo un lock entre instancias, y las que llevan más de 5 minutos en vuelo pasan a fallidas para reintentarse; un arranque ya no reenvía nada (OW-037 y OW-048, v0.5.0 en curso) | **Implemented** |
+| Los filtros de fecha `from` y `to` de checks, incidentes y audit log admiten los años 1 a 9999; fuera de ese rango responden `400 invalid-parameter` en lugar de `500` (OW-050, v0.5.0 en curso) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Solo le falta OW-042: CodeQL, ZAP, comparación del OpenAPI en CI y revisión del threat model. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
@@ -82,8 +87,10 @@ Cada monitor hace algo como `GET https://api.example.com/health` cada 60 segundo
 | Monitores HTTP/HTTPS configurables, con headers cifrados, pausa y reanudación | **Implemented** | 2 |
 | Motor de health checks periódicos con protección contra SSRF | **Implemented** | 3 |
 | Historial de checks, uptime y percentiles de latencia | **Implemented** | 3 |
-| Incidentes automáticos con reconocimiento (acknowledge) y resolución | Planned | 4 |
-| Notificaciones por email y por webhook firmado con HMAC | Planned | 4 |
+| Incidentes automáticos con reconocimiento (acknowledge) y resolución | **Implemented** | 4 |
+| Notificaciones por email y por webhook firmado con HMAC | **Implemented** | 4 |
+| Verificación de email, reset de contraseña, invitaciones, audit log y rate limiting de toda la API | **Implemented** | 5 |
+| CodeQL, escaneo de la API con ZAP y comparación del OpenAPI en CI | Planned | 5 |
 | Despliegue público en un VPS con CI/CD | Planned | 6 |
 | Métricas en Prometheus, dashboards en Grafana y benchmarks reproducibles | Planned | 7 |
 | Actualizaciones en tiempo real y páginas de estado públicas | Planned | 8 |
