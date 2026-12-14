@@ -1,0 +1,122 @@
+# Escaneo de la API con OWASP ZAP (OW-042, docs/devops/ci-cd.md): la aplicación levantada con Compose y el perfil
+# staging (compose.zap.yml), autenticada con un usuario creado para el escaneo. No corre en los PR: tarda y su
+# resultado no depende del diff. Falla solo con hallazgos de riesgo alto. Sin secretos del repo: las claves son las de
+# desarrollo de scripts/dev-keys.sh, contra una base desechable.
+name: zap
+
+on:
+  push:
+    branches:
+      - main
+      # TEMPORAL OW-042: quitar antes del merge
+      - feat/ow-042-codeql-zap-openapi
+  schedule:
+    # Los lunes, a las 05:17 UTC
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zap-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  zap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # .env y secrets/: claves de desarrollo aleatorias de esta ejecución. El proceso de la imagen (UID 10001) tiene
+      # que poder leer los ficheros que monta Compose: dev-keys.sh los deja en 0600
+      - name: Claves de desarrollo
+        run: |
+          bash scripts/dev-keys.sh
+          chmod 755 secrets
+          chmod 644 secrets/*
+      - name: Aplicación con el perfil staging
+        run: >-
+          docker compose -f docker-compose.yml -f compose.zap.yml --profile app --profile mail
+          up -d --build --wait
+      - name: Imagen de ZAP
+        run: docker build -t opswatch-zap .github/tools/zap
+      # El token se pide y se enmascara en el mismo paso que lo usa: no llega a ningún otro
+      - name: Escaneo de ZAP
+        run: |
+          # Sin pipefail, el tee de abajo taparía un fallo de ZAP (salida 3)
+          set -o pipefail
+          token=$(bash scripts/zap-auth.sh)
+          echo "::add-mask::${token}"
+          mkdir zap-out
+          cp .zap/rules.tsv zap-out/rules.tsv
+          # ZAP corre como UID 1000 dentro de la imagen y escribe los informes en el directorio montado
+          chmod 777 zap-out
+          ZAP_AUTH_HEADER=Authorization \
+          ZAP_AUTH_HEADER_VALUE="Bearer ${token}" \
+          ZAP_AUTH_HEADER_SITE=localhost \
+          docker run --rm --network host \
+            -v "${PWD}/zap-out:/zap/wrk:rw" \
+            -e ZAP_AUTH_HEADER -e ZAP_AUTH_HEADER_VALUE -e ZAP_AUTH_HEADER_SITE \
+            opswatch-zap \
+            zap-api-scan.py -t http://localhost:8080/v3/api-docs -f openapi \
+              -c rules.tsv -I -J report.json -r report.html -w report.md 2>&1 | tee zap-out/zap.log
+      # Sin esto, un fallo al leer la especificación deja a ZAP con unas pocas URLs y el job en verde sin haber escaneado
+      # la API (pasó con un parámetro sin schema: 3 URLs de 42 rutas). ZAP imprime por stderr, tal cual:
+      #   2026-12-14 23:15:25,038 Number of Imported URLs: 59
+      # El aviso "Import warnings: ['Failed to parse OpenAPI definition...']" solo sale con -d, que además escribe en el
+      # log la llamada que fija la cabecera Authorization (el token): por eso se vigila el recuento.
+      # Las URLs no son 1:1 con las operaciones: ZAP junta los métodos de una misma ruta y separa las rutas con query
+      # (59 URLs para 42 rutas y 64 operaciones). El mínimo defendible es una URL por ruta de la especificación servida
+      - name: Importación de la especificación
+        run: |
+          imported=$(sed -n 's/.*Number of Imported URLs: \([0-9][0-9]*\).*/\1/p' zap-out/zap.log | tail -n 1)
+          paths=$(curl -fsS http://localhost:8080/v3/api-docs | jq '.paths | length')
+          echo "ZAP importó ${imported:-0} URLs de ${paths} rutas"
+          if [[ -z ${imported} || ${imported} -lt ${paths} ]]; then
+            echo "::error::ZAP importó ${imported:-0} URLs y la especificación tiene ${paths} rutas: no pudo leer la especificación entera y el escaneo no cubre la API"
+            exit 1
+          fi
+      - name: Hallazgos altos
+        run: |
+          if [[ ! -s zap-out/report.json ]]; then
+            echo "::error::ZAP no generó report.json"
+            exit 1
+          fi
+          # riskcode: 3 alto, 2 medio, 1 bajo, 0 informativo (una alerta por regla, con sus instancias)
+          counts=$(jq -r '[.site[].alerts[]?.riskcode] | group_by(.) | map({(.[0]): length}) | add // {}' zap-out/report.json)
+          {
+            echo "### Alertas de ZAP"
+            echo
+            echo "| Riesgo | Alertas |"
+            echo "|---|---|"
+            echo "| Alto | $(jq -r '.["3"] // 0' <<< "${counts}") |"
+            echo "| Medio | $(jq -r '.["2"] // 0' <<< "${counts}") |"
+            echo "| Bajo | $(jq -r '.["1"] // 0' <<< "${counts}") |"
+            echo "| Informativo | $(jq -r '.["0"] // 0' <<< "${counts}") |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          high=$(jq -r '.["3"] // 0' <<< "${counts}")
+          if [[ ${high} -gt 0 ]]; then
+            jq -r '.site[].alerts[]? | select(.riskcode == "3") | "::error::ZAP alto: \(.name) (\(.instances | length) instancias)"' \
+              zap-out/report.json
+            exit 1
+          fi
+      - name: Informes de ZAP
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zap-report
+          path: |
+            zap-out/report.html
+            zap-out/report.json
+            zap-out/report.md
+            zap-out/zap.log
+          if-no-files-found: warn
+      - name: Logs de la aplicación
+        if: failure()
+        run: docker compose -f docker-compose.yml -f compose.zap.yml --profile app --profile mail logs --no-color app
+      - name: Apagar Compose
+        if: always()
+        run: docker compose -f docker-compose.yml -f compose.zap.yml --profile app --profile mail down -v

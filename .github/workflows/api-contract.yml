@@ -1,0 +1,75 @@
+# Contrato de la API (docs/devops/ci-cd.md). Compara docs/api/openapi.json del PR con el de su rama base y falla ante un
+# cambio incompatible, salvo que el PR lleve la etiqueta breaking-change. Check obligatorio en main: corre en todos los PR,
+# sin filtro de ramas ni de rutas, y vuelve a evaluarse al poner o quitar la etiqueta.
+# oasdiff corre en local, en una imagen fijada por digest (.github/tools/oasdiff), sin red y sin subir nada a oasdiff.com.
+name: api-contract
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi-diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Por env, nunca dentro de run: el nombre de la rama base lo controla quien abre el PR
+      BASE_REF: ${{ github.base_ref }}
+      BREAKING_ALLOWED: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # La rama base entera: así origin/<base> existe sin otro fetch con credenciales
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Construir oasdiff
+        run: docker build --tag oasdiff .github/tools/oasdiff
+      - name: Especificación de la rama base
+        id: base
+        run: |
+          if git cat-file -e "origin/${BASE_REF}:docs/api/openapi.json" 2>/dev/null; then
+            mkdir -p "${RUNNER_TEMP}/base"
+            git show "origin/${BASE_REF}:docs/api/openapi.json" > "${RUNNER_TEMP}/base/openapi.json"
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::La rama base no tiene docs/api/openapi.json (el PR que lo introduce): no hay con qué comparar."
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Cambios incompatibles
+        if: steps.base.outputs.present == 'true'
+        run: |
+          # --network none: oasdiff solo lee los ficheros. severity-levels.txt (el formato no admite comentarios) sube a ERR
+          # quitar una propiedad opcional de una respuesta: springdoc no marca required las de las respuestas, y oasdiff
+          # lo trata como INFO aunque rompa a un cliente que la lee
+          oasdiff() {
+            docker run --rm --network none \
+              --volume "${RUNNER_TEMP}/base:/base:ro" --volume "${PWD}/docs/api:/pr:ro" \
+              --volume "${PWD}/.github/tools/oasdiff:/levels:ro" \
+              oasdiff breaking /base/openapi.json /pr/openapi.json --severity-levels /levels/severity-levels.txt "$@"
+          }
+          status=0
+          if [ "${BREAKING_ALLOWED}" = "true" ]; then
+            # Con la etiqueta breaking-change el informe se publica pero no hace fallar
+            oasdiff > "${RUNNER_TEMP}/report.txt" || status=$?
+          else
+            oasdiff --fail-on ERR > "${RUNNER_TEMP}/report.txt" || status=$?
+          fi
+          cat "${RUNNER_TEMP}/report.txt"
+          {
+            echo "### oasdiff: ${BASE_REF} contra este PR"
+            echo
+            echo '```'
+            cat "${RUNNER_TEMP}/report.txt"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::Cambio incompatible en la API. Si es intencionado, pon la etiqueta breaking-change al PR."
+          fi
+          exit "${status}"

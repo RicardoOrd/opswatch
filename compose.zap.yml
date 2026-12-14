@@ -1,0 +1,56 @@
+# Aplicación para el escaneo de ZAP en CI (OW-042, .github/workflows/zap.yml). Se suma a docker-compose.yml:
+#
+#   bash scripts/dev-keys.sh
+#   docker compose -f docker-compose.yml -f compose.zap.yml --profile app --profile mail up -d --build --wait
+#   TOKEN=$(bash scripts/zap-auth.sh)
+#
+# Arranca con el perfil staging, el más parecido a producción que sigue publicando la especificación, con las claves de
+# desarrollo en /run/secrets (donde application-deployed.yml las lee). Solo para una base desechable: nada de aquí
+# sirve para un despliegue (issuer de prueba, rate limits sin freno, sin motor ni worker).
+services:
+  app:
+    environment:
+      SPRING_PROFILES_ACTIVE: staging
+      # staging no importa .env como local: la base de datos llega por entorno
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-opswatch}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      # Mailpit sin STARTTLS ni usuario (el Spring Boot por defecto no los pide). SPRING_MAIL_HOST ya viene del base
+      SPRING_MAIL_PORT: "1025"
+      OPSWATCH_MAIL_FROM: OpsWatch <alerts@opswatch.test>
+      # DeploymentGuardrails: issuer https y proxies en CIDR. Nadie resuelve el dominio .invalid: solo es el valor
+      # del claim iss, que firma y comprueba la propia aplicación
+      OPSWATCH_SECURITY_JWT_ISSUER: https://opswatch.invalid
+      SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: 127.0.0.1/32
+      # Un access token que dure todo el escaneo activo
+      OPSWATCH_SECURITY_JWT_ACCESSTOKENTTL: 60m
+      OPSWATCH_SECURITY_ENCRYPTION_ACTIVEKEYID: "0"
+      # Con los de serie, ZAP recibe 429 enseguida (registro 5/1h, login 10/1m, API 300/1m por usuario)
+      OPSWATCH_SECURITY_RATELIMIT_LOGINPERIP: 100000/1m
+      OPSWATCH_SECURITY_RATELIMIT_LOGINPEREMAIL: 100000/1m
+      OPSWATCH_SECURITY_RATELIMIT_REGISTERPERIP: 100000/1h
+      OPSWATCH_SECURITY_RATELIMIT_REFRESHPERIP: 100000/1m
+      OPSWATCH_SECURITY_RATELIMIT_PASSWORDCHANGEPERUSER: 100000/15m
+      OPSWATCH_SECURITY_RATELIMIT_VERIFYEMAILPERIP: 100000/1m
+      OPSWATCH_SECURITY_RATELIMIT_RESENDVERIFICATIONPERIP: 100000/1h
+      OPSWATCH_SECURITY_RATELIMIT_RESENDVERIFICATIONPEREMAIL: 100000/1h
+      OPSWATCH_SECURITY_RATELIMIT_PASSWORDRESETPERIP: 100000/1h
+      OPSWATCH_SECURITY_RATELIMIT_PASSWORDRESETPEREMAIL: 100000/1h
+      OPSWATCH_SECURITY_RATELIMIT_PASSWORDRESETCONFIRMPERIP: 100000/1m
+      OPSWATCH_SECURITY_RATELIMIT_APIPERUSER: 100000/1m
+      OPSWATCH_NOTIFICATION_RECIPIENTS_RATELIMITPERORGANIZATION: 100000/1h
+      OPSWATCH_NOTIFICATION_RECIPIENTS_RATELIMITPERUSER: 100000/1h
+      OPSWATCH_NOTIFICATION_RECIPIENTS_CONFIRMPERIP: 100000/1m
+      OPSWATCH_NOTIFICATION_RECIPIENTS_UNSUBSCRIBEPERIP: 100000/1m
+      OPSWATCH_NOTIFICATION_RECIPIENTS_ONECLICKPERIP: 100000/1m
+      OPSWATCH_NOTIFICATION_TEST_RATELIMIT: 100000/1m
+      OPSWATCH_ORGANIZATION_INVITATIONS_RATELIMITPERORGANIZATION: 100000/1h
+      OPSWATCH_ORGANIZATION_INVITATIONS_RATELIMITPERUSER: 100000/1h
+      # Sin motor ni worker de entregas: lo que ZAP cree (monitores, canales de webhook) no genera tráfico saliente
+      OPSWATCH_MONITORING_ENGINE_ENABLED: "false"
+      OPSWATCH_NOTIFICATION_DELIVERY_ENABLED: "false"
+    volumes:
+      # Docker secrets de staging: cada fichero de /run/secrets es una propiedad con su nombre (configtree). Son las
+      # claves de scripts/dev-keys.sh, con los nombres que espera application-deployed.yml
+      - ./secrets/jwt-dev-private.pem:/run/secrets/opswatch.security.jwt.private-key:ro
+      - ./secrets/encryption-dev-key:/run/secrets/opswatch.security.encryption.keys.0:ro
+      - ./secrets/fingerprint-dev-key:/run/secrets/opswatch.security.fingerprint.key:ro

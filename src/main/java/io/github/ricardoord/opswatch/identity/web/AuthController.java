@@ -298,7 +298,11 @@ class AuthController {
             description = "Rotates the refresh token: the cookie is replaced and the previous token stops working. "
                     + "Presenting a spent token again ends the whole session. Send Content-Type: application/json "
                     + "and an Origin header; the body is ignored")
-    @Parameter(in = ParameterIn.COOKIE, name = "opswatch_refresh", description = "The refresh token")
+    @Parameter(
+            in = ParameterIn.COOKIE,
+            name = "opswatch_refresh",
+            description = "The refresh token",
+            schema = @Schema(type = "string"))
     @ApiResponse(responseCode = "200", description = "New access token and a new refresh token cookie")
     @ApiResponse(
             responseCode = "401",
@@ -341,7 +345,11 @@ class AuthController {
     @Operation(
             summary = "Sign out: end the session of the refresh token cookie",
             description = "Send Content-Type: application/json and an Origin header; the body is ignored")
-    @Parameter(in = ParameterIn.COOKIE, name = "opswatch_refresh", description = "The refresh token")
+    @Parameter(
+            in = ParameterIn.COOKIE,
+            name = "opswatch_refresh",
+            description = "The refresh token",
+            schema = @Schema(type = "string"))
     @ApiResponse(responseCode = "204", description = "Session ended and cookie deleted")
     @ApiResponse(
             responseCode = "403",
