@@ -11,6 +11,7 @@ import io.github.ricardoord.opswatch.monitoring.FailureReason;
 import io.github.ricardoord.opswatch.monitoring.domain.CheckOutcome;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorCheckRepository;
 import io.github.ricardoord.opswatch.organization.Role;
+import io.github.ricardoord.opswatch.shared.web.UnexpectedErrorLog;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -147,6 +148,49 @@ class CheckApiIT {
                     .isEqualTo("invalid-parameter");
         }
         assertThat(checks(ana, monitor, Map.of("limit", "200"))).hasStatus(200);
+    }
+
+    /** OW-050: years that neither {@code OffsetDateTime} nor {@code timestamptz} hold are the client's mistake. */
+    @Test
+    void rejectsAFromOrAToOutsideYearsOneToNineThousandNineHundredNinetyNineWithoutLoggingAnError() {
+        Caller ana = signedIn();
+        String monitor = monitorOf(ana);
+
+        try (UnexpectedErrorLog log = new UnexpectedErrorLog()) {
+            for (String parameter : List.of("from", "to")) {
+                for (String value : List.of(
+                        "+300000-01-01T00:00:00Z",
+                        "+1000000000-01-01T00:00:00Z",
+                        "+10000-01-01T00:00:00Z",
+                        "-0001-12-31T23:59:59Z")) {
+                    assertThat(checks(ana, monitor, Map.of(parameter, value)))
+                            .as("%s=%s", parameter, value)
+                            .hasStatus(400)
+                            .bodyJson()
+                            .extractingPath("$.code")
+                            .isEqualTo("invalid-parameter");
+                }
+            }
+            assertThat(checks(ana, monitor, Map.of("from", "+300000-01-01T00:00:00Z")))
+                    .bodyJson()
+                    .extractingPath("$.detail")
+                    .isEqualTo("'from' must be between 0001-01-01T00:00:00Z and 9999-12-31T23:59:59.999999Z.");
+            assertThat(log.errors()).isEmpty();
+        }
+    }
+
+    @Test
+    void acceptsAFromAndAToInYearsOneAndNineThousandNineHundredNinetyNine() {
+        Caller ana = signedIn();
+        String monitor = monitorOf(ana);
+
+        assertThat(checks(ana, monitor, Map.of("from", "0001-01-01T00:00:00Z", "to", "0001-01-01T00:00:01Z")))
+                .hasStatus(200);
+        assertThat(checks(ana, monitor, Map.of("from", "9999-12-31T23:59:59Z", "to", "9999-12-31T23:59:59.999999Z")))
+                .hasStatus(200);
+        assertThat(checks(ana, monitor, Map.of("from", "0001-01-01T00:00:00Z"))).hasStatus(200);
+        assertThat(checks(ana, monitor, Map.of("to", "9999-12-31T23:59:59.999999Z")))
+                .hasStatus(200);
     }
 
     @Test

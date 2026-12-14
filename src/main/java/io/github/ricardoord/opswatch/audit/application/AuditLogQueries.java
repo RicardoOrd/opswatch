@@ -10,6 +10,7 @@ import io.github.ricardoord.opswatch.organization.Permission;
 import io.github.ricardoord.opswatch.shared.error.InvalidParameterException;
 import io.github.ricardoord.opswatch.shared.web.CursorPage;
 import io.github.ricardoord.opswatch.shared.web.KeysetQuery;
+import io.github.ricardoord.opswatch.shared.web.QueryInstants;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
@@ -33,9 +34,6 @@ public class AuditLogQueries {
 
     private static final String ACTIONS =
             Arrays.stream(AuditAction.values()).map(AuditAction::value).collect(Collectors.joining(", "));
-
-    private static final Instant EARLIEST = Instant.parse("0001-01-01T00:00:00Z");
-    private static final Instant LATEST = Instant.parse("9999-12-31T23:59:59.999999Z");
 
     private final AccessControl access;
     private final AuditLogRepository entries;
@@ -71,8 +69,8 @@ public class AuditLogQueries {
         access.require(userId, organizationId, Permission.AUDIT_READ);
         Set<AuditAction> wanted = actions(actions);
         UUID actor = actor(actorId);
-        checkInRange("from", from);
-        checkInRange("to", to);
+        QueryInstants.requireInRange("from", from);
+        QueryInstants.requireInRange("to", to);
         if (from != null && to != null && !from.isBefore(to)) {
             throw new InvalidParameterException("'from' must be before 'to'.");
         }
@@ -101,16 +99,6 @@ public class AuditLogQueries {
                 row.targetId(),
                 row.details(),
                 row.requestId());
-    }
-
-    /**
-     * Years 1 to 9999 cover any real search. Further out, {@code OffsetDateTime} or PostgreSQL's {@code timestamptz}
-     * gives up and the answer would be a 500, not a 400.
-     */
-    private static void checkInRange(String name, @Nullable Instant instant) {
-        if (instant != null && (instant.isBefore(EARLIEST) || instant.isAfter(LATEST))) {
-            throw new InvalidParameterException("'" + name + "' must be between " + EARLIEST + " and " + LATEST + ".");
-        }
     }
 
     private static Set<AuditAction> actions(Collection<String> names) {

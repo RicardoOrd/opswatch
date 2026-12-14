@@ -16,6 +16,7 @@ import io.github.ricardoord.opswatch.shared.error.InvalidParameterException;
 import io.github.ricardoord.opswatch.shared.error.PermissionDeniedException;
 import io.github.ricardoord.opswatch.shared.error.ResourceNotFoundException;
 import io.github.ricardoord.opswatch.shared.id.IdGenerator;
+import io.github.ricardoord.opswatch.shared.web.QueryInstants;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashSet;
@@ -74,11 +75,14 @@ public class IncidentService {
 
     /**
      * @throws ResourceNotFoundException if the organization is missing or deleted, or the user is not a member (404)
-     * @throws InvalidParameterException if {@code from} is not before {@code to} (400)
+     * @throws InvalidParameterException if {@code from} or {@code to} is outside years 1 to 9999, or {@code from} is
+     *     not before {@code to} (400)
      */
     @Transactional(readOnly = true)
     public Page<Incident> listOf(UUID userId, UUID organizationId, IncidentFilter filter, Pageable pageable) {
         access.require(userId, organizationId, Permission.INCIDENT_READ);
+        QueryInstants.requireInRange("from", filter.from());
+        QueryInstants.requireInRange("to", filter.to());
         if (filter.from() != null && filter.to() != null && !filter.from().isBefore(filter.to())) {
             throw new InvalidParameterException("'from' must be before 'to'.");
         }

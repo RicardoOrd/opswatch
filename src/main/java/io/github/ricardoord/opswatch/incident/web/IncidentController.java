@@ -113,7 +113,8 @@ class IncidentController {
     @ApiResponse(
             responseCode = "400",
             description =
-                    "status, projectId, monitorId, from, to, page, size or sort not allowed, or from not before to",
+                    "status, projectId, monitorId, from, to, page, size or sort not allowed, from or to outside years 1 to 9999,"
+                            + " or from not before to",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,

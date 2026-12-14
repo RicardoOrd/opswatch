@@ -7,12 +7,14 @@ import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.audit.AuditKit.Caller;
 import io.github.ricardoord.opswatch.identity.security.AccessTokenIssuer;
 import io.github.ricardoord.opswatch.organization.Role;
+import io.github.ricardoord.opswatch.shared.web.UnexpectedErrorLog;
 import java.io.UnsupportedEncodingException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -210,8 +212,6 @@ class AuditLogApiIT {
                 "actorId=",
                 "from=yesterday",
                 "to=2020-13-01T00:00:00Z",
-                "to=%2B300000-01-01T00:00:00Z",
-                "from=%2B1000000000-01-01T00:00:00Z",
                 "from=-0001-01-01T00:00:00Z",
                 "from=" + now + "&to=" + now,
                 "from=" + BASE.plusSeconds(1) + "&to=" + now,
@@ -232,6 +232,50 @@ class AuditLogApiIT {
                 .extractingPath("$.code")
                 .isEqualTo("invalid-parameter");
         assertThat(kit.auditLog(owner, organization, "limit=200")).hasStatus(200);
+    }
+
+    /** OW-050: years that neither {@code OffsetDateTime} nor {@code timestamptz} hold are the client's mistake. */
+    @Test
+    void rejectsAFromOrAToOutsideYearsOneToNineThousandNineHundredNinetyNineWithoutLoggingAnError() {
+        Caller owner = kit.user();
+        UUID organization = kit.organizationOf(owner, "CharityLink");
+
+        try (UnexpectedErrorLog log = new UnexpectedErrorLog()) {
+            for (String parameter : List.of("from", "to")) {
+                for (String value : List.of(
+                        "+300000-01-01T00:00:00Z",
+                        "+1000000000-01-01T00:00:00Z",
+                        "+10000-01-01T00:00:00Z",
+                        "-0001-12-31T23:59:59Z")) {
+                    assertThat(kit.auditLog(owner, organization, Map.of(parameter, value)))
+                            .as("%s=%s", parameter, value)
+                            .hasStatus(400)
+                            .bodyJson()
+                            .extractingPath("$.code")
+                            .isEqualTo("invalid-parameter");
+                }
+            }
+            assertThat(kit.auditLog(owner, organization, Map.of("from", "+300000-01-01T00:00:00Z")))
+                    .bodyJson()
+                    .extractingPath("$.detail")
+                    .isEqualTo("'from' must be between 0001-01-01T00:00:00Z and 9999-12-31T23:59:59.999999Z.");
+            assertThat(log.errors()).isEmpty();
+        }
+    }
+
+    @Test
+    void acceptsAFromAndAToInYearsOneAndNineThousandNineHundredNinetyNine() {
+        Caller owner = kit.user();
+        UUID organization = kit.organizationOf(owner, "CharityLink");
+
+        assertThat(kit.auditLog(owner, organization, "from=0001-01-01T00:00:00Z&to=0001-01-01T00:00:01Z"))
+                .hasStatus(200);
+        assertThat(kit.auditLog(owner, organization, "from=9999-12-31T23:59:59Z&to=9999-12-31T23:59:59.999999Z"))
+                .hasStatus(200);
+        assertThat(kit.auditLog(owner, organization, "from=0001-01-01T00:00:00Z"))
+                .hasStatus(200);
+        assertThat(kit.auditLog(owner, organization, "to=9999-12-31T23:59:59.999999Z"))
+                .hasStatus(200);
     }
 
     /** Like no filter: the same parameter Spring turns into an empty list. */

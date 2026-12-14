@@ -101,8 +101,8 @@ class AuditLogController {
     @ApiResponse(responseCode = "200", description = "A page of entries, and the cursor of the next one if any")
     @ApiResponse(
             responseCode = "400",
-            description = "action outside the catalog, actorId that is not a UUID, from or to not an instant, from not"
-                    + " before to, or limit or cursor not allowed",
+            description = "action outside the catalog, actorId that is not a UUID, from or to not an instant or outside"
+                    + " years 1 to 9999, from not before to, or limit or cursor not allowed",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
