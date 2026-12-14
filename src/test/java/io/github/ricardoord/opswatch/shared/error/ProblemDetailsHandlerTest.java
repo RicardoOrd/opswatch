@@ -210,6 +210,30 @@ class ProblemDetailsHandlerTest {
     }
 
     @Test
+    void aQueryTheServerCannotParseIsAnInvalidParameterNotAServerError() throws Exception {
+        MvcTestResult result = mvc.get().uri(BASE + "/unreadable-query").exchange();
+
+        assertProblem(result, 400, "invalid-parameter");
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain("chunk")
+                .doesNotContain("tomcat");
+    }
+
+    @Test
+    void aDirectRequestToErrorIsNotFoundWithoutAnythingInternal() {
+        // Not an error dispatch (no status attribute): the path exists, but nothing went wrong to describe
+        assertProblem(mvc.get().uri("/error").exchange(), 404, "resource-not-found");
+        assertProblem(mvc.post().uri("/error").with(csrf()).exchange(), 404, "resource-not-found");
+        assertProblem(mvc.put().uri("/error").with(csrf()).exchange(), 404, "resource-not-found");
+        assertProblem(mvc.patch().uri("/error").with(csrf()).exchange(), 404, "resource-not-found");
+        assertProblem(mvc.delete().uri("/error").with(csrf()).exchange(), 404, "resource-not-found");
+        assertThat(mvc.get().uri("/error").exchange())
+                .bodyJson()
+                .extractingPath("$.instance")
+                .isEqualTo("/error");
+    }
+
+    @Test
     void constraintNamesBecomeKebabCase() {
         assertThat(ProblemDetailsHandler.kebab("NotBlank")).isEqualTo("not-blank");
         assertThat(ProblemDetailsHandler.kebab("Min")).isEqualTo("min");
@@ -301,6 +325,13 @@ class ProblemDetailsHandlerTest {
         @GetMapping("/rate-limited")
         void rateLimited() {
             throw new RateLimitExceededException(Duration.ofMillis(5200));
+        }
+
+        @GetMapping("/unreadable-query")
+        void unreadableQuery() {
+            // What Tomcat throws on the first getParameter of a query like "?page=0&=", with an unnamed parameter
+            throw new org.apache.tomcat.util.http.InvalidParameterException(
+                    "Invalid chunk starting at byte [7] and ending at byte [8] with a value of [=] ignored");
         }
 
         @GetMapping("/unexpected")

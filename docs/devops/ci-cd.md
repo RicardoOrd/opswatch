@@ -1,6 +1,6 @@
 # CI/CD
 
-Estado: integración implementada (OW-010); despliegue en diseño (Fase 6) · Última revisión: 2026-09-28
+Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); despliegue en diseño (Fase 6) · Última revisión: 2026-12-14
 
 ## Estrategia de ramas
 
@@ -24,11 +24,11 @@ main  ●───●───●───●───●───●──  (si
 
 Configuración de GitHub, activa desde OW-010 (2026-09-28):
 
-- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image`. Los tres están ligados a la app GitHub Actions y exigen la rama al día con `main` antes del merge.
+- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010) y, desde OW-042, `CodeQL` y `openapi-diff`. Todos están ligados a la app GitHub Actions y exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
-- `dependabot.yml` vigila Maven, las imágenes del Dockerfile y de Compose, y GitHub Actions.
+- `dependabot.yml` vigila Maven, las imágenes del Dockerfile y de Compose, las de las herramientas de CI (`.github/tools/oasdiff` y `.github/tools/zap`) y GitHub Actions.
 
 ## Pipeline de integración (Sprint 0)
 
@@ -60,7 +60,7 @@ flowchart LR
 | Usuario y tamaño | `docker run --entrypoint id` y `docker save \| gzip` | El UID no es 10001 o la imagen comprimida pesa 200 MB o más |
 | Secretos | gitleaks | Aparece un secreto en el diff o el historial |
 
-El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene tres jobs, y cada uno es un check obligatorio de `main`:
+El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene tres jobs, y cada uno es un check obligatorio de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)):
 
 | Job | Qué hace | Permisos |
 |---|---|---|
@@ -103,13 +103,44 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 
 ### Otros workflows
 
-| Workflow | Disparador | Fase |
-|---|---|---|
-| Dependabot (Maven, Docker, GitHub Actions) | Semanal | 0 |
-| CodeQL (Java, `security-extended`) | PR, push a `main` y semanal | 5 (OW-042) |
-| Comparación de OpenAPI con `main` (`oasdiff` sobre `docs/api/openapi.json`) | PR | 5 (OW-042) |
-| API scan de ZAP, autenticado, contra la aplicación levantada con Compose | Push a `main`, semanal y manual | 5 (OW-042) |
-| Release (`release.yml`) | Tag `v*` | 6 |
+| Workflow | Job | Disparador | Check obligatorio | Fase |
+|---|---|---|---|---|
+| Dependabot (Maven, Docker, Compose, GitHub Actions) | — | Semanal | No | 0 |
+| [`codeql.yml`](../../.github/workflows/codeql.yml): CodeQL | `analyze` | PR, push a `main` y los lunes a las 05:30 UTC | Sí (el check `CodeQL` de code scanning) | 5 (OW-042) |
+| [`api-contract.yml`](../../.github/workflows/api-contract.yml): comparación del OpenAPI | `openapi-diff` | PR (también al poner o quitar etiquetas) | Sí | 5 (OW-042) |
+| [`zap.yml`](../../.github/workflows/zap.yml): API scan de ZAP | `zap` | Push a `main`, los lunes a las 05:17 UTC y a mano | No: no corre en los PR | 5 (OW-042) |
+| Release (`release.yml`) | — | Tag `v*` | — | 6 |
+
+**CodeQL** (`security-events: write` solo en `analyze`; `contents: read` en el resto):
+
+- Java (`java-kotlin`) con las consultas `security-extended` y `build-mode: manual`: compila con `./mvnw -B compile` y Java 25. Usa el bundle 2.27.7, con la acción `github/codeql-action` 4.39.7 fijada por SHA. CodeQL soporta Java 25 desde la 2.23.1.
+- **CodeQL no trae un modelo de `JdbcClient`** (Spring 6.1 en adelante), que es lo que usa el repositorio para el SQL propio. Sin él, `JdbcClient.sql(String)` no cuenta como destino de una inyección SQL y la consulta `java/sql-injection` no vería nada. El repositorio lleva su propio modelo en `.github/codeql/extensions/opswatch-java-models/`, que la acción carga: no se borra. Detalle: [trampas del código](../../CLAUDE.md#trampas-del-código).
+- Una alerta falsa se descarta en GitHub con su motivo.
+
+**Comparación del OpenAPI** (`contents: read`):
+
+- Compara `docs/api/openapi.json` del PR con el de su **rama base**, no siempre con `main`: saca el de `origin/<base_ref>` y corre `oasdiff breaking --fail-on ERR`. Corre en todos los PR, sin filtro de rutas, porque es un check obligatorio. Si la rama base aún no tiene el fichero (el PR que lo introdujo), pasa y lo dice.
+- Con la etiqueta `breaking-change`, informa y no falla. El workflow escucha `labeled` y `unlabeled` para volver a evaluar. Antes de la 1.0.0 un cambio incompatible se admite así, con su nota en la release ([guía de API](../api/api-guidelines.md#12-openapi)).
+- `.github/tools/oasdiff/severity-levels.txt` sube a `ERR` dos cambios que oasdiff trata como informativos: quitar una propiedad opcional de una respuesta (`response-optional-property-removed`) y volverla de solo escritura (`response-optional-property-became-write-only`). springdoc no marca como obligatorios los campos de las respuestas, así que sin esto quitar uno no hacía fallar la comparación.
+- oasdiff corre en local, en una imagen sin red (`--network none`). No sube nada a oasdiff.com.
+
+**ZAP** (`contents: read`, sin secretos del repositorio):
+
+- Levanta la aplicación, PostgreSQL y Mailpit con Compose y [`compose.zap.yml`](../../compose.zap.yml), con el perfil `staging`: el más parecido a producción que sigue publicando la especificación. Las claves son las de `scripts/dev-keys.sh`, generadas en el job y montadas en `/run/secrets`.
+- `compose.zap.yml` sube el access token a 60 minutos, los rate limits a valores altos (con los de serie, ZAP recibe `429` en el registro y en el login) y apaga el motor y el worker de entregas: lo que el escaneo crea (monitores, canales de webhook) no genera tráfico saliente. Solo vale para una base desechable.
+- [`scripts/zap-auth.sh`](../../scripts/zap-auth.sh) registra un usuario con un email único, lee el email de verificación en la API de Mailpit, lo verifica e inicia sesión. El token se enmascara (`::add-mask::`) y solo vive en el paso que lo usa.
+- `zap-api-scan.py` recorre `/v3/api-docs`, la especificación que sirve la aplicación levantada, con las reglas de [`.zap/rules.tsv`](../../.zap/rules.tsv) y `-I` (los avisos no hacen fallar al propio script). Es la misma que `docs/api/openapi.json`, porque `OpenApiSpecIT` lo garantiza, y así el escaneo no depende de que el fichero esté al día.
+- El job falla si ZAP importa menos URLs que rutas tiene la especificación (un fallo al leerla deja el escaneo casi vacío y en verde) o si hay alertas de riesgo alto (`riskcode` 3). Los medios y bajos se revisan en el informe. Sube los informes y `zap.log` como artefacto.
+- **Primer escaneo (2026-12-14):** 61 URLs importadas para 42 rutas, reglas activas, 0 altos y 0 medios. Tres avisos de riesgo bajo, corregidos en OW-042: un `500` con un parámetro de query sin nombre, un `500` al pedir `/error` directamente y la falta de `Cross-Origin-Resource-Policy`.
+
+**Imágenes de ZAP y oasdiff por digest, no sus acciones de GitHub.** Decisión de Ricardo del 2026-12-14, que cambia lo que pedía el backlog (`zaproxy/action-api-scan`):
+
+- `zaproxy/action-api-scan` solo envuelve un `docker run`. Con `fail_action: true` falla con cualquier aviso, también los bajos; con `false` no falla nunca. Además abre issues por defecto, lo que pide `issues: write`.
+- `oasdiff/oasdiff-action` sube por defecto las dos especificaciones a oasdiff.com, y su Dockerfile usa `tufin/oasdiff` por etiqueta y no por digest.
+- Con la imagen, ZAP corre con `-I` y un paso propio falla solo con los altos, y oasdiff corre en local sin subir nada.
+- Cada imagen vive en un Dockerfile de una línea (`.github/tools/zap/Dockerfile` y `.github/tools/oasdiff/Dockerfile`) para que Dependabot (`docker`) las mantenga: un `docker run` con el digest dentro del workflow quedaría fuera de Dependabot.
+- Versiones: ZAP 2.17.1 y oasdiff 1.44.0, cada una con su digest.
+- No hay ADR: son herramientas de CI. Ninguna entra en el jar, en la imagen ni en el runtime, y su elección ya estaba prevista en [seguridad §11](../security/security-architecture.md#11-cadena-de-suministro-y-secretos-en-git) y en el [ADR-004](../adr/ADR-004-security-strategy.md).
 
 ## Pipeline de despliegue (Fase 6)
 

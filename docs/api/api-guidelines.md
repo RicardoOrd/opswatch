@@ -220,7 +220,21 @@ GET /api/v1/organizations/{orgId}/audit-log?limit=50&cursor=eyJjIjoi…
 - Se genera desde el código con springdoc-openapi 3.1.1, compatible con Spring Boot 4.1.
 - Swagger UI en `local` y `staging`. En `production` se desactiva por defecto: la especificación se publica como fichero en cada release.
 - Todos los endpoints documentan sus respuestas de error con referencias a `ProblemDetail`.
-- Más adelante (Fase 5), CI compara la especificación con la de `main` y marca los cambios incompatibles.
+- `info` y `servers` son fijos (`OpsWatch API`, versión `v1`, servidor `/`), para que la especificación no dependa de la petición que la pide. Se declaran en `OpenApiConfiguration`.
+- Un parámetro de cabecera o de cookie declarado con `@Parameter` necesita su `schema`. Sin él, la especificación no es válida y ZAP no la importa entera (con la cookie `opswatch_refresh` pasó: importaba 3 URLs de 42 rutas).
+
+### Especificación versionada y compatibilidad (OW-042)
+
+- **El fichero:** `docs/api/openapi.json` es la especificación que sirve la aplicación en `/v3/api-docs`, normalizada (claves ordenadas, sangría de 2 espacios, LF y salto de línea final) para que dos ejecuciones den los mismos bytes. **Nunca se edita a mano.**
+- **`OpenApiSpecIT`** pide `/v3/api-docs` y falla si no coincide con el fichero, con el comando para regenerarlo en el mensaje. Cualquier cambio de endpoint, de DTO o de anotaciones que cambie la especificación regenera el fichero en el mismo PR:
+
+  ```bash
+  ./mvnw -B test-compile failsafe:integration-test failsafe:verify -Dit.test=OpenApiSpecIT -Dopenapi.write=true
+  ```
+
+- **La comparación:** el job `openapi-diff` (`api-contract.yml`) compara el fichero del PR con el de su rama base, no siempre con `main`, con `oasdiff breaking` (versión fijada por digest). Falla ante un cambio incompatible: quitar un endpoint, un campo de una respuesta o un valor de un enum, o volver obligatorio un campo de una petición. Es un check obligatorio de `main`. [CI/CD](../devops/ci-cd.md#otros-workflows) tiene el detalle, incluidas las dos severidades que se subieron a error.
+- **La etiqueta `breaking-change`:** con ella, el job informa y no falla. Antes de la 1.0.0 un cambio incompatible se admite así, con su nota en la release. Para retirar algo de una API ya publicada, ver la [deprecación](#13-deprecación).
+- Si la rama base aún no tiene el fichero (el PR que lo introduce), el job pasa y lo dice.
 
 ## 13. Deprecación
 

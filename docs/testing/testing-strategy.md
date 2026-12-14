@@ -1,6 +1,6 @@
 # Estrategia de testing
 
-Estado: diseño inicial · Última revisión: 2026-10-05
+Estado: diseño inicial · Última revisión: 2026-12-14
 
 ## Objetivos
 
@@ -110,6 +110,9 @@ String token = TestEmails.verificationToken(message);   // de identity: lee la p
 | Redacción | Se captura el log de un login, de la creación de un monitor con headers y de un webhook, y se comprueba que no aparecen secretos. `toString()` de los DTOs sensibles |
 | Salvaguardas de producción | El contexto con el perfil `production` y configuración insegura **no arranca** |
 | Errores | Un `500` provocado no devuelve stack trace ni mensajes internos |
+| Análisis estático (CodeQL, OW-042) | Java con las consultas `security-extended`, en cada PR, en cada push a `main` y los lunes. Es un check obligatorio de `main`. Usa un modelo propio de `JdbcClient` (`.github/codeql/extensions/opswatch-java-models/`), que CodeQL no trae. No sustituye a los tests: no prueba autorización ni aislamiento entre organizaciones |
+| API scan de ZAP (OW-042) | Autenticado, contra la aplicación levantada con Compose (`staging`, rate limits altos, sin motor ni worker), en cada push a `main`, los lunes y a mano. Falla con riesgo alto y si importa menos URLs que rutas tiene la especificación. No es un check de los PR. Usa un solo usuario: no prueba roles ni IDOR |
+| `OpenApiSpecIT` y `openapi-diff` (OW-042) | `OpenApiSpecIT` falla si `docs/api/openapi.json` no es la especificación que sirve la aplicación, y dice cómo regenerarla. `openapi-diff` falla ante un cambio incompatible respecto a la rama base, salvo con la etiqueta `breaking-change` ([guía de API](../api/api-guidelines.md#12-openapi)) |
 
 #### Cómo añadir un endpoint a la matriz de autorización
 

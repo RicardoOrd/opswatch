@@ -221,6 +221,7 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `X-Content-Type-Options` | `nosniff` |
 | `X-Frame-Options` | `DENY` |
 | `Referrer-Policy` | `no-referrer` |
+| `Cross-Origin-Resource-Policy` | `same-origin`: ninguna otra página puede incrustar una respuesta de la API (OW-042: lo pidió ZAP) |
 | `Cache-Control` | `no-store` en respuestas autenticadas |
 | `Strict-Transport-Security` | Desde Caddy (sección 5) |
 
@@ -300,7 +301,10 @@ Detalle en [Docker](../devops/docker.md):
 | Escaneo de vulnerabilidades en la imagen y las dependencias | Trivy en el pipeline. Falla con `CRITICAL` o `HIGH` que tengan corrección disponible | 0 |
 | Secretos en el código | gitleaks en el pipeline más la *push protection* de GitHub | 0 |
 | Acciones de GitHub fijadas por SHA | Revisión y Dependabot | 0 |
-| Análisis estático de seguridad | CodeQL | 5 |
+| Análisis estático de seguridad | CodeQL (Java, consultas `security-extended`) en cada PR, en cada push a `main` y cada lunes. Es un check obligatorio de `main`. Un modelo propio de `JdbcClient` en `.github/codeql/extensions/opswatch-java-models/` lo cuenta como destino de inyección SQL, porque CodeQL no lo trae de serie ([CI/CD](../devops/ci-cd.md#otros-workflows)) | 5 |
+| Escaneo dinámico de la API | OWASP ZAP (API scan autenticado) contra la aplicación levantada con Compose, en cada push a `main`, cada lunes y a mano. Falla con riesgo alto. No es un check de los PR | 5 |
+| Cambios incompatibles de la API | `OpenApiSpecIT` mantiene `docs/api/openapi.json` al día, y `oasdiff` lo compara con la rama base del PR. Es un check obligatorio de `main` ([guía de API](../api/api-guidelines.md#12-openapi)) | 5 |
+| Imágenes de las herramientas de CI | ZAP y oasdiff por digest, en Dockerfiles que vigila Dependabot | 5 |
 | SBOM | Plugin CycloneDX para Maven, adjunto a cada release | 6 |
 | `.gitignore` con `.env`, `secrets/` y `*.pem` | — | 0 |
 
@@ -335,4 +339,6 @@ Detalle en la [estrategia de testing](../testing/testing-strategy.md#pruebas-de-
 - rotación y reutilización de refresh tokens;
 - la tabla completa de casos de SSRF;
 - redacción de logs;
-- en la Fase 5 (OW-042), el API scan de OWASP ZAP, autenticado y en CI, contra la aplicación levantada con Compose: staging no existe hasta la Fase 6.
+- CodeQL (OW-042) en cada PR, con las consultas `security-extended`. El criterio de cierre de la Fase 5 es no tener alertas altas ni críticas abiertas;
+- el API scan de OWASP ZAP (OW-042), autenticado y en CI, contra la aplicación levantada con Compose (staging no existe hasta la Fase 6). Recorre la especificación que sirve la aplicación (`/v3/api-docs`) con las reglas de `.zap/rules.tsv`, falla si importa menos URLs que rutas tiene la especificación o si hay hallazgos de riesgo alto, y deja los informes como artefacto. El primer escaneo (2026-12-14) dio 0 altos y 0 medios;
+- `OpenApiSpecIT` y `openapi-diff` (OW-042): la especificación versionada coincide con la que sirve la aplicación, y un cambio incompatible no entra sin la etiqueta `breaking-change`.

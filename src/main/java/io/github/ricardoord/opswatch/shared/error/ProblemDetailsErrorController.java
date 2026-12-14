@@ -24,6 +24,11 @@ public class ProblemDetailsErrorController implements ErrorController {
 
     @RequestMapping("${server.error.path:/error}")
     ResponseEntity<ProblemDetail> error(HttpServletRequest request) {
+        if (request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) == null) {
+            // Not an error dispatch: someone asked for /error itself. Nothing failed, so there is nothing to describe,
+            // and the 500 that the default status would give is an error that never happened
+            return notFound(request);
+        }
         int status = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE) instanceof Integer code ? code : 500;
         String path = request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI) instanceof String uri ? uri : null;
         ProblemCode code = ProblemCode.forStatus(status);
@@ -38,5 +43,12 @@ public class ProblemDetailsErrorController implements ErrorController {
             problem.setProperty("requestId", request.getAttribute(RequestIdFilter.MDC_KEY));
         }
         return ResponseEntity.status(status).body(problem);
+    }
+
+    /** The same answer as any path that nobody maps, for the method that was used. */
+    private ResponseEntity<ProblemDetail> notFound(HttpServletRequest request) {
+        ProblemCode code = ProblemCode.RESOURCE_NOT_FOUND;
+        ProblemDetail problem = problems.create(code, code.title() + ".", request.getRequestURI());
+        return ResponseEntity.status(code.status()).body(problem);
     }
 }

@@ -98,6 +98,8 @@ class SecurityConfigurationTest {
         assertThat(result).headers().hasValue("X-Content-Type-Options", "nosniff");
         assertThat(result).headers().hasValue("X-Frame-Options", "DENY");
         assertThat(result).headers().hasValue("Referrer-Policy", "no-referrer");
+        // The frontend is served from the same site as the API (ADR-004): nobody else embeds its responses
+        assertThat(result).headers().hasValue("Cross-Origin-Resource-Policy", "same-origin");
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
     }
 
@@ -128,6 +130,8 @@ class SecurityConfigurationTest {
 
         assertThat(result.getResponse().getStatus()).isNotEqualTo(401);
         assertThat(result).headers().doesNotContainHeader("Content-Security-Policy");
+        // ZAP flags its absence on /v3/api-docs too; Swagger UI loads it from the same origin
+        assertThat(result).headers().hasValue("Cross-Origin-Resource-Policy", "same-origin");
     }
 
     private MvcTestResult preflight(String origin) {

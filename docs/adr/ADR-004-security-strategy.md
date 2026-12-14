@@ -80,7 +80,8 @@ Hay que autenticar a los usuarios de una API REST y autorizar cada acción dentr
 - Tests del refresh: rotación, reutilización (familia revocada), refresh concurrente y atributos de la cookie.
 - Matriz de autorización endpoint × rol, más IDOR entre dos organizaciones en cada endpoint.
 - Rate limiting de la autenticación.
-- Fase 5: API scan de ZAP en CI (staging no existe hasta la Fase 6) y CodeQL sin hallazgos altos (OW-042).
+- Fase 5 (OW-042, hecha el 2026-12-14): el API scan de ZAP, autenticado y en CI contra la aplicación levantada con Compose (staging no existe hasta la Fase 6), sin hallazgos altos; y CodeQL en cada PR (criterio de cierre: sin alertas altas abiertas). El detalle está en la [arquitectura de seguridad](../security/security-architecture.md#14-pruebas-de-seguridad) y en la [revisión del threat model](../security/threat-model.md#8-revisión).
+- `OpenApiSpecIT` y la comparación de `docs/api/openapi.json` con la rama base: un cambio incompatible de la API no entra sin la etiqueta `breaking-change`.
 - Métrica: latencia p95 de la consulta de membresía (Fase 7).
 
 ## 10. ¿Qué tendría que pasar para reconsiderarla?
