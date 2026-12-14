@@ -210,6 +210,7 @@ class EngineMetricsIT {
                 .contains("opswatch_monitor_checks_in_flight ")
                 .contains("opswatch_monitor_checks_overdue ")
                 .contains("opswatch_scheduler_dispatcher_saturated_total")
+                .contains("opswatch_monitor_checks_deferred_total")
                 .contains("opswatch_event_publications_incomplete ");
     }
 
@@ -248,7 +249,8 @@ class EngineMetricsIT {
     }
 
     private CheckDispatcher dispatcher(int maxConcurrentChecks, HttpMonitorClient client) {
-        CheckClaimer claimer = new CheckClaimer(jdbcClient, monitors, headers, recorder, transactions, meters, clock);
+        int maxConcurrentPerHost = maxConcurrentChecks;
+        Duration hostDefer = Duration.ofSeconds(5);
         MonitoringEngineProperties engine = new MonitoringEngineProperties(
                 true,
                 Duration.ofSeconds(1),
@@ -258,7 +260,12 @@ class EngineMetricsIT {
                 Duration.ofMillis(200),
                 Duration.ofMillis(100),
                 Duration.ofSeconds(5),
+                maxConcurrentPerHost,
+                hostDefer,
+                50,
                 "OpsWatch-Test/0");
+        CheckClaimer claimer =
+                new CheckClaimer(jdbcClient, monitors, headers, recorder, transactions, engine, meters, clock);
         CheckDispatcher started = new CheckDispatcher(claimer, client, recorder, engine, meters, clock);
         started.start();
         return started;

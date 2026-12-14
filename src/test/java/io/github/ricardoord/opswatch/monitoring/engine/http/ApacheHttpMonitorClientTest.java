@@ -76,6 +76,9 @@ class ApacheHttpMonitorClientTest {
                     Duration.ofMillis(200),
                     Duration.ofSeconds(5),
                     Duration.ofSeconds(5),
+                    5,
+                    Duration.ofSeconds(5),
+                    50,
                     USER_AGENT));
 
     @AfterEach

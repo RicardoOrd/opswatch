@@ -47,7 +47,20 @@ final class PastSchedule {
         return monitorsDueAt(1, nextCheckAt, intervalSeconds, timeoutMs).getFirst();
     }
 
+    /** Against the host of its own, to test what the limit per host does. */
+    UUID monitorDueAt(Instant nextCheckAt, String host) {
+        return monitorsDueAt(1, nextCheckAt, 60, 10_000, urlOf(host)).getFirst();
+    }
+
+    static String urlOf(String host) {
+        return "https://" + host + "/health";
+    }
+
     List<UUID> monitorsDueAt(int count, Instant nextCheckAt, int intervalSeconds, int timeoutMs) {
+        return monitorsDueAt(count, nextCheckAt, intervalSeconds, timeoutMs, URL);
+    }
+
+    List<UUID> monitorsDueAt(int count, Instant nextCheckAt, int intervalSeconds, int timeoutMs, String url) {
         UUID projectId = project();
         List<UUID> ids = new ArrayList<>();
         List<Object[]> monitors = new ArrayList<>();
@@ -55,7 +68,7 @@ final class PastSchedule {
         for (int i = 0; i < count; i++) {
             UUID id = UUID.randomUUID();
             ids.add(id);
-            monitors.add(new Object[] {id, organization, projectId, "Monitor " + id, URL, intervalSeconds, timeoutMs});
+            monitors.add(new Object[] {id, organization, projectId, "Monitor " + id, url, intervalSeconds, timeoutMs});
             // Its status since well before the checks of the test: none of them is older than the status
             states.add(new Object[] {id, at(EPOCH.minusSeconds(86_400)), at(nextCheckAt)});
         }
@@ -67,6 +80,11 @@ final class PastSchedule {
                 INSERT INTO monitor_state (monitor_id, status_changed_at, next_check_at, updated_at)
                 VALUES (?, ?, ?, now())""", states);
         return ids;
+    }
+
+    /** Takes the monitor out of the schedule, as a pause does; its host no longer counts. */
+    void unschedule(UUID monitorId) {
+        jdbc.update("UPDATE monitor_state SET next_check_at = NULL WHERE monitor_id = ?", monitorId);
     }
 
     @Nullable

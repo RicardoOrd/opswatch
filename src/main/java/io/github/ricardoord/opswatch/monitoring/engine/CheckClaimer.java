@@ -68,6 +68,7 @@ class CheckClaimer {
     private final MonitorHeaders headers;
     private final CheckResultRecorder recorder;
     private final TransactionOperations transactions;
+    private final MonitoringEngineProperties properties;
     private final MeterRegistry meters;
     private final Clock clock;
 
@@ -77,6 +78,7 @@ class CheckClaimer {
             MonitorHeaders headers,
             CheckResultRecorder recorder,
             TransactionOperations transactions,
+            MonitoringEngineProperties properties,
             MeterRegistry meters,
             Clock clock) {
         this.jdbc = jdbc;
@@ -84,13 +86,13 @@ class CheckClaimer {
         this.headers = headers;
         this.recorder = recorder;
         this.transactions = transactions;
+        this.properties = properties;
         this.meters = meters;
         this.clock = clock;
     }
 
     /**
-     * A monitor whose request cannot be built (its headers do not decrypt) is claimed all the same, so that it waits for
-     * its next interval, and counted as an error of OpsWatch: it never holds back the others.
+     * Claims without a limit per host: the tests that do not look at it.
      *
      * @param max at most this many, the most overdue first
      * @return ready to run, with no transaction open
@@ -101,24 +103,53 @@ class CheckClaimer {
 
     /** @param now when they are claimed; the tests set it */
     List<ClaimedCheck> claim(int max, Instant now) {
+        return claim(max, now, HostAdmission.ALL).checks();
+    }
+
+    /** At the current time. */
+    Claim claim(int max, HostAdmission admission) {
+        return claim(max, clock.instant(), admission);
+    }
+
+    /**
+     * A monitor whose request cannot be built (its headers do not decrypt) is claimed all the same, so that it waits for
+     * its next interval, and counted as an error of OpsWatch: it never holds back the others.
+     *
+     * <p>A monitor whose host has no permit free is deferred, in this same transaction: its next check moves to
+     * {@code host-defer} from now, or stays where the claim left it if that is sooner. It leaves no check and no change
+     * of state. The rows are already locked by the claim, so the deferral waits for nobody.
+     *
+     * @param max at most this many, the most overdue first
+     * @param admission asked for the permit of each monitor's host, with the transaction open; whoever it admits must
+     *     return the permit when its check ends, or at once if this method throws
+     * @param now when they are claimed; the tests set it
+     */
+    Claim claim(int max, Instant now, HostAdmission admission) {
         if (max < 1) {
             throw new IllegalArgumentException("max must be at least 1");
         }
         List<ClaimedCheck> claimed = new ArrayList<>();
+        List<UUID> deferred = new ArrayList<>();
         Map<UUID, RuntimeException> unusable = new LinkedHashMap<>();
         Timer.Sample claiming = Timer.start(meters);
         try {
-            transactions.executeWithoutResult(
-                    transaction -> claimLocked(max, now.truncatedTo(ChronoUnit.MICROS), claimed, unusable));
+            transactions.executeWithoutResult(transaction ->
+                    claimLocked(max, now.truncatedTo(ChronoUnit.MICROS), admission, claimed, deferred, unusable));
         } finally {
             claiming.stop(meters.timer(EngineMetrics.CLAIM_DURATION));
         }
         // Only once the claim is committed: a claim rolled back took nothing
         unusable.forEach(recorder::recordError);
-        return claimed;
+        return new Claim(claimed, deferred.size());
     }
 
-    private void claimLocked(int max, Instant now, List<ClaimedCheck> claimed, Map<UUID, RuntimeException> unusable) {
+    private void claimLocked(
+            int max,
+            Instant now,
+            HostAdmission admission,
+            List<ClaimedCheck> claimed,
+            List<UUID> deferred,
+            Map<UUID, RuntimeException> unusable) {
         List<Due> due = jdbc.sql(CLAIM)
                 // OffsetDateTime: the JDBC 4.2 type of timestamptz, which the PostgreSQL driver maps both ways
                 .param("now", now.atOffset(ZoneOffset.UTC))
@@ -137,12 +168,41 @@ class CheckClaimer {
                 .collect(Collectors.toMap(Monitor::id, Function.identity()));
         due.stream().sorted(Comparator.comparing(Due::scheduledFor)).forEach(check -> {
             Monitor monitor = byId.get(check.monitorId());
+            String host;
             try {
-                claimed.add(new ClaimedCheck(MonitorSnapshot.of(monitor), request(monitor), check.scheduledFor()));
+                host = TargetHost.of(monitor.url());
             } catch (RuntimeException ex) {
+                unusable.put(check.monitorId(), ex);
+                return;
+            }
+            // Before the headers are decrypted: a deferred monitor decrypts nothing
+            if (!admission.tryAcquire(host)) {
+                deferred.add(check.monitorId());
+                return;
+            }
+            try {
+                claimed.add(
+                        new ClaimedCheck(MonitorSnapshot.of(monitor), request(monitor), check.scheduledFor(), host));
+            } catch (RuntimeException ex) {
+                admission.release(host);
                 unusable.put(check.monitorId(), ex);
             }
         });
+        if (!deferred.isEmpty()) {
+            defer(deferred, now);
+        }
+    }
+
+    /** {@code LEAST}: a deferral never goes past the next normal check, whatever {@code host-defer} says. */
+    private void defer(List<UUID> monitorIds, Instant now) {
+        jdbc.sql("""
+                        UPDATE monitor_state
+                        SET next_check_at = LEAST(:deferTo, next_check_at), updated_at = :now
+                        WHERE monitor_id IN (:ids)""")
+                .param("deferTo", now.plus(properties.hostDefer()).atOffset(ZoneOffset.UTC))
+                .param("now", now.atOffset(ZoneOffset.UTC))
+                .param("ids", monitorIds)
+                .update();
     }
 
     /** The headers are decrypted here and live only in memory, until the check ends. */

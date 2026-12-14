@@ -17,6 +17,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param deadlineGrace margin over the timeout of a monitor before its request is cut
  * @param shutdownGrace on shutdown, waited for the checks in flight on top of the longest of their deadlines
  * @param overdueThreshold how late a monitor must be to count in {@code opswatch_monitor_checks_overdue}
+ * @param maxConcurrentPerHost checks in flight at once against one target host, per instance: between 1 and
+ *     {@code maxConcurrentChecks}. The monitors that find the host full are deferred (docs/architecture/monitoring-engine.md)
+ * @param hostDefer how long a monitor is deferred when its host has no permit free; never past its next normal check
+ * @param hostConcentrationWarning scheduled monitors against one host above which {@code monitor.host_concentration}
+ *     is logged
  * @param userAgent sent with every check, so that a target can tell who calls and block it. Its default, with the
  *     version, is in application.yml
  */
@@ -30,6 +35,9 @@ public record MonitoringEngineProperties(
         @DefaultValue("200ms") Duration deadlineGrace,
         @DefaultValue("5s") Duration shutdownGrace,
         @DefaultValue("5s") Duration overdueThreshold,
+        @DefaultValue("10") int maxConcurrentPerHost,
+        @DefaultValue("5s") Duration hostDefer,
+        @DefaultValue("50") int hostConcentrationWarning,
         String userAgent) {
 
     public MonitoringEngineProperties {
@@ -54,6 +62,17 @@ public record MonitoringEngineProperties(
         }
         if (overdueThreshold.isNegative()) {
             throw new IllegalArgumentException("opswatch.monitoring.engine.overdue-threshold must not be negative");
+        }
+        if (maxConcurrentPerHost < 1 || maxConcurrentPerHost > maxConcurrentChecks) {
+            throw new IllegalArgumentException(
+                    "opswatch.monitoring.engine.max-concurrent-per-host must be between 1 and max-concurrent-checks");
+        }
+        if (hostDefer.isNegative() || hostDefer.isZero()) {
+            throw new IllegalArgumentException("opswatch.monitoring.engine.host-defer must be positive");
+        }
+        if (hostConcentrationWarning < 1) {
+            throw new IllegalArgumentException(
+                    "opswatch.monitoring.engine.host-concentration-warning must be at least 1");
         }
         if (userAgent.isBlank()) {
             throw new IllegalArgumentException("opswatch.monitoring.engine.user-agent must not be blank");
