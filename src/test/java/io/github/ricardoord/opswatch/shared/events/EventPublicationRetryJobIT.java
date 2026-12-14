@@ -3,6 +3,10 @@ package io.github.ricardoord.opswatch.shared.events;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.shared.lock.LockSpace;
 import java.sql.Connection;
@@ -27,6 +31,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
@@ -48,7 +53,10 @@ class EventPublicationRetryJobIT {
 
     private static final Duration ASYNC = Duration.ofSeconds(10);
     private static final EventPublicationRetryProperties PROPERTIES = new EventPublicationRetryProperties(
-            List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(30), Duration.ofHours(2)), 5, 500);
+            List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(30), Duration.ofHours(2)),
+            5,
+            500,
+            Duration.ofMinutes(5));
 
     /** How often the listener ran for each event, the original attempt included. */
     private static final Map<UUID, AtomicInteger> INVOCATIONS = new ConcurrentHashMap<>();
@@ -134,11 +142,11 @@ class EventPublicationRetryJobIT {
     }
 
     @Test
-    void aPublicationBeingProcessedIsNeverResubmitted() {
+    void aPublicationWithARecentAttemptInFlightIsNeverTouched() {
         UUID id = failedOnce();
-        // As another instance would have it in flight: however old, it is not for this one to touch
+        // As another instance would have it in flight: its attempt began a minute ago, well within stale-after
         for (String status : List.of("PROCESSING", "RESUBMITTED", "PUBLISHED")) {
-            age(id, 1, clock.instant().minus(Duration.ofDays(3)), status);
+            age(id, 1, clock.instant().minus(Duration.ofMinutes(1)), status);
 
             job.retry();
 
@@ -146,6 +154,124 @@ class EventPublicationRetryJobIT {
             assertThat(status(id)).isEqualTo(status);
             assertThat(attempts(id)).isOne();
         }
+    }
+
+    /** The age of an attempt is counted from its start, not from the publication: a retry in flight is not abandoned. */
+    @Test
+    void anOldPublicationWithARecentAttemptIsNotAbandoned() {
+        UUID id = failedOnce();
+        age(id, 2, clock.instant().minusSeconds(30), "RESUBMITTED");
+        publishedAt(id, clock.instant().minus(Duration.ofDays(3)));
+
+        job.retry();
+
+        assertThat(status(id)).isEqualTo("RESUBMITTED");
+        assertThat(invocations(id)).isOne();
+        assertThat(attempts(id)).isEqualTo(2);
+    }
+
+    @Test
+    void anAbandonedPublicationIsMarkedFailedAndResubmittedInTheSameTurn() {
+        for (String status : List.of("PUBLISHED", "PROCESSING", "RESUBMITTED")) {
+            UUID id = failedOnce();
+            // The attempt began ten minutes ago and nobody finished it: stale-after is five
+            age(id, 1, clock.instant().minus(Duration.ofMinutes(10)), status);
+
+            job.retry();
+
+            await().atMost(ASYNC)
+                    .untilAsserted(() -> assertThat(archivedAttempts(id)).isEqualTo(2));
+            assertThat(invocations(id)).as(status).isEqualTo(2);
+            assertThat(pending(id)).as(status).isZero();
+        }
+    }
+
+    @Test
+    void anAbandonedPublicationThatUsedItsAttemptsIsMarkedFailedAndStaysForTheOperator() {
+        UUID id = failedOnce();
+        age(id, PROPERTIES.maxAttempts(), clock.instant().minus(Duration.ofMinutes(10)), "PROCESSING");
+
+        job.retry();
+
+        assertThat(status(id)).isEqualTo("FAILED");
+        assertThat(invocations(id)).isOne();
+        assertThat(attempts(id)).isEqualTo(PROPERTIES.maxAttempts());
+        assertThat(pending(id)).isOne();
+    }
+
+    @Test
+    void anAbandonedPublicationWaitsForItsTurnAfterBeingMarkedFailed() {
+        UUID id = failedOnce();
+        // Stale, so it is marked failed; but after four attempts it earned a wait of two hours, and its last attempt
+        // was ten minutes ago: it is not due yet
+        age(id, 4, clock.instant().minus(Duration.ofMinutes(10)), "RESUBMITTED");
+
+        job.retry();
+
+        assertThat(status(id)).isEqualTo("FAILED");
+        assertThat(invocations(id)).isOne();
+        assertThat(attempts(id)).isEqualTo(4);
+    }
+
+    /** The detection runs inside the lock: another instance that holds it is the one that detects. */
+    @Test
+    void aRunWhileAnotherInstanceHoldsTheLockMarksNothing() throws Exception {
+        UUID id = failedOnce();
+        age(id, 1, clock.instant().minus(Duration.ofMinutes(10)), "PROCESSING");
+
+        try (Connection other = dataSource.getConnection()) {
+            lock(other, "pg_advisory_lock");
+
+            assertThat(job.retry()).isZero();
+            assertThat(status(id)).isEqualTo("PROCESSING");
+            assertThat(invocations(id)).isOne();
+
+            lock(other, "pg_advisory_unlock");
+        }
+
+        job.retry();
+        await().atMost(ASYNC)
+                .untilAsserted(() -> assertThat(archivedAttempts(id)).isEqualTo(2));
+    }
+
+    /** The key-value pairs are not in the console pattern: they are read from the event itself. */
+    @Test
+    void theDetectionWarnsWithTheCountAndTheListenersAndNeverTheEvent() {
+        UUID first = failedOnce();
+        UUID second = failedOnce();
+        age(first, 5, clock.instant().minus(Duration.ofMinutes(10)), "PROCESSING");
+        age(second, 5, clock.instant().minus(Duration.ofMinutes(10)), "PUBLISHED");
+        String listener = listenerOf(first);
+        Logger logger = (Logger) LoggerFactory.getLogger(EventPublicationRetryJob.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            job.retry();
+        } finally {
+            logger.detachAppender(events);
+        }
+
+        assertThat(events.list)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> {
+                    assertThat(event.getKeyValuePairs())
+                            .anySatisfy(pair -> {
+                                assertThat(pair.key).isEqualTo("event.action");
+                                assertThat(pair.value).isEqualTo("event_publications.stale");
+                            })
+                            .anySatisfy(pair -> {
+                                assertThat(pair.key).isEqualTo("event_publications.stale");
+                                // The shared database may hold others that are stale too
+                                assertThat((Integer) pair.value).isGreaterThanOrEqualTo(2);
+                            })
+                            .anySatisfy(pair -> {
+                                assertThat(pair.key).isEqualTo("event_publications.listeners");
+                                assertThat(pair.value.toString()).contains(listener);
+                            });
+                    assertThat(event.getFormattedMessage()).doesNotContain(first.toString(), second.toString());
+                });
     }
 
     @Test
@@ -259,6 +385,21 @@ class EventPublicationRetryJobIT {
                 .param("id", "%" + id + "%")
                 .update();
         assertThat(rows).isOne();
+    }
+
+    private void publishedAt(UUID id, Instant publishedAt) {
+        int rows = jdbc.sql("UPDATE event_publication SET publication_date = :date WHERE serialized_event LIKE :id")
+                .param("date", publishedAt.atOffset(ZoneOffset.UTC))
+                .param("id", "%" + id + "%")
+                .update();
+        assertThat(rows).isOne();
+    }
+
+    private String listenerOf(UUID id) {
+        return jdbc.sql("SELECT listener_id FROM event_publication WHERE serialized_event LIKE :id")
+                .param("id", "%" + id + "%")
+                .query(String.class)
+                .single();
     }
 
     private @Nullable String status(UUID id) {

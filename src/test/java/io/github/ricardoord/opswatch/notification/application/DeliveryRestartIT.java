@@ -7,7 +7,10 @@ import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.incident.IncidentOpened;
 import io.github.ricardoord.opswatch.notification.NotificationRows;
 import io.github.ricardoord.opswatch.notification.domain.ChannelType;
+import io.github.ricardoord.opswatch.shared.events.EventPublicationRetryJob;
+import io.github.ricardoord.opswatch.shared.events.EventPublicationRetryProperties;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -15,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.ClassOrderer;
 import org.junit.jupiter.api.Nested;
@@ -24,18 +28,22 @@ import org.junit.jupiter.api.TestClassOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.modulith.events.FailedEventPublications;
 import org.springframework.modulith.events.core.EventSerializer;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Acceptance criterion of OW-036: if the application stops between the commit that opens an incident and the creation
- * of its deliveries, they are created on the next start, once. The publication stays pending in the registry.
+ * of its deliveries, they are created once the retry job finds the publication stale (OW-048), once. The publication
+ * stays pending in the registry.
  *
  * <p>Two Spring contexts, one after the other, as in {@code ProjectCleanupRestartIT}. The first leaves the database as
  * a crash right after the commit would: the incident open, its publication written exactly as Spring Modulith 2.1.1
- * writes one ({@code PUBLISHED}, no completion), and no listener run. Then it is closed. The second one starts and must
- * create the deliveries.
+ * writes one ({@code PUBLISHED}, no completion), and no listener run. Then it is closed. The second one starts and
+ * must not create anything: a start resubmits nothing. The deliveries appear when the retry job, with the clock moved
+ * past {@code stale-after}, marks the publication failed and resubmits it. The {@code test} profile turns the
+ * scheduled job off, so the test builds its own.
  */
 @TestClassOrder(ClassOrderer.OrderAnnotation.class)
 class DeliveryRestartIT {
@@ -113,11 +121,39 @@ class DeliveryRestartIT {
         @Autowired
         private JdbcTemplate jdbc;
 
+        @Autowired
+        private FailedEventPublications failedPublications;
+
+        @Autowired
+        private DataSource dataSource;
+
+        @Autowired
+        private Clock clock;
+
         @Test
-        void theNextStartCreatesTheDeliveriesOnce() {
+        void theStartCreatesNothingAndTheRetryJobCreatesTheDeliveriesOnce() {
             Interrupted interrupted = INTERRUPTED.get();
             assertThat(interrupted).as("the first context ran").isNotNull();
             NotificationRows rows = new NotificationRows(jdbc);
+
+            // The start resubmits nothing: the publication stays as the crash left it
+            await().during(Duration.ofSeconds(2)).atMost(LISTENER).untilAsserted(() -> {
+                assertThat(rows.deliveriesOfIncident(interrupted.incident())).isEmpty();
+                assertThat(publicationsOf(interrupted.incident(), "event_publication"))
+                        .isOne();
+                assertThat(publicationsOf(interrupted.incident(), "event_publication_archive"))
+                        .isZero();
+            });
+
+            // The attempt is stale once the clock is past stale-after: the job marks it failed and resubmits it
+            EventPublicationRetryProperties properties =
+                    new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 5, 500, Duration.ofMinutes(5));
+            new EventPublicationRetryJob(
+                            failedPublications,
+                            dataSource,
+                            properties,
+                            Clock.offset(clock, properties.staleAfter().plusMinutes(1)))
+                    .retry();
 
             await().atMost(LISTENER)
                     .untilAsserted(() -> assertThat(publicationsOf(interrupted.incident(), "event_publication_archive"))

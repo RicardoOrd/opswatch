@@ -7,12 +7,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.modulith.events.EventPublication;
 import org.springframework.modulith.events.EventPublication.Status;
 import org.springframework.modulith.events.FailedEventPublications;
@@ -27,9 +31,26 @@ import org.springframework.stereotype.Component;
  *
  * <p>A publication is resubmitted when it is {@code FAILED}, has had fewer than {@code max-attempts} attempts and its
  * last attempt is older than the wait it has earned ({@link EventPublicationRetryProperties#waitAfter}). One that is
- * {@code PROCESSING} or {@code RESUBMITTED} never is: another instance, or another thread of this one, has it in
- * flight. One that has used its attempts stays in {@code event_publication} for the operator, with the warning of
- * {@link IncompleteEventPublicationsMonitor}.
+ * {@code PUBLISHED}, {@code PROCESSING} or {@code RESUBMITTED} is not resubmitted while its attempt is recent: another
+ * instance, or another thread of this one, has it in flight. One that has used its attempts stays in
+ * {@code event_publication} for the operator, with the warning of {@link IncompleteEventPublicationsMonitor}.
+ *
+ * <p><b>Abandoned publications.</b> An instance that stops, or a listener that hangs, leaves its publication in one of
+ * those three states for good. Every run starts by marking {@code FAILED} the ones whose attempt in progress began more
+ * than {@code stale-after} ago, and after that they go through the same filter as any other failed publication: they
+ * wait for their turn, count their attempts and stop at {@code max-attempts}. The age is measured from
+ * {@code last_resubmission_date}, which Spring Modulith sets to the publication date when it stores the publication
+ * and to the claim of each resubmission, so a retry in flight is never taken for abandoned however old its publication
+ * is. The delivery is at-least-once: a listener that outlasts {@code stale-after} may finish after its publication was
+ * resubmitted.
+ *
+ * <p>The detection of Spring Modulith ({@code spring.modulith.events.staleness.*}) is not used because it measures
+ * from {@code publication_date}: it would mark {@code FAILED}, every minute and from every instance, the retries in
+ * flight of an old publication, and it would log their ids at {@code INFO}. It does not coordinate the instances either,
+ * and it reads every row of each state with no limit. And there is no resubmission on start
+ * ({@code republish-outstanding-events-on-restart} is {@code false}): a restart used to resend every pending
+ * publication at once, with no wait and no limit of attempts, and invalidated the account tokens of the emails that
+ * were in flight. Nothing resubmits a publication but this job.
  *
  * <p><b>Several instances.</b> What Spring Modulith 2.1.1 does with the claim, in the repository of schema v2:
  *
@@ -47,8 +68,8 @@ import org.springframework.stereotype.Component;
  * </ul>
  *
  * <p>So the claim alone is not enough, and every run takes the advisory lock of
- * {@link LockSpace#EVENT_PUBLICATION_RETRY} for the whole of its read, filter and claims. The instance that finds it
- * taken skips its turn: the other one is doing the same work, and the next turn sees the claims already made.
+ * {@link LockSpace#EVENT_PUBLICATION_RETRY} for the whole of its detection, read, filter and claims. The instance that
+ * finds it taken skips its turn: the other one is doing the same work, and the next turn sees the claims already made.
  *
  * <p>The lock belongs to a transaction of its own, on a connection taken straight from the pool and never bound to
  * Spring's transaction management: Spring Modulith's claims run on other connections and commit on their own, and that
@@ -68,6 +89,7 @@ public class EventPublicationRetryJob {
 
     private final FailedEventPublications failed;
     private final DataSource dataSource;
+    private final JdbcClient jdbc;
     private final EventPublicationRetryProperties properties;
     private final Clock clock;
 
@@ -78,6 +100,7 @@ public class EventPublicationRetryJob {
             Clock clock) {
         this.failed = failed;
         this.dataSource = dataSource;
+        this.jdbc = JdbcClient.create(dataSource);
         this.properties = properties;
         this.clock = clock;
     }
@@ -113,6 +136,7 @@ public class EventPublicationRetryJob {
 
     private int resubmitDue() {
         Instant now = clock.instant();
+        markStale(now);
         AtomicInteger due = new AtomicInteger();
         ResubmissionOptions options = ResubmissionOptions.defaults()
                 .withBatchSize(properties.batchSize())
@@ -131,6 +155,39 @@ public class EventPublicationRetryJob {
                     .log("Resubmitted {} failed event publications", due.get());
         }
         return due.get();
+    }
+
+    /**
+     * Marks {@code FAILED} the publications whose attempt in progress started more than {@code stale-after} ago and is
+     * still {@code PUBLISHED}, {@code PROCESSING} or {@code RESUBMITTED}: the instance that had it stopped, or its
+     * listener hung. They go through {@link #isDue} afterwards like any other failed publication.
+     *
+     * <p>One statement, in its own connection and in autocommit, like the claims of Spring Modulith: the transaction
+     * that holds the lock is rolled back at the end and must not hold this write. The threshold is computed with the
+     * clock of the application and travels as a parameter, never with {@code now()} of the database. It logs the
+     * listeners, never the event.
+     */
+    private void markStale(Instant now) {
+        OffsetDateTime threshold = now.minus(properties.staleAfter()).atOffset(ZoneOffset.UTC);
+        // The coalesce is only for rows that never recorded an attempt date; Spring Modulith always sets it
+        List<String> listeners =
+                jdbc.sql("""
+                        UPDATE event_publication
+                        SET status = 'FAILED'
+                        WHERE status IN ('PUBLISHED', 'PROCESSING', 'RESUBMITTED')
+                          AND COALESCE(last_resubmission_date, publication_date) < :threshold
+                        RETURNING listener_id""").param("threshold", threshold).query(String.class).list();
+        if (!listeners.isEmpty()) {
+            List<String> distinct = listeners.stream().distinct().sorted().toList();
+            log.atWarn()
+                    .addKeyValue("event.action", "event_publications.stale")
+                    .addKeyValue("event_publications.stale", listeners.size())
+                    .addKeyValue("event_publications.listeners", distinct)
+                    .log(
+                            "{} event publications were abandoned in flight and are marked failed, listeners {}",
+                            listeners.size(),
+                            distinct);
+        }
     }
 
     boolean isDue(EventPublication publication, Instant now) {

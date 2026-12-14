@@ -17,12 +17,16 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param batchSize how many of the oldest failed publications each run looks at. Spring Modulith reads them before
  *     the filter of the job, so the ones that stay for the operator count too: a limit lower than their number would
  *     leave the newer ones without retry
+ * @param staleAfter how long the attempt in progress of a {@code PUBLISHED}, {@code PROCESSING} or
+ *     {@code RESUBMITTED} publication may last, counted from {@code last_resubmission_date}, before the job takes the
+ *     publication for abandoned, marks it {@code FAILED} and retries it. It has to outlast the slowest listener
  */
 @ConfigurationProperties("opswatch.events.retry")
 public record EventPublicationRetryProperties(
         @DefaultValue({"1m", "5m", "30m", "2h"}) List<Duration> backoff,
         @DefaultValue("5") int maxAttempts,
-        @DefaultValue("500") int batchSize) {
+        @DefaultValue("500") int batchSize,
+        @DefaultValue("5m") Duration staleAfter) {
 
     public EventPublicationRetryProperties {
         if (backoff.isEmpty()) {
@@ -36,6 +40,9 @@ public record EventPublicationRetryProperties(
         }
         if (batchSize < 1) {
             throw new IllegalArgumentException("opswatch.events.retry.batch-size must be at least 1");
+        }
+        if (staleAfter.isNegative() || staleAfter.isZero()) {
+            throw new IllegalArgumentException("opswatch.events.retry.stale-after must be a positive duration");
         }
         backoff = List.copyOf(backoff);
     }

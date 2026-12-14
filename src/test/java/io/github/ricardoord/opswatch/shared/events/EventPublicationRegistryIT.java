@@ -4,12 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.github.ricardoord.opswatch.IntegrationTest;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.ClassOrderer;
@@ -22,17 +24,21 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.modulith.events.ApplicationModuleListener;
+import org.springframework.modulith.events.FailedEventPublications;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The Event Publication Registry against PostgreSQL across a restart (OW-034, docs/architecture/events.md): a
  * publication is stored in the publisher's transaction, survives the application stopping before its listener
- * finished, runs again on the next start and ends up in the archive.
+ * finished, is not resubmitted by the next start (OW-048), and runs once when the retry job finds its attempt stale and
+ * ends up in the archive.
  *
  * <p>Two Spring contexts, one after the other, with the same listener so that its id matches: the first is closed
- * after its tests, as a stopped application would be. The listener fails in the first one, which leaves the publication
- * pending exactly as a crash in the middle of it would; the registry resubmits both on restart.
+ * after its tests, as a stopped application would be. The listener fails in the first one, and the test leaves the
+ * publication {@code PROCESSING}, exactly as a crash in the middle of the listener would. The second context must not
+ * run it on start. The {@code test} profile turns the scheduled retry job off, so the test builds one with the clock
+ * moved past {@code stale-after}.
  */
 @TestClassOrder(ClassOrderer.OrderAnnotation.class)
 class EventPublicationRegistryIT {
@@ -66,6 +72,10 @@ class EventPublicationRegistryIT {
             await().atMost(ASYNC)
                     .untilAsserted(() -> assertThat(pendingStatus(jdbc, SURVIVES_THE_RESTART))
                             .isEqualTo("FAILED"));
+            // What a crash while the listener runs leaves: the registry never got to mark it failed
+            jdbc.sql("UPDATE event_publication SET status = 'PROCESSING' WHERE serialized_event LIKE :id")
+                    .param("id", "%" + SURVIVES_THE_RESTART + "%")
+                    .update();
             assertThat(ATTEMPTS).containsExactly(SURVIVES_THE_RESTART);
             assertThat(COMPLETED).isEmpty();
             assertThat(archived(jdbc, SURVIVES_THE_RESTART)).isZero();
@@ -98,14 +108,41 @@ class EventPublicationRegistryIT {
         @Autowired
         private JdbcClient jdbc;
 
+        @Autowired
+        private FailedEventPublications failedPublications;
+
+        @Autowired
+        private DataSource dataSource;
+
+        @Autowired
+        private Clock clock;
+
         @Test
-        void runsThePendingPublicationOnceAndArchivesIt() {
+        void theStartResubmitsNothingAndTheRetryJobRunsThePendingPublicationOnceAndArchivesIt() {
+            // Nothing resubmits on start: the publication stays as the crash left it, however long we look
+            await().during(Duration.ofSeconds(2)).atMost(ASYNC).untilAsserted(() -> {
+                assertThat(pendingStatus(jdbc, SURVIVES_THE_RESTART)).isEqualTo("PROCESSING");
+                assertThat(ATTEMPTS).containsExactly(SURVIVES_THE_RESTART);
+            });
+            assertThat(COMPLETED).isEmpty();
+
+            // Once its attempt is older than stale-after, the job marks it failed and resubmits it
+            EventPublicationRetryProperties properties =
+                    new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 5, 500, Duration.ofMinutes(5));
+            EventPublicationRetryJob job = new EventPublicationRetryJob(
+                    failedPublications,
+                    dataSource,
+                    properties,
+                    Clock.offset(clock, properties.staleAfter().plusMinutes(1)));
+            job.retry();
+
             await().atMost(ASYNC)
                     .untilAsserted(() ->
                             assertThat(archived(jdbc, SURVIVES_THE_RESTART)).isOne());
 
             assertThat(pending(jdbc, SURVIVES_THE_RESTART)).isZero();
             assertThat(COMPLETED).containsExactly(SURVIVES_THE_RESTART);
+            assertThat(ATTEMPTS).containsExactly(SURVIVES_THE_RESTART, SURVIVES_THE_RESTART);
             Map<String, Object> archive = jdbc.sql("""
                             SELECT status, completion_date FROM event_publication_archive
                             WHERE serialized_event LIKE :id""")
