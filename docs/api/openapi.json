@@ -16,10 +16,6 @@
       },
       "AcceptedInvitationResponse": {
         "properties": {
-          "joinedAt": {
-            "format": "date-time",
-            "type": "string"
-          },
           "organizationId": {
             "format": "uuid",
             "type": "string"
