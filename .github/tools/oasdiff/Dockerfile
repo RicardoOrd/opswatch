@@ -1,0 +1,1 @@
+FROM tufin/oasdiff:v1.44.0@sha256:7e3e566705f9076de86bd02928d24bedeafd09194aece0ff36a9e29385bbe456
