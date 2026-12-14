@@ -8,6 +8,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,8 +26,10 @@ import org.springframework.stereotype.Component;
 
 /**
  * Runs the checks that are due (docs/architecture/monitoring-engine.md#dispatcher): on every dispatch it claims as
- * many as it has permits free, and runs each one on a virtual thread of its own. The semaphore is the only limit of
- * the engine; the monitors it cannot take yet wait in the database, where they are due.
+ * many as it has permits free, and runs each one on a virtual thread of its own. Two limits: the semaphore, for the
+ * whole instance, and {@link HostPermits}, for each target host. With no permit free, it claims nothing; the monitors
+ * whose host is full are deferred by the claim itself, a few seconds, and the others of the batch run. What it cannot
+ * take yet waits in the database, where it is due.
  *
  * <p>Each check: the request, out of any transaction, then {@link CheckEvaluator} and {@link CheckResultRecorder}. An
  * exception of the request is an error of OpsWatch, never a {@code DOWN} check.
@@ -48,6 +51,7 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
     private final MeterRegistry meters;
     private final Clock clock;
     private final Semaphore permits;
+    private final HostPermits hostPermits;
     private final int maxConcurrentChecks;
     private final int maxBatchSize;
     private final Duration deadlineGrace;
@@ -84,11 +88,13 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
         this.clock = clock;
         this.maxConcurrentChecks = properties.maxConcurrentChecks();
         this.permits = new Semaphore(maxConcurrentChecks);
+        this.hostPermits = new HostPermits(properties.maxConcurrentPerHost());
         this.maxBatchSize = properties.maxBatchSize();
         this.deadlineGrace = properties.deadlineGrace();
         this.shutdownGrace = properties.shutdownGrace();
         // At zero from the start, so that a rate over it has a series to work on
         meters.counter(EngineMetrics.DISPATCHER_SATURATED);
+        meters.counter(EngineMetrics.CHECKS_DEFERRED);
     }
 
     @Scheduled(fixedDelayString = "${opswatch.monitoring.engine.dispatch-interval:1s}")
@@ -113,13 +119,20 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
                 meters.counter(EngineMetrics.DISPATCHER_SATURATED).increment();
                 return 0;
             }
-            List<ClaimedCheck> claimed;
+            // What this call took, to give it back if the claim fails: its transaction is rolled back
+            List<String> taken = new ArrayList<>();
+            Claim claim;
             try {
-                claimed = claimer.claim(Math.min(free, maxBatchSize));
+                claim = claimer.claim(Math.min(free, maxBatchSize), admission(taken));
             } catch (RuntimeException ex) {
+                taken.forEach(hostPermits::release);
                 // The database, most likely: what is due stays due, and the next dispatch tries again
                 log.atError().setCause(ex).log("Could not claim the checks that are due");
                 return 0;
+            }
+            List<ClaimedCheck> claimed = claim.checks();
+            if (claim.deferred() > 0) {
+                meters.counter(EngineMetrics.CHECKS_DEFERRED).increment(claim.deferred());
             }
             for (ClaimedCheck check : claimed) {
                 // Never waits: only this method acquires, under the lock, and it claimed no more than were free
@@ -133,12 +146,33 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
                     try {
                         run(check, executor);
                     } finally {
+                        hostPermits.release(check.host());
                         permits.release();
                     }
                 });
             }
             return claimed.size();
         }
+    }
+
+    /** The permits of the host taken by this dispatch, noted so that they can be given back. */
+    private HostAdmission admission(List<String> taken) {
+        return new HostAdmission() {
+            @Override
+            public boolean tryAcquire(String host) {
+                boolean granted = hostPermits.tryAcquire(host);
+                if (granted) {
+                    taken.add(host);
+                }
+                return granted;
+            }
+
+            @Override
+            public void release(String host) {
+                hostPermits.release(host);
+                taken.remove(host);
+            }
+        };
     }
 
     /** Checks running now, abandoned ones included until they end. */

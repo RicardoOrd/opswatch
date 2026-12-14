@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.monitoring.domain.CheckStatus;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorStateRepository;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
@@ -41,6 +42,21 @@ class MonitoringEngineIT {
 
     @Autowired
     private Clock clock;
+
+    @Autowired
+    private PrometheusMeterRegistry prometheus;
+
+    /** What Prometheus scrapes: the two metrics of the limit per host exist from the start, with no label for the host. */
+    @Test
+    void prometheusReadsTheMetricsOfTheLimitPerHost() {
+        String scrape = prometheus.scrape();
+
+        assertThat(scrape)
+                .contains("opswatch_monitor_checks_deferred_total ")
+                .contains("opswatch_monitor_hosts_max_monitors ")
+                .doesNotContain("opswatch_monitor_hosts_max_monitors{")
+                .doesNotContain("opswatch_monitor_checks_deferred_total{");
+    }
 
     static HttpMonitorClient client() {
         return request -> new HttpObservation.Response(200, Duration.ofMillis(80), 0);

@@ -26,6 +26,18 @@ final class EngineMetrics {
     /** {@code opswatch_monitor_checks_overdue}: monitors due for longer than the threshold, the depth of the queue. */
     static final String CHECKS_OVERDUE = "opswatch.monitor.checks.overdue";
 
+    /**
+     * {@code opswatch_monitor_checks_deferred_total}: monitors claimed and put off a few seconds because their host had no
+     * permit free. They are not checks: none is in {@code opswatch_monitor_checks_total}, and the lag of the check that
+     * follows counts from the deferral.
+     */
+    static final String CHECKS_DEFERRED = "opswatch.monitor.checks.deferred";
+
+    /**
+     * {@code opswatch_monitor_hosts_max_monitors}: the most monitors scheduled against one host. The host is not a tag.
+     */
+    static final String HOSTS_MAX_MONITORS = "opswatch.monitor.hosts.max.monitors";
+
     /** The outcome of a check whose request failed in OpsWatch: as in {@code opswatch_monitor_checks_total}. */
     static final String ERROR = "ERROR";
 
