@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049 y OW-040 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049, OW-040 y OW-041 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1467,21 +1467,21 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** `modules.md` (módulo `audit`), modelo de dominio (`AuditLogEntry`), diseño de la base de datos, catálogo de endpoints, retención y threat model (T-07).
 
 ### OW-041 · Rate limiting general de la API y límite de concurrencia por host de destino
-`security` `performance` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`security` `performance` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
 - **Context:** la tabla de [rate limiting](../security/security-architecture.md#8-rate-limiting) prevé 300 peticiones por minuto y usuario para el resto de la API autenticada, y el [motor](../architecture/monitoring-engine.md#límite-por-host-de-destino) un límite por host contra el uso de OpsWatch como amplificador (T-26). `KeyedRateLimiter` está en `shared.ratelimit`, y el dispatcher solo tiene el semáforo global.
 - **Objective:** que un usuario no pueda saturar la API y que OpsWatch no concentre checks contra un mismo host.
 - **Tasks:**
   - **API:**
-    - [ ] filtro después de la autenticación, con `opswatch.security.rate-limit.api-per-user` (`300/1m`) por el `sub` del JWT, para toda la API autenticada. Se suma a los límites propios de algunos endpoints;
-    - [ ] `429 rate-limited` con `Retry-After`, y un evento `api.rate_limited` por ráfaga;
-    - [ ] el perfil `test` sube el límite, como los de autenticación. Un test con el límite real usa su propio contexto, como `AuthRateLimitIT`.
+    - [x] filtro después de la autenticación, con `opswatch.security.rate-limit.api-per-user` (`300/1m`) por el `sub` del JWT, para toda la API autenticada. Se suma a los límites propios de algunos endpoints;
+    - [x] `429 rate-limited` con `Retry-After`, y un evento `api.rate_limited` por ráfaga;
+    - [x] el perfil `test` sube el límite, como los de autenticación. Un test con el límite real usa su propio contexto, como `AuthRateLimitIT`.
   - **Motor:**
-    - [ ] `opswatch.monitoring.engine.max-concurrent-per-host` (valor de partida: 10). `CheckDispatcher` toma un permiso del host además del global;
-    - [ ] sin permiso para el host, el check no se ejecuta: se aplaza `opswatch.monitoring.engine.host-defer` (5 s), escribiendo `next_check_at` con la fila de `monitor_state` bloqueada, como cualquier escritura del estado. No cuenta como check. Métrica `opswatch_monitor_checks_deferred_total`;
-    - [ ] el host es el de la URL normalizada, no la IP resuelta: dos nombres que resuelven a la misma IP no comparten límite. Es un límite conocido y queda escrito;
-    - [ ] gauge `opswatch_monitor_hosts_max_monitors`: el mayor número de monitores activos contra un mismo host, recalculado cada minuto y sin etiqueta de host (la regla de las métricas). Un `WARN` cuando pasa de `opswatch.monitoring.engine.host-concentration-warning` (valor de partida: 50).
-  - [ ] Los webhooks no se limitan por host: solo salen por incidentes, el lote es de 50 y cada envío tiene 5 s de plazo. Queda escrito en `ssrf-protection.md`.
+    - [x] `opswatch.monitoring.engine.max-concurrent-per-host` (valor de partida: 10). `CheckDispatcher` toma un permiso del host además del global;
+    - [x] sin permiso para el host, el check no se ejecuta: se aplaza `opswatch.monitoring.engine.host-defer` (5 s), escribiendo `next_check_at` con la fila de `monitor_state` bloqueada, como cualquier escritura del estado. No cuenta como check. Métrica `opswatch_monitor_checks_deferred_total`;
+    - [x] el host es el de la URL normalizada, no la IP resuelta: dos nombres que resuelven a la misma IP no comparten límite. Es un límite conocido y queda escrito;
+    - [x] gauge `opswatch_monitor_hosts_max_monitors`: el mayor número de monitores activos contra un mismo host, recalculado cada minuto y sin etiqueta de host (la regla de las métricas). Un `WARN` cuando pasa de `opswatch.monitoring.engine.host-concentration-warning` (valor de partida: 50).
+  - [x] Los webhooks no se limitan por host: solo salen por incidentes, el lote es de 50 y cada envío tiene 5 s de plazo. Queda escrito en `ssrf-protection.md`.
 - **Acceptance Criteria:** un usuario que pasa de 300 peticiones en un minuto recibe `429` con `Retry-After`, y otro usuario no se ve afectado; con 30 monitores contra el mismo host y un límite de 10, ese host nunca tiene más de 10 checks en vuelo (medido en el destino), y los aplazados se ejecutan después sin perderse; la métrica de aplazados y el gauge de concentración aparecen en `/actuator/prometheus`.
 - **Testing:**
   - IT del límite de la API en su propio contexto.

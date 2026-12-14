@@ -230,6 +230,7 @@ Muchos monitores de organizaciones distintas pueden apuntar al mismo host. La cu
 - **El límite es por nombre**, no por IP ni por destino final tras las redirecciones. Dos nombres que resuelven a la misma IP no comparten límite, y una redirección a otro host tampoco pide permiso. Las dos son la misma vía: el atacante necesita muchos nombres, y eso lo acotan las cuotas por organización, el intervalo mínimo y el registro, con verificación y rate limit. Contar por IP obligaría a resolver antes de reclamar, y la resolución vive en `egress`, dentro de la petición.
 - **Es por instancia.** Los permisos viven en memoria: con varias instancias, el límite se multiplica por su número ([ADR-009](../adr/ADR-009-redis.md)).
 - **Los webhooks no pasan por aquí.** Solo salen por incidentes y su límite está en [SSRF, §6](../security/ssrf-protection.md#6-webhooks).
+- **Coste con un host lleno.** El `LIMIT` del claim se aplica antes que el permiso del host: con muchos monitores vencidos contra un host sin permisos, cada claim reclama filas solo para aplazarlas, y vuelven cada `host-defer`. Son escrituras de más en `monitor_state` y uno o dos ciclos de retraso para los demás hosts, acotados por las cuotas por organización, porque los aplazados salen del frente de la cola. Si llega a pesar, se sube `host-defer` o se pone un tope de aplazados por claim.
 
 **Lag y métricas de los aplazados**
 
