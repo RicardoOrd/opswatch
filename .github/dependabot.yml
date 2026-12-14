@@ -27,6 +27,16 @@ updates:
         patterns:
           - "eclipse-temurin"
 
+  # Herramientas de CI fijadas por digest, una imagen por Dockerfile: oasdiff y ZAP (OW-042)
+  - package-ecosystem: docker
+    directories:
+      - /.github/tools/oasdiff
+      - /.github/tools/zap
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(ci)"
+
   # Imagen de PostgreSQL fijada por digest en docker-compose.yml
   - package-ecosystem: docker-compose
     directory: /
