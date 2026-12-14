@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049, OW-040 y OW-041 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049, OW-040, OW-041 y OW-048 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1492,7 +1492,7 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** catálogo de propiedades, `monitoring-engine.md`, `ssrf-protection.md` (capa 7), observabilidad, tabla de rate limiting y threat model (T-26).
 
 ### OW-048 · Publicaciones atascadas: detección de Spring Modulith en lugar del reenvío al arrancar
-`architecture` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`architecture` · P2 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
 - **Context:** sale de la revisión de OW-037 (decisión de Ricardo del 2026-12-11). Hay dos caminos que reenvían publicaciones del registro de eventos y no se coordinan ([eventos](../architecture/events.md)):
   - `spring.modulith.events.republish-outstanding-events-on-restart: true` (OW-034) reenvía, en cada arranque, todo lo que no esté `COMPLETED`. Eso incluye las `FAILED` que agotaron sus intentos y las `PROCESSING` que otra instancia tiene en vuelo, sin las esperas ni el lock de `EventPublicationRetryJob`.
@@ -1500,10 +1500,10 @@ Huecos y contradicciones corregidos:
   - En un email de cuenta, el reenvío al arrancar manda otro token, que invalida el del email en curso. Con varias instancias, cada despliegue repite los emails de cuenta en vuelo.
 - **Objective:** que todo reenvío pase por `EventPublicationRetryJob`, con sus esperas, su límite de intentos y su lock, y que una publicación en vuelo abandonada vuelva al ciclo sola, sin esperar a un arranque.
 - **Tasks:**
-  - [ ] Activar la detección de Spring Modulith 2.1.1 (`spring.modulith.events.staleness.*`: `published`, `processing`, `resubmitted` y `check-interval`). Marca como `FAILED` las publicaciones que llevan en ese estado más de lo configurado, y el job las reintenta. Fijar los valores en el catálogo de propiedades con su motivo: tienen que superar lo que tarda el listener más lento, un envío SMTP con sus timeouts.
-  - [ ] `republish-outstanding-events-on-restart: false`. Comprobar que una publicación pendiente al caer la aplicación se entrega igual: la detección la pasa a `FAILED` y el job la reenvía.
-  - [ ] Comprobar en las fuentes de Modulith 2.1.1 si `markStalePublicationsFailed` es seguro con varias instancias, y anotarlo como en el Javadoc de `EventPublicationRetryJob`.
-  - [ ] `IncompleteEventPublicationsMonitor` sigue avisando de las que agotan los intentos.
+  - [x] Detectar las publicaciones atascadas. **Cambio aprobado por Ricardo con el plan (2026-12-14):** no con la detección de Spring Modulith (`spring.modulith.events.staleness.*`), que mide desde `publication_date` y marca como fallido un reintento en vuelo, sino en `EventPublicationRetryJob`, dentro de su lock y midiendo desde `last_resubmission_date`. El plazo es `opswatch.events.retry.stale-after` (5 min), más de diez veces lo que tarda el listener más lento, un envío SMTP con sus timeouts (catálogo de propiedades). Las pasa a `FAILED`, y el job las reintenta según sus esperas.
+  - [x] `republish-outstanding-events-on-restart: false`. Comprobar que una publicación pendiente al caer la aplicación se entrega igual: la detección la pasa a `FAILED` y el job la reenvía.
+  - [x] Comprobar en las fuentes de Modulith 2.1.1 si `markStalePublicationsFailed` es seguro con varias instancias, y anotarlo como en el Javadoc de `EventPublicationRetryJob`. No duplica, pero no se coordina y mide desde la publicación: el motivo del cambio de la primera tarea (`PLAN_OW-048_2026-12-14.md`).
+  - [x] `IncompleteEventPublicationsMonitor` sigue avisando de las que agotan los intentos.
 - **Acceptance Criteria:** una publicación `PROCESSING` o `RESUBMITTED` abandonada pasa a `FAILED` tras su plazo y se entrega en el reintento siguiente. Un arranque no reenvía nada. Una `FAILED` agotada no se vuelve a enviar nunca sola.
 - **Testing:** IT con `EventPublicationRows`: una `PROCESSING` y una `RESUBMITTED` antiguas pasan a `FAILED` y el job las reenvía; una reciente no se toca. `EventPublicationRegistryIT` (dos contextos) cambia: lo pendiente al caer llega por la detección y el job, no por el arranque.
 - **Security considerations:** ninguna nueva. Evita emails de cuenta duplicados y tokens invalidados al desplegar.
