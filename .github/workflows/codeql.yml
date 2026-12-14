@@ -1,0 +1,49 @@
+# Análisis estático con CodeQL (docs/devops/ci-cd.md). Acciones fijadas por SHA contra la manipulación de acciones de
+# terceros (T-61); Dependabot las actualiza. Corre en todos los PR, sin filtro de ramas ni de paths, porque el check
+# de code scanning es obligatorio en la protección de main.
+name: codeql
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Cada lunes: las consultas de CodeQL se actualizan aunque el código no cambie
+    - cron: '30 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  # En un PR, un push nuevo cancela el análisis anterior. En main y en el cron no
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Solo este job sube resultados a code scanning. En un repo público no hace falta actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+      # Solo el código de producción. Spotless y los tests cuelgan de la fase verify, así que compile no los toca
+      - name: Compilar
+        run: ./mvnw -B compile
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: '/language:java-kotlin'
