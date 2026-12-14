@@ -317,6 +317,17 @@ public final class AuditKit {
     }
 
     /**
+     * {@code GET} of the audit log with the parameters as the server receives them, already decoded. In the query
+     * string of {@link #auditLog(Caller, UUID, String)} a {@code +} reaches the server as a space and a {@code %2B} is
+     * encoded again, so it cannot send the {@code +} of an expanded year such as {@code +300000-01-01T00:00:00Z}.
+     */
+    public MvcTestResult auditLog(Caller caller, UUID organization, Map<String, String> parameters) {
+        MockMvcRequestBuilder request = mvc.get().uri("/api/v1/organizations/" + organization + "/audit-log");
+        parameters.forEach(request::param);
+        return exchange(caller, request);
+    }
+
+    /**
      * Writes a row of the table directly, for what a test needs at a given instant or in a given amount. The target is
      * a random id of the kind the action has.
      */

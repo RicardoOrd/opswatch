@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049, OW-040, OW-041 y OW-048 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: v0.5.0 — Endurecimiento de seguridad**, refinada el 2026-10-12 contra lo que dejó construido la v0.4.0 (publicada el 2026-10-12, release #102). Orden: OW-039 → OW-037 → OW-047 → OW-038 → OW-046 → OW-049 → OW-040 → OW-041 → OW-048 → OW-050 → OW-042. OW-046 y OW-047 nacieron en el refinamiento; OW-048, en la revisión de OW-037; OW-049, en el plan de OW-046; OW-050, en la revisión de OW-040. OW-039, OW-037, OW-047, OW-038, OW-046, OW-049, OW-040, OW-041, OW-048 y OW-050 están **Hechas**; el resto, en **Ready**. La v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1511,7 +1511,7 @@ Huecos y contradicciones corregidos:
 - **Definition of Done:** `events.md` (reenvío al arrancar y reintento) y el catálogo de propiedades.
 
 ### OW-050 · Filtros de fecha fuera de rango: `400` en lugar de `500`
-`bug` · P3 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Ready**
+`bug` · P3 · Milestone: v0.5.0 — Endurecimiento de seguridad · **Hecha**
 
 - **Context:** sale de la revisión de OW-040 (2026-12-12). Los filtros `from` y `to` de los listados llegan como `Instant`, y Spring acepta años que ni `OffsetDateTime` ni `timestamptz` pueden representar:
   - con un año de más de nueve cifras (`+1000000000-01-01T00:00:00Z`), `Instant.atOffset(UTC)` lanza `DateTimeException` antes de llegar a la base;
@@ -1522,9 +1522,9 @@ Huecos y contradicciones corregidos:
   - `GET /api/v1/organizations/{orgId}/incidents` (`IncidentController` → `IncidentService.listOf`, que solo comprueba `from < to`, y un filtro de JPA). No está comprobado.
 - **Objective:** que un `from` o un `to` que la aplicación no puede guardar ni comparar dé `400 invalid-parameter` en todos los listados, con una sola regla.
 - **Tasks:**
-  - [ ] Reproducir el `500` de los checks con un test en rojo, y comprobar si los incidentes fallan igual.
-  - [ ] Una sola regla en `shared.web` para los `Instant` de los parámetros de consulta (años 1 a 9999, como el audit log), aplicada a los tres listados. `AuditLogQueries` deja su copia y usa la compartida.
-  - [ ] Un mensaje de error que diga el rango admitido, como el del audit log.
+  - [x] Reproducir el `500` de los checks con un test en rojo, y comprobar si los incidentes fallan igual.
+  - [x] Una sola regla en `shared.web` para los `Instant` de los parámetros de consulta (años 1 a 9999, como el audit log), aplicada a los tres listados. `AuditLogQueries` deja su copia y usa la compartida.
+  - [x] Un mensaje de error que diga el rango admitido, como el del audit log.
 - **Acceptance Criteria:**
   - en los checks, los incidentes y el audit log, un `from` o un `to` del año `+300000` o `+1000000000` da `400 invalid-parameter`, sin `ERROR` en el log;
   - los instantes de los años 1 y 9999 se aceptan.

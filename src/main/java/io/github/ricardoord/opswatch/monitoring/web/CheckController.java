@@ -92,7 +92,8 @@ class CheckController {
     @ApiResponse(responseCode = "200", description = "A page of checks, and the cursor of the next one if any")
     @ApiResponse(
             responseCode = "400",
-            description = "status, from, to, limit or cursor not allowed, or from not before to",
+            description =
+                    "status, from, to, limit or cursor not allowed, from or to outside years 1 to 9999, or from not before to",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,

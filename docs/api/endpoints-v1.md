@@ -267,7 +267,7 @@ Validaciones: ver el [modelo de dominio](../architecture/domain-model.md#monitor
 
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `GET` | `/api/v1/monitors/{monitorId}/checks` | `MONITOR_READ` | `200` con cursor. Filtros `status`, `from`, `to`. `limit` de 50 por defecto y 200 como máximo | `400` (cursor o rango inválido) | 3 |
+| `GET` | `/api/v1/monitors/{monitorId}/checks` | `MONITOR_READ` | `200` con cursor. Filtros `status`, `from`, `to`. `limit` de 50 por defecto y 200 como máximo | `400` (cursor inválido; `from` o `to` fuera de los años 1 a 9999, o `from` que no es anterior a `to`) | 3 |
 | `GET` | `/api/v1/monitors/{monitorId}/stats` | `MONITOR_READ` | `200`. `window` = `24h`, `7d` o `30d` | `400` | 3 |
 
 ```jsonc
@@ -292,13 +292,13 @@ Validaciones: ver el [modelo de dominio](../architecture/domain-model.md#monitor
 }
 ```
 
-`uptimePercent` = `(up + degraded) / totalChecks × 100` sobre los checks de la ventana, con 3 decimales. Si no hay checks, `null`. Los percentiles solo cuentan los checks con respuesta, se redondean a milisegundos enteros y son `null` si ninguno la tuvo. La ventana termina ahora; sin `window`, `24h`. En el historial, `status` admite varios valores separados por comas, `from` es inclusivo y `to` exclusivo, y `from` que no es anterior a `to` da `400 invalid-parameter` (OW-028). La definición está en el [glosario](../architecture/domain-model.md#1-glosario).
+`uptimePercent` = `(up + degraded) / totalChecks × 100` sobre los checks de la ventana, con 3 decimales. Si no hay checks, `null`. Los percentiles solo cuentan los checks con respuesta, se redondean a milisegundos enteros y son `null` si ninguno la tuvo. La ventana termina ahora; sin `window`, `24h`. En el historial, `status` admite varios valores separados por comas, `from` es inclusivo y `to` exclusivo, y `from` que no es anterior a `to` da `400 invalid-parameter` (OW-028). Un `from` o un `to` fuera de los años 1 a 9999 también (OW-050): la base no los guarda ni los compara. La definición está en el [glosario](../architecture/domain-model.md#1-glosario).
 
 ## Incidentes (`incident`)
 
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `GET` | `/api/v1/organizations/{orgId}/incidents` | `INCIDENT_READ` | `200`, paginado, sin el timeline. Filtros `status` (varios, separados por comas), `projectId`, `monitorId`, `from` (inclusivo) y `to` (exclusivo) sobre `openedAt`. `sort`: `openedAt` (por defecto, descendente) o `resolvedAt` | `400 invalid-parameter` (también si `from` no es anterior a `to`) | 4 |
+| `GET` | `/api/v1/organizations/{orgId}/incidents` | `INCIDENT_READ` | `200`, paginado, sin el timeline. Filtros `status` (varios, separados por comas), `projectId`, `monitorId`, `from` (inclusivo) y `to` (exclusivo) sobre `openedAt`. `sort`: `openedAt` (por defecto, descendente) o `resolvedAt` | `400 invalid-parameter` (también si `from` o `to` quedan fuera de los años 1 a 9999, o `from` no es anterior a `to`) | 4 |
 | `GET` | `/api/v1/incidents/{incidentId}` | `INCIDENT_READ` | `200`, con el timeline | — | 4 |
 | `POST` | `/api/v1/incidents/{incidentId}/acknowledge` | `INCIDENT_ACKNOWLEDGE` | `200` | `403`, `409 business-rule-violation` (no está `OPEN`, también si la recuperación lo resolvió a la vez) | 4 |
 
@@ -433,7 +433,7 @@ Cuerpo que recibe un webhook (`POST`, `Content-Type: application/json`, headers 
 
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `GET` | `/api/v1/organizations/{orgId}/audit-log` | `AUDIT_READ` (`OWNER` y `ADMIN`) | `200` con cursor, de la entrada más reciente a la más antigua. Filtros `action` (repetible), `actorId`, `from` (inclusivo) y `to` (exclusivo) sobre `occurredAt`. `limit` de 50 por defecto y 200 como máximo | `400 invalid-parameter` (`action` fuera del catálogo, `actorId` que no es un UUID, `from` o `to` que no son un instante ISO-8601, `from` que no es anterior a `to`, `cursor` o `limit` inválidos), `403` (`MEMBER` y `VIEWER`) | 5 |
+| `GET` | `/api/v1/organizations/{orgId}/audit-log` | `AUDIT_READ` (`OWNER` y `ADMIN`) | `200` con cursor, de la entrada más reciente a la más antigua. Filtros `action` (repetible), `actorId`, `from` (inclusivo) y `to` (exclusivo) sobre `occurredAt`. `limit` de 50 por defecto y 200 como máximo | `400 invalid-parameter` (`action` fuera del catálogo, `actorId` que no es un UUID, `from` o `to` que no son un instante ISO-8601 o quedan fuera de los años 1 a 9999, `from` que no es anterior a `to`, `cursor` o `limit` inválidos), `403` (`MEMBER` y `VIEWER`) | 5 |
 
 No hay endpoint de escritura: las entradas las escribe el servidor al hacerse cada acción ([cómo](../architecture/events.md#audit-el-audit-log-ow-040)), y nada las edita ni las borra salvo la purga a los 365 días.
 

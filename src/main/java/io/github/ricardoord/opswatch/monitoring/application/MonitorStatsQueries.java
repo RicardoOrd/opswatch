@@ -9,6 +9,7 @@ import io.github.ricardoord.opswatch.shared.error.InvalidParameterException;
 import io.github.ricardoord.opswatch.shared.error.ResourceNotFoundException;
 import io.github.ricardoord.opswatch.shared.web.CursorPage;
 import io.github.ricardoord.opswatch.shared.web.CursorQuery;
+import io.github.ricardoord.opswatch.shared.web.QueryInstants;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -43,7 +44,8 @@ public class MonitorStatsQueries {
      * @param from inclusive; null for no lower bound
      * @param to exclusive; null for no upper bound
      * @throws ResourceNotFoundException if the monitor is missing or deleted, or the user may not read it (404)
-     * @throws InvalidParameterException if {@code from} is not before {@code to} (400)
+     * @throws InvalidParameterException if {@code from} or {@code to} is outside years 1 to 9999, or {@code from} is
+     *     not before {@code to} (400)
      */
     @Transactional(readOnly = true)
     public CursorPage<RecordedCheck> checksOf(
@@ -54,6 +56,8 @@ public class MonitorStatsQueries {
             @Nullable Instant to,
             CursorQuery page) {
         monitorAccess.require(userId, monitorId, Permission.MONITOR_READ);
+        QueryInstants.requireInRange("from", from);
+        QueryInstants.requireInRange("to", to);
         if (from != null && to != null && !from.isBefore(to)) {
             throw new InvalidParameterException("'from' must be before 'to'.");
         }

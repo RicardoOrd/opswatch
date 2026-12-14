@@ -15,6 +15,7 @@ import io.github.ricardoord.opswatch.monitoring.domain.CheckOutcome;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorSnapshot;
 import io.github.ricardoord.opswatch.organization.application.ProjectService;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
+import io.github.ricardoord.opswatch.shared.web.UnexpectedErrorLog;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -232,6 +233,56 @@ class IncidentApiIT {
                     .extractingPath("$.code")
                     .isEqualTo("invalid-parameter");
         }
+    }
+
+    /** OW-050: years that neither {@code OffsetDateTime} nor {@code timestamptz} hold are the client's mistake. */
+    @Test
+    void rejectsAFromOrAToOutsideYearsOneToNineThousandNineHundredNinetyNineWithoutLoggingAnError() {
+        Organization charityLink = newOrganization();
+        String organization = charityLink.id().toString();
+
+        try (UnexpectedErrorLog log = new UnexpectedErrorLog()) {
+            for (String parameter : List.of("from", "to")) {
+                for (String value : List.of(
+                        "+300000-01-01T00:00:00Z",
+                        "+1000000000-01-01T00:00:00Z",
+                        "+10000-01-01T00:00:00Z",
+                        "-0001-12-31T23:59:59Z")) {
+                    assertThat(list(charityLink.owner(), organization, Map.of(parameter, value)))
+                            .as("%s=%s", parameter, value)
+                            .hasStatus(400)
+                            .bodyJson()
+                            .extractingPath("$.code")
+                            .isEqualTo("invalid-parameter");
+                }
+            }
+            assertThat(list(charityLink.owner(), organization, Map.of("to", "+300000-01-01T00:00:00Z")))
+                    .bodyJson()
+                    .extractingPath("$.detail")
+                    .isEqualTo("'to' must be between 0001-01-01T00:00:00Z and 9999-12-31T23:59:59.999999Z.");
+            assertThat(log.errors()).isEmpty();
+        }
+    }
+
+    @Test
+    void acceptsAFromAndAToInYearsOneAndNineThousandNineHundredNinetyNine() {
+        Organization charityLink = newOrganization();
+        String organization = charityLink.id().toString();
+
+        assertThat(list(
+                        charityLink.owner(),
+                        organization,
+                        Map.of("from", "0001-01-01T00:00:00Z", "to", "0001-01-01T00:00:01Z")))
+                .hasStatus(200);
+        assertThat(list(
+                        charityLink.owner(),
+                        organization,
+                        Map.of("from", "9999-12-31T23:59:59Z", "to", "9999-12-31T23:59:59.999999Z")))
+                .hasStatus(200);
+        assertThat(list(charityLink.owner(), organization, Map.of("from", "0001-01-01T00:00:00Z")))
+                .hasStatus(200);
+        assertThat(list(charityLink.owner(), organization, Map.of("to", "9999-12-31T23:59:59.999999Z")))
+                .hasStatus(200);
     }
 
     /** History: the incidents of a deleted project stay in the listing and by id. */
