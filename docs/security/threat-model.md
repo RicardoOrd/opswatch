@@ -1,6 +1,6 @@
 # Threat model
 
-Estado: diseño inicial · Última revisión: 2026-12-12 · Método: STRIDE por elemento sobre un diagrama de flujo de datos
+Estado: diseño inicial · Última revisión: 2026-12-14 · Método: STRIDE por elemento sobre un diagrama de flujo de datos
 
 Se revisa al cerrar cada fase y cada vez que aparece una interacción externa nueva (un canal de notificación, un servicio extraído, un endpoint público).
 
@@ -108,7 +108,7 @@ Leyenda de fase: el número indica en qué fase se implementa el control. **Resi
 | T-12 | T | Mass assignment (`organizationId`, `projectId`, `role` en DTOs que no los aceptan) | DTOs por operación y propiedades desconocidas → `400` | 1 | Bajo |
 | T-13 | T | SQL injection (filtros, `sort`) | Consultas parametrizadas y lista blanca de ordenación | 1 | Bajo |
 | T-14 | I | Lectura de los secretos de los headers a través de la API | Valores de solo escritura, enmascarados siempre | 2 | Bajo |
-| T-15 | D | Un usuario agota recursos (miles de monitores o proyectos) | Cuotas por organización y por usuario | 2 | Bajo |
+| T-15 | D | Un usuario agota recursos (miles de monitores o proyectos) | Cuotas por organización y por usuario. Contra la saturación de la API: 300 peticiones por minuto por usuario autenticado, con `429 rate-limited` y `Retry-After`, además de los límites propios de cada endpoint (OW-041, [seguridad §8](security-architecture.md#8-rate-limiting)) | 2 | Bajo |
 | T-16 | E | Condición de carrera que deja una organización sin `OWNER` o con un rol inconsistente | `FOR UPDATE` sobre la organización y `@Version` | 1 | Bajo |
 | T-17 | I | Mensajes de error que filtran información interna | Problem Details genéricos y detalle solo en el log | 0 | Bajo |
 
@@ -120,9 +120,9 @@ Leyenda de fase: el número indica en qué fase se implementa el control. **Resi
 | T-21 | E | DNS rebinding | `GuardedDnsResolver` con IP fijada | 3 | Bajo |
 | T-22 | E | Redirect hacia un destino interno | Revalidación por salto | 3 | Bajo |
 | T-23 | D | Un destino hostil agota los hilos o la memoria (goteo lento, headers enormes, compresión) | Deadline total, límites de headers, sin cuerpo, sin descompresión, semáforo | 3 | Bajo |
-| T-24 | D | Muchos destinos lentos a la vez saturan el motor | Semáforo, lag medido, sin catch-up, degradación suave | 3 | Medio: degrada la frecuencia de los checks de todos |
+| T-24 | D | Muchos destinos lentos a la vez saturan el motor | Semáforo, lag medido, sin catch-up, degradación suave. Un host lento no ocupa más de 10 permisos por instancia: el resto queda para los demás destinos (OW-041) | 3 | Medio: degrada la frecuencia de los checks de todos |
 | T-25 | I | Escaneo de puertos de hosts **públicos** con el motor | Lista restringida de puertos, cuotas, intervalo mínimo | 2 | Medio |
-| T-26 | D (a terceros) | OpsWatch como amplificador contra una víctima | Cuotas, intervalo mínimo, rate limit del registro; límite por host en la Fase 5; User-Agent identificable | 2 → 5 | Medio → Bajo |
+| T-26 | D (a terceros) | OpsWatch como amplificador contra una víctima | Cuotas, intervalo mínimo, rate limit del registro; límite de 10 checks en vuelo por host y por instancia, con el resto aplazado (OW-041); gauge de concentración y aviso `monitor.host_concentration`; User-Agent identificable | 2 → 5 | Medio → Bajo |
 | T-27 | I | Credenciales de los headers reenviadas a otro host por un redirect | Headers solo al mismo origen | 3 | Bajo |
 | T-28 | T | Un destino devuelve datos que se guardan y se muestran (inyección almacenada) | No se guarda el cuerpo. `error_detail` es un texto propio, no el de la respuesta | 3 | Bajo |
 
@@ -171,7 +171,7 @@ Leyenda de fase: el número indica en qué fase se implementa el control. **Resi
 | Caso | Mitigación |
 |---|---|
 | Crear cuentas en masa para multiplicar las cuotas | Rate limit del registro por IP. Verificación de email (Fase 5). Si hace falta, límites globales por IP de origen |
-| Monitorizar una víctima desde muchas cuentas | Límite por host de destino (Fase 5) y alerta de concentración |
+| Monitorizar una víctima desde muchas cuentas | Límite por host de destino: 10 checks en vuelo por host y por instancia, el resto se aplaza (OW-041). Gauge `opswatch_monitor_hosts_max_monitors` y evento `monitor.host_concentration` al pasar de 50 monitores. **Residual:** el límite es por nombre del host, no por IP ni por destino final tras las redirecciones; el atacante necesita muchos nombres, y eso lo acotan las cuotas, el intervalo mínimo y el registro con verificación y rate limit |
 | Usar los webhooks para spam contra un endpoint de un tercero | Solo se disparan por incidentes: frecuencia baja por diseño. Endpoint de prueba con rate limit |
 | Llenar el audit log de una organización alternando bajas y altas con un token `ous_` | Cada cambio de estado escribe una entrada y la repetición idempotente no escribe nada; límites por IP (el alta y la baja por enlace, 10 por minuto; la baja de un clic, 60: hasta unas 20 entradas por minuto y por IP); purga a los 365 días ([T-37](#54-notificaciones-tb4-tb5)) |
 | Usar el endpoint de prueba de canales para enviar emails arbitrarios | 5 por minuto por canal, destinatarios limitados, contenido fijo y solo a destinatarios confirmados o miembros verificados (OW-046) |
@@ -181,7 +181,8 @@ Leyenda de fase: el número indica en qué fase se implementa el control. **Resi
 | Riesgo | Por qué se acepta | Hasta cuándo |
 |---|---|---|
 | Access token válido hasta 15 min después de un logout | Es inherente a los JWT sin estado. El TTL corto lo acota | Permanente, salvo que se introduzca una lista de revocación |
-| Rate limiting en memoria | Hay una sola instancia | Hasta que haya varias ([ADR-009](../adr/ADR-009-redis.md)) |
+| Rate limiting en memoria | Hay una sola instancia. Vale también para el límite de la API por usuario y para los permisos por host, que se multiplican por el número de instancias (OW-041) | Hasta que haya varias ([ADR-009](../adr/ADR-009-redis.md)) |
+| Límite por host por nombre, no por IP ni por destino final tras las redirecciones | Contar por IP obligaría a resolver antes de reclamar, y la resolución vive en `egress`, dentro de la petición. Dos nombres hacia la misma IP son la misma vía de ataque que muchos nombres: las cuotas, el intervalo mínimo y el registro con verificación la acotan. El gauge de concentración también cuenta por nombre (OW-041) | Hasta que una medición real muestre abuso por esta vía |
 | Sin MFA | Alcance de V1 | Sin fecha ([decisiones abiertas](../architecture/open-decisions.md)) |
 | El presupuesto de confirmaciones por usuario puede pasarse por poco con peticiones simultáneas en organizaciones distintas | Se cuenta con el bloqueo de la organización, no con uno por usuario: añadirlo costaría un bloqueo más y un orden entre ellos para pasarse, como mucho, por unas pocas peticiones. El de la organización es exacto, y el tope por dirección (una cada 24 h) sigue valiendo | Permanente, salvo que un incidente lo justifique |
 | Un aviso puede salir una vez a una dirección que se da de baja justo mientras el worker ya había leído los entregables | La comprobación es previa al envío y no está dentro de él, como en cualquier lista de supresión con lectura previa. Cerrarla exigiría retener un bloqueo durante el SMTP (T-33). La baja vale para todo lo que se envíe después | Permanente, salvo que un incidente lo justifique |

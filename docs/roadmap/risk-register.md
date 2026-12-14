@@ -1,6 +1,6 @@
 # Registro de riesgos
 
-Estado: diseño inicial · Última revisión: 2026-09-28 · Se revisa al cerrar cada fase
+Estado: diseño inicial · Última revisión: 2026-12-14 · Se revisa al cerrar cada fase
 
 Escala: **Probabilidad** (P) e **Impacto** (I) en Baja / Media / Alta. Los riesgos de seguridad detallados están en el [threat model](../security/threat-model.md). Aquí aparecen al nivel de proyecto.
 
@@ -14,7 +14,7 @@ Escala: **Probabilidad** (P) e **Impacto** (I) en Baja / Media / Alta. Los riesg
 | R-06 | **Fallo de aislamiento entre tenants** (IDOR) | Media | **Alta** | `AccessControl` en cada caso de uso, FK compuestas, matriz y tests de IDOR obligatorios | Test de completitud de la matriz; revisión de código | Corregir, revisar todos los endpoints similares y notificar si hubiera datos reales afectados |
 | R-07 | **Secretos expuestos** (Git, imagen, logs) | Media | Alta | gitleaks, push protection, Docker secrets, redacción probada | CI, alertas de GitHub, revisión de `docker history` | Rotar el secreto de inmediato (JWT con `kid`, cifrado con `keyId`), limpiar el historial si hace falta |
 | R-08 | **Tests inestables** que erosionan la confianza en CI | Media | Media | `Clock` y aleatoriedad inyectados, Awaitility, datos por test, sin `sleep` | Fallos intermitentes en CI | Política: issue el mismo día; arreglar o borrar, nunca reintentar |
-| R-09 | **Abuso de APIs externas**: OpsWatch usado contra terceros o para spam | Media | Media | Cuotas, intervalo mínimo, rate limit del registro, límite por host (Fase 5), User-Agent identificable | Métrica de monitores por host y quejas recibidas | Bloquear la organización o el destino; reducir las cuotas globales |
+| R-09 | **Abuso de APIs externas**: OpsWatch usado contra terceros o para spam | Media | Media | Cuotas, intervalo mínimo, rate limit del registro, límite de concurrencia por host (OW-041), User-Agent identificable | Métrica `opswatch_monitor_hosts_max_monitors`, evento `monitor.host_concentration` y quejas recibidas | Bloquear la organización o el destino; reducir las cuotas globales |
 | R-10 | **Cuello de botella del scheduling** que impide sostener la carga | Media | Media | Diseño con `SKIP LOCKED`, semáforo, sin catch-up; benchmarks B1 a B10 | Lag p95 y vencidos | Separar por rol, escalar, optimizar el claim |
 | R-11 | **Agotamiento de hilos** (pinning o bloqueos nativos en virtual threads) | Baja | Media | Java 25 (sin pinning por `synchronized`), JFR en los benchmarks, deadline por check | Evento JFR `jdk.VirtualThreadPinned`, hilos portadores, lag | Pool de hilos de plataforma acotado para el cliente, o cambiar de cliente o de modelo (ADR-007) |
 | R-12 | **Agotamiento de conexiones** (base de datos o puertos efímeros) | Media | Media | Sin transacciones durante el HTTP, pool vigilado; `TIME_WAIT` medido en B5 | `hikaricp_connections_pending`, `ss -s` | Transacciones más cortas, inserciones en lote, reutilizar conexiones para algunos destinos o ajustar el kernel |
