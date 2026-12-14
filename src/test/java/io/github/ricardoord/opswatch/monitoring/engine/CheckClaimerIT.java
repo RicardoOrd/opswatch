@@ -264,7 +264,7 @@ class CheckClaimerIT {
     }
 
     /**
-     * No permit for its host: the claim defers it in its own transaction, a few seconds from now, with no check and no
+     * No permit for its host: the claim defers it in the transaction of the claim, a few seconds from now, with no check and no
      * change of state; the monitor of another host runs. The deferral counts as the new due time.
      */
     @Test

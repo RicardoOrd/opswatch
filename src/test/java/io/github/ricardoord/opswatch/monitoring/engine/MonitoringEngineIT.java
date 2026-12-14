@@ -65,7 +65,10 @@ class MonitoringEngineIT {
     @Test
     void checksADueMonitorOnItsOwn() {
         PastSchedule schedule = new PastSchedule(jdbc);
-        UUID monitor = schedule.monitorDueAt(clock.instant().minusSeconds(1));
+        // A host of its own: this context checks every monitor due in the shared database, and the other tests leave
+        // hundreds against one host, of which the limit per host admits only 10 at a time
+        UUID monitor =
+                schedule.monitorDueAt(clock.instant().minusSeconds(1), "engine-" + UUID.randomUUID() + ".example.com");
 
         await().atMost(Duration.ofSeconds(10)).until(() -> schedule.checksOf(monitor) == 1);
 
