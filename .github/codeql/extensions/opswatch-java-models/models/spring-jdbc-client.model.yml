@@ -1,0 +1,9 @@
+# CodeQL 2.27.7 modela JdbcTemplate y NamedParameterJdbcTemplate, pero no JdbcClient, que es el que usa este repo.
+# Sin esto, java/sql-injection no ve una consulta armada con texto de la petición. sql(String) es el único método de
+# JdbcClient que recibe SQL (spring-jdbc 7.0.9): los demás reciben parámetros, que van enlazados.
+extensions:
+  - addsTo:
+      pack: codeql/java-all
+      extensible: sinkModel
+    data:
+      - ["org.springframework.jdbc.core.simple", "JdbcClient", true, "sql", "(String)", "", "Argument[0]", "sql-injection", "manual"]

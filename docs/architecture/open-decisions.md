@@ -1,6 +1,6 @@
 # Decisiones abiertas
 
-Estado: diseño inicial · Última revisión: 2026-09-28
+Estado: diseño inicial · Última revisión: 2026-12-14
 
 Estas decisiones se dejan abiertas **a propósito**. Tomarlas hoy sería adivinar. Para cada una se indica la hipótesis actual, qué evidencia la cerraría y en qué momento hay que decidir.
 
@@ -18,7 +18,7 @@ Cuando una se cierra, se escribe su ADR y se marca aquí como decidida con enlac
 | **Elasticsearch / OpenSearch** | No hace falta: logs en JSON con `docker logs` y, más adelante, Loki; búsqueda de negocio en PostgreSQL | Volumen de logs inmanejable sin índice, o búsqueda de texto completo como funcionalidad de producto | Sin fecha | — |
 | **Service mesh** | No hace falta | Más de 5 servicios con requisitos de mTLS, reintentos y observabilidad que no se resuelvan en las librerías | Sin fecha, probablemente nunca en este proyecto | — |
 | **SSE o WebSocket** | SSE probablemente basta: el tiempo real es solo servidor → cliente | Requisitos bidireccionales, o limitaciones de SSE con la autenticación o los proxies | Fase 8 | [ADR-013](../adr/ADR-013-realtime-transport.md) |
-| **Frontend** | Fuera de V1. La API se usa desde Swagger UI y curl | Necesidad de demo visual para el portafolio y las páginas de estado | Fase 8 | ADR nuevo |
+| **Frontend** | Fuera de V1. La API se usa desde Swagger UI y curl. **Momento decidido por Ricardo el 2026-12-14:** empieza en cuanto la v1.0.0 esté desplegada, antes de la Fase 7, porque el portafolio necesita una demo visual. Sigue abierto el stack | Qué pantallas pide la demo, y que se sirva desde el mismo sitio que la API (cookie `SameSite=Strict`, [ADR-004](../adr/ADR-004-security-strategy.md)) | Al cerrar la Fase 6 | ADR nuevo |
 | **Proveedor de email en producción** | SMTP de un plan gratuito (Brevo, Resend, Amazon SES u otro). Mailpit en local | Límites del plan gratuito y entregabilidad | Fase 4 (implementación) y Fase 6 (producción) | — |
 | **Gestor de secretos** | Docker secrets en ficheros montados más `configtree` de Spring. Sin gestor externo | Varios hosts o servicios que necesiten rotación centralizada | Fase 10 o posterior. Candidatos: el vault del proveedor cloud, HashiCorp Vault, Infisical | — |
 | **Proveedor de identidad externo / SSO / login social** | JWT propios con Spring Security | Necesidad de SSO, MFA o login con GitHub o Google | Después de V1 | [ADR-004](../adr/ADR-004-security-strategy.md) |
