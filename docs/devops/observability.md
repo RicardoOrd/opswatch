@@ -1,6 +1,6 @@
 # Observabilidad
 
-Estado: diseño inicial · Última revisión: 2026-12-12
+Estado: diseño inicial · Última revisión: 2026-12-14
 
 Sin mediciones, la evolución de la arquitectura sería opinión. Por eso las métricas del motor existen **desde la Fase 3**, aunque el stack de Prometheus y Grafana llegue en la Fase 7.
 
@@ -62,6 +62,8 @@ Se registran con `event.category=security` para poder filtrarlos:
 - `authz.denied` (usuario, organización, permiso);
 - `notification.test_rate_limited` (usuario y canal; uno por ráfaga, OW-036);
 - `egress.blocked` (monitor, host y rango, sin la query string);
+- `api.rate_limited` (nivel `WARN`, OW-041), con `event.reason=api-per-user`, `user.id` y `client.address`: un usuario autenticado pasó de 300 peticiones por minuto. Uno por ráfaga, no por petición rechazada. Una ráfaga sostenida es un cliente roto o alguien usando la API como saturador;
+- `monitor.host_concentration` (OW-041), con el host (la misma clave que `egress.blocked`, sin la query string) y el número de monitores programados contra él: `WARN` cuando un host pasa de `opswatch.monitoring.engine.host-concentration-warning` (50) e `INFO` cuando vuelve a bajar. Solo sale al cruzar el umbral, no en cada recálculo del minuto. Lo emiten las instancias con motor, cada una por su cuenta. Un `WARN` es alguien (o varias cuentas) apuntando muchos monitores a un tercero (T-26);
 - `membership.role_changed` y `membership.removed` (nivel `INFO`, OW-040; `MembershipService`). Los dos llevan `user.id` (quien actúa, como en los de invitaciones), `organization.id` y `member.id` (el miembro afectado). `membership.role_changed` lleva además `member.role.from` y `member.role.to`, y solo sale cuando el rol cambia de verdad. `membership.removed` lleva `member.role` (el que tenía) y un `event.reason`: `removed` si lo expulsan y `left` si se va (`user.id` y `member.id` coinciden). Sin emails ni nombres. Se escriben dentro de la transacción, como los de `revokeBeyondRole`: una línea ya emitida no se retira si la transacción se revierte después. **No sustituyen al [audit log](../architecture/events.md#audit-el-audit-log-ow-040)**: los logs sirven para alertar y para investigar, y se rotan con el log; el audit log es el registro que la propia organización consulta, atómico con la acción y conservado 365 días.
 
 ### Fallo parcial de una entrega de email
@@ -94,6 +96,8 @@ Cada aviso y cada prueba sale como un mensaje por destinatario, en una sola cone
 | `opswatch_monitor_checks_overdue` | gauge | — | 3 |
 | `opswatch_scheduler_claim_duration_seconds` | histogram | — | 3 |
 | `opswatch_scheduler_dispatcher_saturated_total` | counter | — | 3 |
+| `opswatch_monitor_checks_deferred_total` | counter | — | 5 |
+| `opswatch_monitor_hosts_max_monitors` | gauge | — | 5 |
 | `opswatch_egress_blocked_total` | counter | `reason` | 3 |
 | `opswatch_retention_deleted_rows_total` | counter | `table` | 3 |
 | `opswatch_retention_duration_seconds` | histogram | `table` | 3 |
@@ -102,6 +106,8 @@ Cada aviso y cada prueba sale como un mensaje por destinatario, en una sola cone
 | `opswatch_notification_deliveries_total` | counter | `channel_type`, `result` | 4 |
 | `opswatch_event_publications_incomplete` | gauge | — | 2 |
 | `opswatch_auth_login_total` | counter | `result` | 1 |
+
+`opswatch_monitor_checks_deferred_total` (OW-041) suma los checks que el claim aplazó porque su host ya tenía `max-concurrent-per-host` checks en vuelo, y arranca en cero. El lag de un aplazado se cuenta desde el aplazamiento: la espera por host se ve aquí, no en `opswatch_monitor_check_lag_seconds`. `opswatch_monitor_hosts_max_monitors` (OW-041) es el número de monitores programados contra el host más concentrado, sin etiqueta de host (regla de cardinalidad, abajo); lo recalcula `MonitorHostConcentration` cada minuto, solo en las instancias con motor. Ver el [motor](../architecture/monitoring-engine.md#límite-por-host-de-destino).
 
 `opswatch_notification_deliveries_total` cuenta un valor por intento (OW-036): `result` es `SENT`, `RETRY` (falló y habrá otro intento) o `FAILED` (no habrá más: falló el último o el canal está deshabilitado).
 

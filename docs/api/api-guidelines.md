@@ -1,6 +1,6 @@
 # Guía de diseño de la API
 
-Estado: diseño inicial · Última revisión: 2026-12-12 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
+Estado: diseño inicial · Última revisión: 2026-12-14 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
 
 ## 1. Principios
 
@@ -57,7 +57,7 @@ En el código, un campo que no admite nulo lleva `@JsonDeserialize(using = NotNu
 | `412 Precondition Failed` | `If-Match` no coincide con la versión actual |
 | `415 Unsupported Media Type` | El cuerpo no es `application/json` |
 | `422 Unprocessable Content` | Petición bien formada pero semánticamente inaceptable: destino bloqueado por la política SSRF, cuota agotada |
-| `429 Too Many Requests` | Rate limit. Con `Retry-After` |
+| `429 Too Many Requests` | Rate limit (`rate-limited`). Con `Retry-After` en segundos. Incluye el límite general de 300 peticiones por minuto y usuario autenticado (OW-041) |
 | `500 Internal Server Error` | Error no previsto. Mensaje genérico y `requestId` |
 | `503 Service Unavailable` | Dependencia caída (base de datos) |
 
@@ -233,4 +233,4 @@ Cuando un endpoint vaya a retirarse: headers `Deprecation` y `Sunset` en sus res
 | `Idempotency-Key` en los `POST` | Ningún `POST` de V1 tiene efectos externos irreversibles. Se añadirá si llegan operaciones de pago o integraciones que lo requieran |
 | HATEOAS | No hay un cliente que navegue por enlaces |
 | GraphQL | Una API REST cubre los casos. No hay una variedad de clientes con necesidades distintas |
-| Headers `RateLimit-*` | Solo `Retry-After` en `429`. Los headers estándar de cuota se añadirán cuando haya límites por usuario en toda la API |
+| Headers `RateLimit-*` | Solo `Retry-After` en `429`, también en el límite por usuario de toda la API (OW-041). Los headers estándar de cuota se añadirán cuando el borrador de la IETF sea RFC: su formato ha cambiado entre versiones |

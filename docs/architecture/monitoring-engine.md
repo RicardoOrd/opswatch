@@ -1,6 +1,6 @@
 # Motor de monitoreo
 
-Estado: diseño inicial · Última revisión: 2026-10-05 (OW-026) · Decisiones: [ADR-006](../adr/ADR-006-check-scheduling.md), [ADR-007](../adr/ADR-007-http-client-and-concurrency.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
+Estado: diseño inicial · Última revisión: 2026-12-14 (OW-041) · Decisiones: [ADR-006](../adr/ADR-006-check-scheduling.md), [ADR-007](../adr/ADR-007-http-client-and-concurrency.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
 
 Es la pieza central de OpsWatch y la que decide si el producto es correcto. Este documento cubre la programación, la concurrencia, el cliente HTTP, la evaluación, la persistencia, la presión de carga y los modos de fallo.
 
@@ -21,7 +21,7 @@ Es la pieza central de OpsWatch y la que decide si el producto es correcto. Este
 | Lag de scheduling p95 (1 000 monitores a 60 s, 2 vCPU) | < 2 s |
 | Checks duplicados del mismo monitor en el mismo intervalo | 0, incluso con varias instancias |
 | Conexiones a la base de datos retenidas durante una petición HTTP | 0 |
-| Checks en vuelo por instancia | Limitado por configuración (200 por defecto) |
+| Checks en vuelo por instancia | Limitado por configuración (200 por defecto; 10 por host de destino, OW-041) |
 | Tiempo máximo de un check | `timeoutMs` más un margen pequeño, aunque el destino no coopere |
 
 ### Aritmética de carga
@@ -117,6 +117,14 @@ RETURNING s.monitor_id, due.scheduled_for;
 ```
 
 4. En esa misma transacción corta se cargan las configuraciones de los monitores reclamados y se descifran sus headers. Se hace commit y los checks se entregan al executor. Un monitor cuya petición no se puede construir (sus headers no se descifran) queda reclamado y cuenta como error propio (`outcome="ERROR"`), después del commit: espera a su siguiente intervalo y nunca frena al resto del lote (OW-026).
+5. Antes de descifrar los headers de cada monitor, el claim pide el permiso de su host (ver [Límite por host de destino](#límite-por-host-de-destino)). Si no lo hay, el monitor no se ejecuta: se aplaza con un segundo `UPDATE` en esa misma transacción (OW-041):
+
+```sql
+UPDATE monitor_state
+SET next_check_at = LEAST(:now + :hostDefer, next_check_at),
+    updated_at = :now
+WHERE monitor_id = ANY(:deferredIds);
+```
 
 Propiedades:
 
@@ -125,6 +133,7 @@ Propiedades:
 - **Un monitor borrado no se reclama** aunque su estado siguiera programado (`deleted_at IS NULL`, como defensa: el borrado ya deja `next_check_at` en `NULL`).
 - **Fixed-rate sin catch-up.** El siguiente check se programa desde el instante programado anterior (`scheduled_for + interval`), no desde que terminó, así que no hay deriva. Si el sistema va retrasado más de un intervalo, **no** se ejecutan los checks perdidos en ráfaga: se salta al siguiente. Recuperar checks del pasado no aporta información y agrava la sobrecarga.
 - **Tolerante a caídas.** Si la instancia muere tras reclamar y antes de ejecutar, ese check se pierde y el monitor se ejecuta en el siguiente intervalo. No hay locks huérfanos que limpiar.
+- **Un aplazamiento no es un check.** No deja fila en `monitor_checks`, no cambia el estado del monitor y no suma en `opswatch_monitor_checks_total`. El `LEAST` evita que el aplazamiento pase del siguiente check normal: el claim ya había dejado `next_check_at` en `scheduled_for + intervalo` (o `now + intervalo`), y un `host-defer` mayor que el intervalo no lo alarga.
 - **Índice.** `ix_monitor_state_due ON monitor_state (next_check_at) WHERE next_check_at IS NOT NULL`. La consulta solo toca filas vencidas.
 - **Reloj.** `:now` sale del `Clock` de la aplicación, lo que permite tests deterministas. Las instancias deben tener el reloj sincronizado con NTP (en un solo host, comparten reloj).
 
@@ -162,6 +171,7 @@ Simplificado de `CheckDispatcher` (OW-026):
 class CheckDispatcher implements SmartLifecycle, DisposableBean {
 
     private final Semaphore permits;                 // maxConcurrentChecks, 200 por defecto
+    private final HostPermits hostPermits;           // maxConcurrentPerHost, 10 por defecto (OW-041)
     private ExecutorService checks;                  // virtual threads, uno nuevo en cada start()
 
     @Scheduled(fixedDelayString = "${opswatch.monitoring.engine.dispatch-interval:1s}")
@@ -171,13 +181,17 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
             if (!running || free == 0) {
                 return;                              // presión de carga: los vencidos esperan en la BD
             }
-            List<ClaimedCheck> claimed = claimer.claim(Math.min(free, maxBatchSize));   // transacción corta
+            // transacción corta; si falla, se devuelven los permisos de host que pidió
+            Claim claim = claimer.claim(Math.min(free, maxBatchSize), admissionOver(hostPermits));
+            List<ClaimedCheck> claimed = claim.checks();
+            deferredCounter.increment(claim.deferred());
             for (ClaimedCheck check : claimed) {
                 permits.acquireUninterruptibly();    // no bloquea: solo este método adquiere
                 checks.execute(() -> {
                     try {
                         run(check);                  // probe → CheckEvaluator → CheckResultRecorder
                     } finally {
+                        hostPermits.release(check.host());
                         permits.release();
                     }
                 });
@@ -189,12 +203,47 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
 
 - Solo **reclama tantos checks como permisos libres tenga**. Nunca saca de la base de datos trabajo que no pueda empezar ya. Sin permisos libres no llama al claim.
 - Una excepción de la petición (o de la evaluación) es un error propio: `CheckResultRecorder.recordError` la registra con el id del monitor y la cuenta como `outcome="ERROR"`, sin check ni transición. Un claim que falla deja un log de error y el siguiente dispatch lo intenta de nuevo.
-- El `Semaphore` es el único límite de concurrencia del motor y se ve en la métrica `opswatch_monitor_checks_in_flight`.
+- Hay dos límites de concurrencia, y los dos son por instancia. El `Semaphore` global se ve en la métrica `opswatch_monitor_checks_in_flight`. El límite por host (`HostPermits`) lo pide el claim, no el dispatcher directamente, y se explica abajo. Cada check devuelve su permiso de host en el `finally`, junto al global; si el claim falla después de pedir permisos, el dispatcher devuelve todos los que se pidieron en esa llamada.
 - El número de hilos no hay que dimensionarlo: los virtual threads son baratos. Lo que se dimensiona es el semáforo.
 
 ### Límite por host de destino
 
-Muchos monitores de organizaciones distintas pueden apuntar al mismo host. V1 no limita por host: la cuota por organización y el intervalo mínimo de 30 s acotan lo que puede hacer una sola cuenta. En la Fase 5 se añade un límite de concurrencia por host en el dispatcher (si no hay permiso para ese host, el check se aplaza unos segundos y cuenta en `opswatch_monitor_checks_deferred_total`) como defensa contra el uso de OpsWatch para amplificar tráfico ([threat model](../security/threat-model.md)).
+Muchos monitores de organizaciones distintas pueden apuntar al mismo host. La cuota por organización y el intervalo mínimo de 30 s acotan lo que puede hacer una sola cuenta; el límite por host acota lo que pueden hacer muchas contra la misma víctima, y que OpsWatch no sirva de amplificador ([T-26](../security/threat-model.md)). Implementado en OW-041.
+
+**Cómo funciona**
+
+- **Un host nunca tiene más de `opswatch.monitoring.engine.max-concurrent-per-host` checks en vuelo desde una instancia** (10 por defecto), contando los abandonados hasta que terminan. El permiso global sigue aparte: el del host no lo sustituye.
+- **`HostPermits`** (`monitoring.engine`) es un contador por host en un `ConcurrentHashMap` que se borra al volver a cero: el mapa solo guarda hosts con checks en vuelo. Liberar un host sin permisos tomados es un error de programación y lanza `IllegalStateException`.
+- **El permiso se pide dentro del claim**, por cada monitor reclamado y en orden de `scheduled_for`, antes de descifrar sus headers: un check aplazado no descifra nada. Si después no se puede montar la petición, el permiso se devuelve en el acto. Cada check devuelve el suyo en el `finally`.
+- **Sin permiso, el monitor se aplaza y los demás siguen.** El aplazamiento es el `UPDATE ... LEAST(...)` del paso 5 del [algoritmo](#algoritmo-de-programación) y va **dentro de la transacción del claim**, con las filas todavía bloqueadas (`FOR UPDATE OF s SKIP LOCKED`). El claim y el aplazamiento son atómicos. Con una transacción aparte, el aplazamiento podría esperar a otro escritor (un `PATCH`, el recorder), interbloquearse con un borrado en cascada o perderse si la fila cambió entre medias.
+- **`next_check_at = LEAST(now + host-defer, el valor que dejó el claim)`:** un aplazamiento nunca pasa del siguiente check normal. Con los valores por defecto no ocurre (intervalo mínimo de 30 s, aplazamiento de 5 s), pero la propiedad se puede configurar.
+- **Cada monitor reclamado acaba de una sola forma:** se ejecuta, se aplaza o, si no se puede montar su petición, se registra como error. Nunca se pierde ni se ejecuta dos veces.
+
+**La clave del host**
+
+- Es el host de la URL guardada (`TargetHost.of(URI)`). `egress` ya lo normalizó al guardar (minúsculas, punycode, sin el punto final); aun así, se pasa otra vez a minúsculas.
+- **Sin el puerto:** dos puertos del mismo host son la misma máquina.
+- Un literal IPv6 se pasa a su forma canónica con `InetAddress.ofLiteral`, sin DNS: `[::1]` y `[0:0:0:0:0:0:0:1]` son el mismo host.
+
+**Límites conocidos**
+
+- **El límite es por nombre**, no por IP ni por destino final tras las redirecciones. Dos nombres que resuelven a la misma IP no comparten límite, y una redirección a otro host tampoco pide permiso. Las dos son la misma vía: el atacante necesita muchos nombres, y eso lo acotan las cuotas por organización, el intervalo mínimo y el registro, con verificación y rate limit. Contar por IP obligaría a resolver antes de reclamar, y la resolución vive en `egress`, dentro de la petición.
+- **Es por instancia.** Los permisos viven en memoria: con varias instancias, el límite se multiplica por su número ([ADR-009](../adr/ADR-009-redis.md)).
+- **Los webhooks no pasan por aquí.** Solo salen por incidentes y su límite está en [SSRF, §6](../security/ssrf-protection.md#6-webhooks).
+
+**Lag y métricas de los aplazados**
+
+- `opswatch_monitor_checks_deferred_total` suma los aplazados de cada claim confirmado. Empieza en cero con el arranque.
+- El lag de un check aplazado se cuenta desde el aplazamiento, no desde su hora original: el aplazamiento reescribe `next_check_at` y esa es ahora su hora programada. **La espera por host se ve en el contador de aplazados, no en `opswatch_monitor_check_lag_seconds`.**
+
+**Concentración**
+
+`MonitorHostConcentration` (`monitoring.engine`) recalcula cada minuto cuántos monitores programados apuntan a cada host y publica el máximo en el gauge `opswatch_monitor_hosts_max_monitors`.
+
+- Lee la columna `url` de los monitores programados (`next_check_at IS NOT NULL` y sin borrar), los agrupa con `TargetHost.of` y se queda con el mayor. Se calcula en Java y no en SQL para que el host sea exactamente el del límite (IPv6, sin puerto). No hace falta columna ni migración.
+- Con las cuotas de V1 son miles de filas por minuto. **El disparador para pasar a una columna `target_host` indexada es superar los 100 000 monitores programados.**
+- Solo corre en las instancias con el motor (`opswatch.monitoring.engine.enabled`), como el dispatcher: una instancia que solo sirve la API no lo necesita.
+- **El aviso sale al cruzar el umbral**, no en cada recálculo. Cuando un host pasa de `opswatch.monitoring.engine.host-concentration-warning` (50 por defecto), sale el evento de seguridad `monitor.host_concentration` a `WARN` con el host y el número de monitores; cuando vuelve a bajar, otro a `INFO`. No se repite cada minuto mientras siga por encima. Con varias instancias avisa cada una. Ver [observabilidad](../devops/observability.md#eventos-de-seguridad).
 
 ## 5. `HttpMonitorClient`
 
@@ -361,7 +410,7 @@ Reglas:
 | Recheck rápido al primer fallo | Aplazado | Adelantar el siguiente check cuando un monitor `UP` falla acelera la detección. Se evaluará con datos de V1 |
 | Circuit breaker hacia los destinos | **No** | El trabajo del motor es precisamente insistir contra servicios caídos. Un circuit breaker dejaría de observarlos |
 | Circuit breaker hacia webhooks de notificación | No en V1 | El backoff con un número máximo de intentos por entrega basta |
-| Rate limiting saliente | Cuotas por organización e intervalo mínimo en V1. Límite por host en la Fase 5 | Evita usar OpsWatch como amplificador de tráfico |
+| Rate limiting saliente | Cuotas por organización, intervalo mínimo y límite de concurrencia por host de destino (10 por instancia, OW-041) | Evita usar OpsWatch como amplificador de tráfico. El límite es por nombre y vive en memoria: [detalle](#límite-por-host-de-destino) |
 
 ## 11. Presión de carga (backpressure) y colas
 
@@ -423,6 +472,8 @@ sequenceDiagram
 | `opswatch_monitor_checks_overdue` | gauge | — | Profundidad de la "cola" |
 | `opswatch_scheduler_claim_duration_seconds` | histogram | — | Costo de la consulta de claim |
 | `opswatch_scheduler_dispatcher_saturated_total` | counter | — | Veces que no había permisos libres |
+| `opswatch_monitor_checks_deferred_total` | counter | — | Checks aplazados porque su host no tenía permiso (OW-041). A cero desde el arranque. Es donde se ve la espera por host: el lag de un aplazado se cuenta desde el aplazamiento |
+| `opswatch_monitor_hosts_max_monitors` | gauge | — | Monitores programados contra el host más concentrado, recalculado cada minuto (OW-041). El host no es etiqueta |
 | `opswatch_egress_blocked_total` | counter | `reason` | Intentos bloqueados por la política SSRF |
 
 **Nunca** se etiqueta con `monitorId` ni `organizationId`: con miles de monitores, la cardinalidad haría inservible Prometheus. El detalle por monitor está en `monitor_checks`.
@@ -433,7 +484,7 @@ Implementadas en OW-030: los nombres en `EngineMetrics` y los buckets en `applic
 
 | Fallo | Efecto | Mitigación |
 |---|---|---|
-| Destino lento o que gotea bytes | El check ocupa un permiso hasta el deadline | Deadline total por check y límite del semáforo |
+| Destino lento o que gotea bytes | El check ocupa un permiso hasta el deadline | Deadline total por check, límite del semáforo y límite por host: ese host no pasa de 10 permisos (OW-041) |
 | Muchos destinos caídos con timeout largo | Checks en vuelo altos y lag creciente | Timeout máximo de 30 s, semáforo, métricas y alerta de lag |
 | DNS lento | Checks bloqueados en la resolución | Medir. Resolver con timeout si hace falta |
 | Base de datos caída | No se reclama y no se guarda | Los checks se detienen. La readiness de la aplicación falla. Al volver, el motor sigue sin catch-up |

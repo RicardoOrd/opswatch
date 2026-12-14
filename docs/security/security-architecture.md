@@ -1,6 +1,6 @@
 # Arquitectura de seguridad
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
+Estado: diseño inicial · Última revisión: 2026-12-14 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
 
 Documentos relacionados: [Modelo de autorización](authorization-model.md) · [Threat model](threat-model.md) · [Protección SSRF](ssrf-protection.md)
 
@@ -250,7 +250,7 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `POST /api/v1/notification-recipients/confirm` | 10/min | IP (OW-046) |
 | `POST /api/v1/notification-recipients/unsubscribe` y `…/resubscribe` | 10/min, compartidos entre los dos | IP (OW-049) |
 | `POST /api/v1/notification-recipients/one-click-unsubscribe` | 60/min | IP (OW-049): lo hace el servidor del proveedor de correo, desde pocas IP compartidas por muchos lectores |
-| Resto de la API autenticada | 300/min (Fase 5) | usuario |
+| Resto de la API autenticada (toda petición con JWT válido, también las que acaban en `403`, `404` o `405`) | 300/min | usuario: el `sub` del JWT (OW-041, T-15) |
 | `POST /api/v1/notification-channels/{id}/test` | 5/min | canal |
 
 - Implementación en V1: **Bucket4j en memoria** (una instancia), en `KeyedRateLimiter` (`shared.ratelimit`), que usan `AuthRateLimiter` y la prueba de canales (OW-036). La prueba se autoriza antes del límite: un rechazo por permisos no gasta pruebas del canal, y alcanzar el límite deja un evento `notification.test_rate_limited` por ráfaga. Respuesta `429 rate-limited` con `Retry-After` en segundos.
@@ -259,6 +259,14 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 - La clave por email usa el email normalizado. La clave por IP es la dirección IPv4 o el prefijo /64 de una IPv6: un cliente IPv6 suele tener el /64 entero, y con una clave por dirección tendría 2^64 cupos. La calcula `shared.ratelimit.ClientAddressKey`, que usan `identity` y el `confirm` de `notification`.
 - Los buckets viven en una cache de Caffeine acotada: 10 000 claves por límite y expiración tras un periodo sin uso, cuando el bucket ya está lleno y olvidarlo no cambia nada. Sin límite, millones de IP o de emails distintos agotarían la memoria.
 - Cada clave que alcanza un límite deja un evento de seguridad `auth.rate_limited` por ráfaga, no uno por petición rechazada.
+- **Límite general por usuario (OW-041).** `ApiRateLimitFilter` (`identity.security`) va dentro de la cadena de Spring Security, justo después de `BearerTokenAuthenticationFilter`, y cuenta toda petición que llega con un JWT válido antes de llegar al controlador: también las que acaban en `403`, `404` o `405`. Sin JWT no cuenta nada: las rutas públicas tienen sus propios límites por IP, y un token inválido ya se rechazó con `401`.
+  - **Clave:** el `sub` del JWT, el id del usuario. Varias sesiones o varias IP del mismo usuario comparten el cupo.
+  - **Valor:** `opswatch.security.rate-limit.api-per-user`, `300/1m` por defecto, con el relleno gradual de los demás límites (una petición cada 200 ms tras gastar los 300).
+  - **Se suma a los límites propios** de `me/password`, invitaciones, canales y demás. El general va primero, y una petición que él rechaza no gasta el del endpoint.
+  - **Respuesta:** `429 rate-limited` con `Retry-After`, resuelta por el mismo `HandlerExceptionResolver` que el `401` y el `403`.
+  - **Evento:** `api.rate_limited` (`WARN`, con `event.reason=api-per-user`, `user.id` y `client.address`), uno por ráfaga.
+  - **Sin headers `RateLimit-*`:** su formato es un borrador de la IETF que ha cambiado entre versiones ([guía de la API](../api/api-guidelines.md)).
+- **Límite de saliente por host de destino (OW-041).** Los checks no pasan de 10 por host y por instancia; el resto se aplaza. Es una defensa contra el uso de OpsWatch como amplificador, no un límite de la API: [motor de monitoreo](../architecture/monitoring-engine.md#límite-por-host-de-destino) y [SSRF, capa 7](ssrf-protection.md#capa-7-límites-de-abuso).
 - Con varias instancias, los límites en memoria se multiplican por el número de instancias. Ese es uno de los disparadores de Redis ([ADR-009](../adr/ADR-009-redis.md)), o de Bucket4j sobre PostgreSQL como alternativa sin infraestructura nueva.
 
 ## 9. Logs y datos sensibles

@@ -1,6 +1,6 @@
 # Entornos, configuración y secretos
 
-Estado: diseño inicial · Última revisión: 2026-12-12
+Estado: diseño inicial · Última revisión: 2026-12-14
 
 ## Perfiles
 
@@ -103,6 +103,7 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.rate-limit.password-reset-per-ip` | `5/1h` | `POST /auth/password-reset`: contra llenar el buzón de un tercero y contra medir qué emails tienen cuenta (T-06). `100000/1h` en `test`; `AuthRateLimitIT` prueba el real (OW-047) |
 | `opswatch.security.rate-limit.password-reset-per-email` | `3/1h` | El mismo endpoint, por email normalizado y desde cualquier IP. `100000/1h` en `test` |
 | `opswatch.security.rate-limit.password-reset-confirm-per-ip` | `10/1m` | `POST /auth/password-reset/confirm`, contra adivinar tokens (256 bits: no es viable, el límite frena el ruido). `100000/1m` en `test` |
+| `opswatch.security.rate-limit.api-per-user` | `300/1m` | Toda petición con un JWT válido, por usuario (el `sub`): `ApiRateLimitFilter`, antes del controlador. Se suma a los límites propios de cada endpoint y va primero. Sin JWT no cuenta (OW-041). `100000/1m` en `test`, porque los tests con MockMvc de un mismo contexto reutilizan usuarios; `ApiRateLimitIT` prueba el real. Los límites viven en memoria: con varias instancias se multiplican por su número ([ADR-009](../adr/ADR-009-redis.md)) |
 | `opswatch.security.rate-limit.password-change-per-user` | `5/15m` | Contra adivinar la contraseña actual con un access token robado. Por usuario, así que en `test` conserva su valor: cada test crea su usuario |
 
 ### Cuotas
@@ -123,6 +124,9 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.monitoring.engine.enabled` | `true` | `false` en instancias que solo sirven la API y en el perfil `test`: el contexto compartido de los tests haría peticiones reales por cada monitor que crean. Los tests del motor lo activan en su propio contexto (OW-026) |
 | `opswatch.monitoring.engine.dispatch-interval` | `1s` | |
 | `opswatch.monitoring.engine.max-concurrent-checks` | `200` | Tamaño del semáforo y del pool de conexiones HTTP |
+| `opswatch.monitoring.engine.max-concurrent-per-host` | `10` | Checks en vuelo por host de destino y por instancia (OW-041). Entre 1 y `max-concurrent-checks`; si no, la aplicación no arranca. El host es el de la URL guardada, sin el puerto. Límite por nombre, no por IP: [detalle](../architecture/monitoring-engine.md#límite-por-host-de-destino) |
+| `opswatch.monitoring.engine.host-defer` | `5s` | Cuánto se aplaza un monitor al que su host no da permiso (OW-041). Positivo. Nunca pasa de su siguiente check normal (`LEAST`) |
+| `opswatch.monitoring.engine.host-concentration-warning` | `50` | Monitores programados contra un host a partir de los cuales sale el evento `monitor.host_concentration` (`WARN`, una vez al cruzar; `INFO` al bajar) (OW-041). Al menos 1. El gauge `opswatch_monitor_hosts_max_monitors` se recalcula cada minuto, solo con el motor activo |
 | `opswatch.monitoring.engine.max-batch-size` | `500` | Máximo de monitores reclamados por ciclo |
 | `opswatch.monitoring.engine.max-redirects` | `5` | |
 | `opswatch.monitoring.engine.deadline-grace` | `200ms` | Margen sobre `timeoutMs` para cortar la petición |
