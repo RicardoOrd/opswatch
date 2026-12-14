@@ -40,6 +40,9 @@ opswatch:
       password-reset-per-ip: 100000/1h
       password-reset-per-email: 100000/1h
       password-reset-confirm-per-ip: 100000/1m
+      # Los 300 por minuto y usuario de producción se agotarían: los tests de MockMvc del contexto compartido reutilizan
+      # usuarios y suman peticiones. El límite real se prueba en ApiRateLimitIT, con su propio contexto
+      api-per-user: 100000/1m
   organization:
     invitations:
       # Todos los tests de invitaciones comparten usuarios y organizaciones sembrados por SQL, y los 20 por hora de

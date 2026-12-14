@@ -40,7 +40,8 @@ class AuthRateLimiterTest {
                     RateLimit.valueOf("3/1h"),
                     RateLimit.valueOf("5/1h"),
                     RateLimit.valueOf("3/1h"),
-                    RateLimit.valueOf("10/1m")),
+                    RateLimit.valueOf("10/1m"),
+                    RateLimit.valueOf("300/1m")),
             clock);
 
     @Test
