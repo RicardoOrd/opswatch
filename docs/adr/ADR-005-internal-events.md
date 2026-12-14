@@ -44,7 +44,7 @@ Cuando un monitor cae, `incident` tiene que abrir un incidente y `notification` 
 ## 7. ¿Por qué?
 
 - La invariante estado ↔ incidente es correcta de forma trivial dentro de una transacción. El bloqueo de `monitor_state` serializa las transiciones de cada monitor y el orden queda garantizado.
-- Las notificaciones necesitan exactamente lo que da el registro: solo lo confirmado (`AFTER_COMMIT`), sin pérdidas (se reenvían al reiniciar) y fuera de la transacción de negocio.
+- Las notificaciones necesitan exactamente lo que da el registro: solo lo confirmado (`AFTER_COMMIT`), sin pérdidas (lo pendiente lo recupera el job de reintento, OW-048) y fuera de la transacción de negocio.
 - La dirección de las dependencias queda bien: los consumidores dependen del contrato del publicador.
 
 ## 8. ¿Qué costo o complejidad introduce?

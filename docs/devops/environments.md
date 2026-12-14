@@ -205,10 +205,11 @@ Un canal de email solo envía a una dirección confirmada o de un miembro con el
 |---|---|---|
 | `opswatch.events.incomplete-check-interval` | `30s` | Cada cuánto se recalcula `opswatch_event_publications_incomplete` |
 | `opswatch.events.incomplete-alert-after` | `15m` | Una publicación pendiente durante más tiempo produce un `WARN` en cada comprobación |
-| `opswatch.events.retry.enabled` | `true` | `false` en el perfil `test` (el contexto compartido reenviaría las publicaciones fallidas que dejan otros tests) y en `ApplicationStartupIT` |
+| `opswatch.events.retry.enabled` | `true` | `false` en el perfil `test` (el contexto compartido marcaría y reenviaría las publicaciones que dejan otros tests) y en `ApplicationStartupIT` |
 | `opswatch.events.retry.interval` | `1m` | Cada cuánto corre `EventPublicationRetryJob` ([reintento](../architecture/events.md#4-semántica-transaccional)) |
 | `opswatch.events.retry.backoff` | `1m,5m,30m,2h` | Lo que espera una publicación `FAILED` antes del intento siguiente: la primera tras el intento original, la segunda tras el primer reintento y así; la última vale para los que sigan |
 | `opswatch.events.retry.max-attempts` | `5` | Intentos en total, el original incluido (`completion_attempts`): cuatro reintentos. Con 5 se queda para el operador |
+| `opswatch.events.retry.stale-after` | `5m` | OW-048. Una publicación `PUBLISHED`, `PROCESSING` o `RESUBMITTED` cuyo intento en curso (`last_resubmission_date`) empezó hace más que esto pasa a `FAILED` al empezar un turno del job, y se reenvía según sus esperas. Tiene que ser más de diez veces lo que tarda el listener más lento, un email SMTP de unos 25 s con sus timeouts. Debe ser positiva: con cero o negativa la aplicación no arranca. [Detalle](../architecture/events.md#4-semántica-transaccional) |
 | `opswatch.events.retry.batch-size` | `500` | Cuántas `FAILED` (las más antiguas) mira cada ejecución. Las que agotaron los intentos cuentan: con más que este número, las nuevas no se reintentan |
 
 ### Retención
@@ -251,7 +252,7 @@ Un canal de email solo envía a una dirección confirmada o de un miembro con el
 | `management.server.port` | `8081` | Separado de la API |
 | `management.endpoints.web.exposure.include` | `health,info,prometheus` | Nada más |
 | `management.endpoint.health.probes.enabled` | `true` | `liveness` y `readiness` |
-| `spring.modulith.events.republish-outstanding-events-on-restart` | `true` | Desde OW-034 |
+| `spring.modulith.events.republish-outstanding-events-on-restart` | `false` | `true` desde OW-034 hasta OW-048. Un arranque no reenvía nada: todo reenvío pasa por `EventPublicationRetryJob`, con sus esperas, `max-attempts` y lock ([eventos](../architecture/events.md#4-semántica-transaccional)) |
 | `spring.modulith.events.completion-mode` | `archive` | Las completadas pasan a `event_publication_archive`; las pendientes nunca se borran |
 | `spring.modulith.events.jdbc.schema-initialization.enabled` | `false` | Flyway es el dueño del esquema |
 | `spring.threads.virtual.enabled` | `true` | Virtual threads para Tomcat, `@Async` y `@Scheduled` (decidido en OW-006). Con Java 25 no hay pinning por `synchronized` y el modelo coincide con el del motor. Una petición bloqueada espera una conexión del pool de Hikari en lugar de agotar hilos, y esa espera se ve en `hikaricp_connections_pending` |
