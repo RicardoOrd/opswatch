@@ -1705,7 +1705,10 @@
           {
             "description": "The refresh token",
             "in": "cookie",
-            "name": "opswatch_refresh"
+            "name": "opswatch_refresh",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1845,7 +1848,10 @@
           {
             "description": "The refresh token",
             "in": "cookie",
-            "name": "opswatch_refresh"
+            "name": "opswatch_refresh",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
