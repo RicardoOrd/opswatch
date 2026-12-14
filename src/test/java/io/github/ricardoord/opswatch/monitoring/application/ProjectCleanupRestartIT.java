@@ -8,14 +8,18 @@ import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.TestHostResolver;
 import io.github.ricardoord.opswatch.organization.ProjectDeleted;
 import io.github.ricardoord.opswatch.organization.application.ProjectService;
+import io.github.ricardoord.opswatch.shared.events.EventPublicationRetryJob;
+import io.github.ricardoord.opswatch.shared.events.EventPublicationRetryProperties;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.ClassOrderer;
 import org.junit.jupiter.api.Nested;
@@ -24,18 +28,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestClassOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.modulith.events.FailedEventPublications;
 import org.springframework.modulith.events.core.EventSerializer;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The cleanup of a deleted project survives the application stopping between the commit of the deletion and its
- * listener (OW-044): the publication stays pending in the registry, and the next start runs it.
+ * listener (OW-044): the publication stays pending in the registry, and the retry job runs it once its attempt is
+ * stale (OW-048).
  *
  * <p>Two Spring contexts, one after the other, as in {@code EventPublicationRegistryIT}. The first leaves the database
  * as a crash right after the commit would: the project deleted, its publication written in the same transaction exactly
  * as Spring Modulith 2.1.1 writes one ({@code PUBLISHED}, no completion), and no listener run. Then it is closed. The
- * second one starts and must clean up.
+ * second one starts and must not run it: a start resubmits nothing. The cleanup happens when the retry job, with the
+ * clock moved past {@code stale-after}, marks the publication failed and resubmits it. The {@code test} profile turns
+ * the scheduled job off, so the test builds its own.
  */
 @TestClassOrder(ClassOrderer.OrderAnnotation.class)
 class ProjectCleanupRestartIT {
@@ -125,10 +133,36 @@ class ProjectCleanupRestartIT {
         @Autowired
         private JdbcTemplate jdbc;
 
+        @Autowired
+        private FailedEventPublications failedPublications;
+
+        @Autowired
+        private DataSource dataSource;
+
+        @Autowired
+        private Clock clock;
+
         @Test
-        void theNextStartDeletesTheMonitorsAndArchivesThePublication() {
+        void theStartDoesNothingAndTheRetryJobDeletesTheMonitorsAndArchivesThePublicationOnce() {
             UUID project = INTERRUPTED.get();
             assertThat(project).as("the first context ran").isNotNull();
+
+            // The start resubmits nothing: the publication stays as the crash left it
+            await().during(Duration.ofSeconds(2)).atMost(CLEANUP).untilAsserted(() -> {
+                assertThat(aliveMonitorsOf(jdbc, project)).isEqualTo(2);
+                assertThat(publicationsOf(project, "event_publication")).isOne();
+                assertThat(publicationsOf(project, "event_publication_archive")).isZero();
+            });
+
+            // The attempt is stale once the clock is past stale-after: the job marks it failed and resubmits it
+            EventPublicationRetryProperties properties =
+                    new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 5, 500, Duration.ofMinutes(5));
+            new EventPublicationRetryJob(
+                            failedPublications,
+                            dataSource,
+                            properties,
+                            Clock.offset(clock, properties.staleAfter().plusMinutes(1)))
+                    .retry();
 
             await().atMost(CLEANUP)
                     .untilAsserted(

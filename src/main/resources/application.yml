@@ -44,8 +44,9 @@ spring:
   # Event Publication Registry (OW-034, docs/architecture/events.md#4-semántica-transaccional)
   modulith:
     events:
-      # Al arrancar, se reenvían las publicaciones pendientes: lo que una caída dejó a medias se ejecuta
-      republish-outstanding-events-on-restart: true
+      # Un arranque no reenvía nada: reenviaba todo de golpe, sin esperas ni límite de intentos, y repetía los emails
+      # de cuenta en vuelo (OW-048). Lo que una caída deja a medias lo detecta y reenvía EventPublicationRetryJob
+      republish-outstanding-events-on-restart: false
       # Una publicación completada pasa a event_publication_archive en lugar de borrarse. Solo
       # EventPublicationPurgeJob borra, y solo del archivo
       completion-mode: archive

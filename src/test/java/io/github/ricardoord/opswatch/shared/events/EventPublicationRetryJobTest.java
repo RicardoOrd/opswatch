@@ -25,7 +25,10 @@ class EventPublicationRetryJobTest {
     private static final Instant NOW = Instant.parse("2026-12-11T10:00:00Z");
 
     private final EventPublicationRetryProperties defaults = new EventPublicationRetryProperties(
-            List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(30), Duration.ofHours(2)), 5, 500);
+            List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(30), Duration.ofHours(2)),
+            5,
+            500,
+            Duration.ofMinutes(5));
 
     private final EventPublicationRetryJob job = new EventPublicationRetryJob(
             mock(FailedEventPublications.class), mock(DataSource.class), defaults, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -40,6 +43,7 @@ class EventPublicationRetryJobTest {
                         Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(30), Duration.ofHours(2));
         assertThat(bound.maxAttempts()).isEqualTo(5);
         assertThat(bound.batchSize()).isEqualTo(500);
+        assertThat(bound.staleAfter()).isEqualTo(Duration.ofMinutes(5));
     }
 
     @Test
@@ -64,15 +68,37 @@ class EventPublicationRetryJobTest {
     }
 
     @Test
+    void staleAfterIsBoundFromADuration() {
+        EventPublicationRetryProperties bound = new Binder(
+                        new MapConfigurationPropertySource(Map.of("opswatch.events.retry.stale-after", "90s")))
+                .bindOrCreate("opswatch.events.retry", EventPublicationRetryProperties.class);
+
+        assertThat(bound.staleAfter()).isEqualTo(Duration.ofSeconds(90));
+    }
+
+    @Test
     void rejectsNonsenseConfiguration() {
-        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(), 5, 500))
+        Duration stale = Duration.ofMinutes(5);
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(), 5, 500, stale))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ZERO), 5, 500))
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ZERO), 5, 500, stale))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 0, 500))
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 0, 500, stale))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 5, 0))
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(List.of(Duration.ofMinutes(1)), 5, 0, stale))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void staleAfterMustBePositive() {
+        List<Duration> backoff = List.of(Duration.ofMinutes(1));
+
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(backoff, 5, 500, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("stale-after");
+        assertThatThrownBy(() -> new EventPublicationRetryProperties(backoff, 5, 500, Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("stale-after");
     }
 
     @Test
