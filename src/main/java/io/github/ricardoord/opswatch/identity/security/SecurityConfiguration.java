@@ -1,7 +1,9 @@
 package io.github.ricardoord.opswatch.identity.security;
 
 import jakarta.servlet.DispatcherType;
+import java.time.Clock;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +14,7 @@ import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
@@ -19,6 +22,7 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 /**
  * Deny by default: every request needs authentication except an explicit public list. See
@@ -28,7 +32,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * {@link JwtConfiguration}. A missing or invalid token gets {@code 401} in Problem Details format.
  */
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({CorsProperties.class, RefreshTokenProperties.class})
+@EnableConfigurationProperties({CorsProperties.class, RefreshTokenProperties.class, RateLimitProperties.class})
 public class SecurityConfiguration {
 
     static final String API_CSP = "default-src 'none'; frame-ancestors 'none'";
@@ -52,7 +56,12 @@ public class SecurityConfiguration {
     @Bean
     @Order(2)
     SecurityFilterChain apiSecurityFilterChain(
-            HttpSecurity http, AuthenticationEntryPoint entryPoint, AccessDeniedHandler accessDeniedHandler)
+            HttpSecurity http,
+            AuthenticationEntryPoint entryPoint,
+            AccessDeniedHandler accessDeniedHandler,
+            RateLimitProperties rateLimits,
+            Clock clock,
+            @Qualifier("handlerExceptionResolver") HandlerExceptionResolver resolver)
             throws Exception {
         http.authorizeHttpRequests(auth -> auth
                         // Error dispatches render Problem Details for errors raised before the controller
@@ -85,6 +94,11 @@ public class SecurityConfiguration {
                 // Rejected tokens go through the same entry point, so they also get Problem Details
                 .oauth2ResourceServer(
                         oauth2 -> oauth2.jwt(Customizer.withDefaults()).authenticationEntryPoint(entryPoint))
+                // The general limit of the API (OW-041): right after the token is authenticated, and in the chain, not
+                // as a Filter bean
+                .addFilterAfter(
+                        new ApiRateLimitFilter(rateLimits.apiPerUser(), clock, resolver),
+                        BearerTokenAuthenticationFilter.class)
                 // The API authenticates with a Bearer token that browsers never attach on their own, so CSRF does
                 // not apply. The only cookie (the refresh token, OW-014) is protected with SameSite=Strict and an
                 // Origin check on its two endpoints.

@@ -7,6 +7,7 @@ import static org.mockito.BDDMockito.given;
 import io.github.ricardoord.opswatch.shared.error.ProblemDetailsErrorController;
 import io.github.ricardoord.opswatch.shared.error.ProblemDetailsSecurityHandlers;
 import io.github.ricardoord.opswatch.shared.error.ProblemFactory;
+import io.github.ricardoord.opswatch.shared.time.ClockConfiguration;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -30,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
     SecurityConfiguration.class,
     ProblemFactory.class,
     ProblemDetailsSecurityHandlers.class,
+    ClockConfiguration.class,
     SecurityConfigurationTest.ProbeController.class
 })
 @TestPropertySource(properties = "opswatch.security.cors.allowed-origins=https://app.example.com")

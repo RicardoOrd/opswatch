@@ -1,6 +1,6 @@
 # Protección contra SSRF
 
-Estado: diseño inicial · Última revisión: 2026-10-02 · Módulo: `egress` · Decisión relacionada: [ADR-007](../adr/ADR-007-http-client-and-concurrency.md)
+Estado: diseño inicial · Última revisión: 2026-12-14 · Módulo: `egress` · Decisión relacionada: [ADR-007](../adr/ADR-007-http-client-and-concurrency.md)
 
 ## 1. El riesgo
 
@@ -218,7 +218,9 @@ Si todo lo anterior fallara por un bug, la red debería seguir impidiendo lo peo
 
 - Cuotas por organización (`monitors-per-organization`) e intervalo mínimo de 30 s.
 - Rate limit en el registro para frenar la creación masiva de cuentas.
-- Fase 5: límite de concurrencia por host de destino en el dispatcher y una métrica de monitores por host para detectar concentraciones.
+- Límite de concurrencia por host de destino (OW-041): `opswatch.monitoring.engine.max-concurrent-per-host`, 10 checks en vuelo por host y por instancia. Un monitor sin permiso de host se aplaza (`opswatch.monitoring.engine.host-defer`, 5 s) dentro de la transacción del claim y cuenta en `opswatch_monitor_checks_deferred_total`. Cómo funciona: [motor de monitoreo](../architecture/monitoring-engine.md#límite-por-host-de-destino).
+- Detección de concentraciones (OW-041): el gauge `opswatch_monitor_hosts_max_monitors` da los monitores programados contra el host más concentrado, y al pasar de `opswatch.monitoring.engine.host-concentration-warning` (50) sale el evento de seguridad `monitor.host_concentration` a `WARN`, una sola vez por cruce. Para el host se usa la misma clave que el log de bloqueos de `egress`. El log lleva el host y no la query.
+- **Límites conocidos.** El límite es por **nombre del host de la URL guardada**, sin el puerto y con IPv6 canónico. No cuenta por IP ni por el destino final tras las redirecciones: dos nombres que resuelven a la misma IP no comparten límite, y una redirección a otro host no pide permiso. El atacante necesitaría muchos nombres, y eso lo acotan las cuotas por organización, el intervalo mínimo y el registro con verificación y rate limit. Contar por IP obligaría a resolver antes de reclamar, y la resolución vive en `egress`, dentro de la petición. Los permisos viven en memoria: con varias instancias, el límite se multiplica por su número ([ADR-009](../adr/ADR-009-redis.md)).
 - User-Agent identificable, con URL de contacto, para que los terceros puedan bloquearnos o avisarnos.
 
 ### Capa 8: detección
@@ -286,6 +288,7 @@ Los webhooks reutilizan exactamente la misma política a través de `EgressHttpC
 - `POST` con cuerpo JSON generado por OpsWatch, nunca por el usuario;
 - un plazo de 5 s sobre el envío entero (`opswatch.notification.webhook.timeout`), que corta también a un receptor que gotea los headers;
 - firma `X-OpsWatch-Signature: t=<timestamp>,v1=<HMAC-SHA256(secret, t + "." + body)>` para que el receptor verifique el origen y descarte las repeticiones antiguas;
-- la URL vuelve a pasar la política en cada envío: una que pase a resolver a una red privada, o que no sea `https` porque se escribió en la base fuera de la API, falla sin que salga nada.
+- la URL vuelve a pasar la política en cada envío: una que pase a resolver a una red privada, o que no sea `https` porque se escribió en la base fuera de la API, falla sin que salga nada;
+- **sin límite por host** (OW-041): el [límite de concurrencia por host](#capa-7-límites-de-abuso) es de los checks. Un webhook solo sale cuando un incidente se abre o se resuelve, así que su frecuencia es baja por diseño. El worker de entregas procesa lotes de 50 (`opswatch.notification.delivery.batch-size`), cada envío tiene 5 s de plazo y la prueba de canales tiene su propio rate limit. Un límite por host solo retrasaría avisos de incidentes.
 
 Implementado en OW-043 (`WebhookSender`, en `notification.delivery`). Cómo verifica un receptor la firma: [guía para receptores](../api/webhooks.md).

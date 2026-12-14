@@ -6,11 +6,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.egress.RequestHeader;
+import io.github.ricardoord.opswatch.monitoring.application.CheckResultRecorder;
+import io.github.ricardoord.opswatch.monitoring.application.MonitorHeaders;
 import io.github.ricardoord.opswatch.monitoring.application.MonitorService;
 import io.github.ricardoord.opswatch.monitoring.application.SettingsChanges;
 import io.github.ricardoord.opswatch.monitoring.domain.Monitor;
+import io.github.ricardoord.opswatch.monitoring.domain.MonitorRepository;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorSnapshot;
+import io.github.ricardoord.opswatch.monitoring.domain.MonitorState;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorStateRepository;
+import io.github.ricardoord.opswatch.monitoring.domain.MonitorStatus;
 import io.github.ricardoord.opswatch.monitoring.domain.ProbeMethod;
 import io.github.ricardoord.opswatch.shared.web.PatchField;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -18,7 +23,10 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -65,7 +73,19 @@ class CheckClaimerIT {
     private TransactionTemplate transactions;
 
     @Autowired
+    private MonitorRepository monitorRepository;
+
+    @Autowired
+    private MonitorHeaders monitorHeaders;
+
+    @Autowired
+    private CheckResultRecorder recorder;
+
+    @Autowired
     private Clock clock;
+
+    @Autowired
+    private MonitoringEngineProperties properties;
 
     private PastSchedule past;
 
@@ -241,6 +261,146 @@ class CheckClaimerIT {
                 .list();
 
         assertThat(String.join("\n", plan)).contains("ix_monitor_state_due");
+    }
+
+    /**
+     * No permit for its host: the claim defers it in the transaction of the claim, a few seconds from now, with no check and no
+     * change of state; the monitor of another host runs. The deferral counts as the new due time.
+     */
+    @Test
+    void aMonitorWhoseHostHasNoPermitIsDeferredNotRunAndTheOthersAreClaimed() {
+        UUID full = past.monitorDueAt(EPOCH, "full.example.com");
+        UUID free = past.monitorDueAt(EPOCH.plusSeconds(1), "free.example.com");
+        Instant now = EPOCH.plusSeconds(5);
+        HeldPermits permits = new HeldPermits("full.example.com");
+
+        Claim claim = claimer.claim(10, now, permits);
+
+        assertThat(claim.checks())
+                .extracting(check -> check.monitor().monitorId())
+                .containsExactly(free);
+        assertThat(claim.checks().getFirst().host()).isEqualTo("free.example.com");
+        assertThat(claim.deferred()).isOne();
+        assertThat(permits.held).containsExactly(Map.entry("free.example.com", 1));
+        assertThat(past.nextCheckAt(full)).isEqualTo(now.plus(properties.hostDefer()));
+        assertThat(past.nextCheckAt(free)).isEqualTo(EPOCH.plusSeconds(1).plus(MINUTE));
+        assertThat(past.checksOf(full)).isZero();
+        MonitorState state = states.findById(full).orElseThrow();
+        assertThat(state.status()).isEqualTo(MonitorStatus.PENDING);
+        assertThat(state.lastCheckedAt()).isNull();
+        assertThat(state.consecutiveFailures()).isZero();
+
+        // Due again at the deferral: that is when it counts as scheduled for
+        Instant later = now.plus(properties.hostDefer());
+        assertThat(claimer.claim(10, later, HostAdmission.ALL).checks())
+                .singleElement()
+                .satisfies(check -> {
+                    assertThat(check.monitor().monitorId()).isEqualTo(full);
+                    assertThat(check.scheduledFor()).isEqualTo(later);
+                });
+    }
+
+    /** Deferring never moves a check past the next normal one, whatever {@code host-defer} says. */
+    @Test
+    void aDeferralNeverGoesPastTheNextNormalCheck() {
+        UUID full = past.monitorDueAt(EPOCH, "full.example.com");
+        CheckClaimer longDefer = claimerDeferring(Duration.ofMinutes(10));
+
+        Claim claim = longDefer.claim(10, EPOCH.plusSeconds(5), new HeldPermits("full.example.com"));
+
+        assertThat(claim.deferred()).isOne();
+        assertThat(past.nextCheckAt(full)).isEqualTo(EPOCH.plus(MINUTE));
+    }
+
+    /** The permit is asked for before the request is built, and goes back if it cannot be built: no host stays held. */
+    @Test
+    void aMonitorWhoseRequestCannotBeBuiltGivesBackItsHostPermit() {
+        UUID broken = past.monitorDueAt(EPOCH, "broken.example.com");
+        UUID healthy = past.monitorDueAt(EPOCH.plusSeconds(1), "healthy.example.com");
+        jdbc.update(
+                "UPDATE monitors SET request_headers = ? WHERE id = ?", new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, broken);
+        HeldPermits permits = new HeldPermits();
+
+        Claim claim = claimer.claim(10, EPOCH.plusSeconds(5), permits);
+
+        assertThat(claim.checks())
+                .extracting(check -> check.monitor().monitorId())
+                .containsExactly(healthy);
+        assertThat(claim.deferred()).isZero();
+        assertThat(permits.asked).containsExactly("broken.example.com", "healthy.example.com");
+        assertThat(permits.held).containsExactly(Map.entry("healthy.example.com", 1));
+        assertThat(past.nextCheckAt(broken)).isEqualTo(EPOCH.plus(MINUTE));
+    }
+
+    /** A host can have deferred and admitted monitors in one claim: the first ones due are admitted. */
+    @Test
+    void withTwoPermitsForAHostTheMostOverdueAreAdmittedAndTheRestDeferred() {
+        List<UUID> monitorsOfOneHost = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            monitorsOfOneHost.add(past.monitorDueAt(EPOCH.plusSeconds(i), "busy.example.com"));
+        }
+        HeldPermits permits = new HeldPermits().limit(2);
+
+        Claim claim = claimer.claim(10, EPOCH.plusSeconds(10), permits);
+
+        assertThat(claim.checks())
+                .extracting(check -> check.monitor().monitorId())
+                .containsExactlyElementsOf(monitorsOfOneHost.subList(0, 2));
+        assertThat(claim.deferred()).isEqualTo(2);
+        assertThat(past.nextCheckAt(monitorsOfOneHost.get(3))).isEqualTo(EPOCH.plusSeconds(15));
+    }
+
+    private CheckClaimer claimerDeferring(Duration hostDefer) {
+        MonitoringEngineProperties custom = new MonitoringEngineProperties(
+                true,
+                Duration.ofSeconds(1),
+                200,
+                500,
+                5,
+                Duration.ofMillis(200),
+                Duration.ofSeconds(5),
+                Duration.ofSeconds(5),
+                10,
+                hostDefer,
+                50,
+                "OpsWatch-Test/0");
+        return new CheckClaimer(
+                jdbcClient, monitorRepository, monitorHeaders, recorder, transactions, custom, meters, clock);
+    }
+
+    /** The permits of a fake instance: what it was asked for, and what it still holds. */
+    private static final class HeldPermits implements HostAdmission {
+
+        private final List<String> refused;
+        private final List<String> asked = new ArrayList<>();
+        private final Map<String, Integer> held = new HashMap<>();
+        private int limit = Integer.MAX_VALUE;
+
+        HeldPermits(String... refused) {
+            this.refused = List.of(refused);
+        }
+
+        HeldPermits limit(int limit) {
+            this.limit = limit;
+            return this;
+        }
+
+        @Override
+        public boolean tryAcquire(String host) {
+            asked.add(host);
+            if (refused.contains(host) || held.getOrDefault(host, 0) >= limit) {
+                return false;
+            }
+            held.merge(host, 1, Integer::sum);
+            return true;
+        }
+
+        @Override
+        public void release(String host) {
+            if (held.merge(host, -1, Integer::sum) == 0) {
+                held.remove(host);
+            }
+        }
     }
 
     private void reschedule(UUID monitorId, Instant nextCheckAt) {

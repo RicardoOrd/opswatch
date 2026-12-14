@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import io.github.ricardoord.opswatch.IntegrationTest;
 import io.github.ricardoord.opswatch.monitoring.domain.CheckStatus;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorStateRepository;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
@@ -42,6 +43,21 @@ class MonitoringEngineIT {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private PrometheusMeterRegistry prometheus;
+
+    /** What Prometheus scrapes: the two metrics of the limit per host exist from the start, with no label for the host. */
+    @Test
+    void prometheusReadsTheMetricsOfTheLimitPerHost() {
+        String scrape = prometheus.scrape();
+
+        assertThat(scrape)
+                .contains("opswatch_monitor_checks_deferred_total ")
+                .contains("opswatch_monitor_hosts_max_monitors ")
+                .doesNotContain("opswatch_monitor_hosts_max_monitors{")
+                .doesNotContain("opswatch_monitor_checks_deferred_total{");
+    }
+
     static HttpMonitorClient client() {
         return request -> new HttpObservation.Response(200, Duration.ofMillis(80), 0);
     }
@@ -49,7 +65,10 @@ class MonitoringEngineIT {
     @Test
     void checksADueMonitorOnItsOwn() {
         PastSchedule schedule = new PastSchedule(jdbc);
-        UUID monitor = schedule.monitorDueAt(clock.instant().minusSeconds(1));
+        // A host of its own: this context checks every monitor due in the shared database, and the other tests leave
+        // hundreds against one host, of which the limit per host admits only 10 at a time
+        UUID monitor =
+                schedule.monitorDueAt(clock.instant().minusSeconds(1), "engine-" + UUID.randomUUID() + ".example.com");
 
         await().atMost(Duration.ofSeconds(10)).until(() -> schedule.checksOf(monitor) == 1);
 

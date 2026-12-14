@@ -20,8 +20,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +44,9 @@ class CheckDispatcherIT {
     private static final Duration DEADLINE_GRACE = Duration.ofMillis(200);
     private static final Duration SHUTDOWN_GRACE = Duration.ofMillis(100);
     private static final Duration SETTLED = Duration.ofSeconds(10);
+    private static final Duration HOST_DEFER = Duration.ofSeconds(5);
+    private static final String BUSY_HOST = "busy.example.com";
+    private static final String OTHER_HOST = "other.example.com";
 
     private static final HttpObservation HEALTHY = new HttpObservation.Response(200, Duration.ofMillis(80), 0);
 
@@ -225,8 +230,118 @@ class CheckDispatcherIT {
         assertThat(errors()).isEqualTo(errors);
     }
 
+    /**
+     * T-26: one host never has more checks in flight than its limit, measured in the client that makes the requests. The
+     * monitors that find it full are deferred, not lost, and another host does not wait for it.
+     */
+    @Test
+    void aHostNeverHasMoreChecksInFlightThanItsLimitAndTheRestAreDeferredNotLost() throws Exception {
+        List<UUID> busy = past.monitorsDueAt(30, EPOCH, 60, 10_000, PastSchedule.urlOf(BUSY_HOST));
+        UUID other = past.monitorDueAt(EPOCH.plusSeconds(1), OTHER_HOST);
+        ConcurrencyProbe probe = new ConcurrencyProbe();
+        CheckDispatcher dispatcher = dispatcher(200, 10, probe);
+        double deferred = deferred();
+
+        assertThat(dispatcher.dispatch()).isEqualTo(11);
+        await().atMost(SETTLED).until(() -> probe.started(BUSY_HOST) == 10 && probe.started(OTHER_HOST) == 1);
+
+        // The other host ran in the same dispatch, with the busy one full
+        assertThat(probe.inFlight(BUSY_HOST)).isEqualTo(10);
+        assertThat(deferred() - deferred).isEqualTo(20);
+        assertThat(busy.stream().filter(id -> EPOCH.plusSeconds(10).equals(past.nextCheckAt(id))))
+                .hasSize(20);
+        assertThat(busy.stream().mapToLong(past::checksOf).sum()).isZero();
+
+        probe.release();
+        awaitIdle(dispatcher);
+        assertThat(dispatcher.dispatch()).isZero();
+        clock.advance(Duration.ofSeconds(5));
+        for (int round = 0; round < 2; round++) {
+            dispatcher.dispatch();
+            awaitIdle(dispatcher);
+            clock.advance(Duration.ofSeconds(5));
+        }
+
+        assertThat(probe.highest(BUSY_HOST)).isEqualTo(10);
+        assertThat(probe.started(BUSY_HOST)).isEqualTo(30);
+        assertThat(busy).allSatisfy(id -> assertThat(past.checksOf(id)).isOne());
+        assertThat(past.checksOf(other)).isOne();
+        assertThat(deferred() - deferred).isEqualTo(30);
+    }
+
+    /** T-24: the slow host holds its 10 permits and nothing else; what remains of the global ones serves the others. */
+    @Test
+    void aHostAtItsLimitDoesNotKeepAnotherFromRunning() throws Exception {
+        past.monitorsDueAt(12, EPOCH, 60, 10_000, PastSchedule.urlOf(BUSY_HOST));
+        UUID other = past.monitorDueAt(EPOCH.plusSeconds(1), OTHER_HOST);
+        ConcurrencyProbe probe = new ConcurrencyProbe();
+        CheckDispatcher dispatcher = dispatcher(12, 10, probe);
+
+        // 12 permits free, 12 claimed, all of the busy host: 10 run and 2 are deferred, which hold no permit
+        assertThat(dispatcher.dispatch()).isEqualTo(10);
+        assertThat(dispatcher.inFlight()).isEqualTo(10);
+        assertThat(dispatcher.dispatch()).isOne();
+        await().atMost(SETTLED).until(() -> probe.started(OTHER_HOST) == 1);
+
+        assertThat(probe.inFlight(BUSY_HOST)).isEqualTo(10);
+        probe.release();
+        awaitIdle(dispatcher);
+        assertThat(past.checksOf(other)).isOne();
+    }
+
+    private double deferred() {
+        return meters.counter(EngineMetrics.CHECKS_DEFERRED).count();
+    }
+
+    /** A client that holds every request until released, and counts those in flight per host. */
+    private static final class ConcurrencyProbe implements HttpMonitorClient {
+
+        private final Map<String, AtomicInteger> inFlight = new ConcurrentHashMap<>();
+        private final Map<String, AtomicInteger> highest = new ConcurrentHashMap<>();
+        private final Map<String, AtomicInteger> started = new ConcurrentHashMap<>();
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public HttpObservation probe(ProbeRequest request) {
+            String host = request.url().getHost();
+            int now = counter(inFlight, host).incrementAndGet();
+            counter(highest, host).accumulateAndGet(now, Math::max);
+            counter(started, host).incrementAndGet();
+            try {
+                awaitQuietly(release);
+                return HEALTHY;
+            } finally {
+                counter(inFlight, host).decrementAndGet();
+            }
+        }
+
+        void release() {
+            release.countDown();
+        }
+
+        int inFlight(String host) {
+            return counter(inFlight, host).get();
+        }
+
+        int highest(String host) {
+            return counter(highest, host).get();
+        }
+
+        int started(String host) {
+            return counter(started, host).get();
+        }
+
+        private static AtomicInteger counter(Map<String, AtomicInteger> counters, String host) {
+            return counters.computeIfAbsent(host, key -> new AtomicInteger());
+        }
+    }
+
+    /** With no limit per host in effect: as many per host as in all. */
     private CheckDispatcher dispatcher(int maxConcurrentChecks, HttpMonitorClient client) {
-        CheckClaimer claimer = new CheckClaimer(jdbcClient, monitors, headers, recorder, transactions, meters, clock);
+        return dispatcher(maxConcurrentChecks, maxConcurrentChecks, client);
+    }
+
+    private CheckDispatcher dispatcher(int maxConcurrentChecks, int maxConcurrentPerHost, HttpMonitorClient client) {
         MonitoringEngineProperties properties = new MonitoringEngineProperties(
                 true,
                 Duration.ofSeconds(1),
@@ -236,7 +351,12 @@ class CheckDispatcherIT {
                 DEADLINE_GRACE,
                 SHUTDOWN_GRACE,
                 Duration.ofSeconds(5),
+                maxConcurrentPerHost,
+                HOST_DEFER,
+                50,
                 "OpsWatch-Test/0");
+        CheckClaimer claimer =
+                new CheckClaimer(jdbcClient, monitors, headers, recorder, transactions, properties, meters, clock);
         CheckDispatcher dispatcher = new CheckDispatcher(claimer, client, recorder, properties, meters, clock);
         dispatcher.start();
         dispatchers.add(dispatcher);
