@@ -121,9 +121,9 @@ RETURNING s.monitor_id, due.scheduled_for;
 
 ```sql
 UPDATE monitor_state
-SET next_check_at = LEAST(:now + :hostDefer, next_check_at),
+SET next_check_at = LEAST(:deferTo, next_check_at),   -- :deferTo = :now + host-defer
     updated_at = :now
-WHERE monitor_id = ANY(:deferredIds);
+WHERE monitor_id IN (:ids);
 ```
 
 Propiedades:
@@ -181,10 +181,10 @@ class CheckDispatcher implements SmartLifecycle, DisposableBean {
             if (!running || free == 0) {
                 return;                              // presión de carga: los vencidos esperan en la BD
             }
-            // transacción corta; si falla, se devuelven los permisos de host que pidió
-            Claim claim = claimer.claim(Math.min(free, maxBatchSize), admissionOver(hostPermits));
+            List<String> taken = new ArrayList<>();      // permisos de host de este dispatch: si el claim falla, se devuelven
+            Claim claim = claimer.claim(Math.min(free, maxBatchSize), admission(taken));
             List<ClaimedCheck> claimed = claim.checks();
-            deferredCounter.increment(claim.deferred());
+            meters.counter(EngineMetrics.CHECKS_DEFERRED).increment(claim.deferred());
             for (ClaimedCheck check : claimed) {
                 permits.acquireUninterruptibly();    // no bloquea: solo este método adquiere
                 checks.execute(() -> {
