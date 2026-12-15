@@ -24,7 +24,7 @@ main  ●───●───●───●───●───●──  (si
 
 Configuración de GitHub, activa desde OW-010 (2026-09-28):
 
-- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010) y, desde OW-042, `CodeQL` y `openapi-diff`. Todos están ligados a la app GitHub Actions y exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
+- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010) y, desde OW-042, `CodeQL` y `openapi-diff`. Cada uno está ligado a la app que lo publica: GitHub Actions (`app_id` 15368) en todos menos `CodeQL`, que lo publica code scanning (GitHub Advanced Security, `app_id` 57789). Todos exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
@@ -79,7 +79,7 @@ Decisiones:
 | Comentarios de gitleaks desactivados | Pedirían `pull-requests: write`. El resultado se ve en el check |
 | Etiquetas OCI `source` y `revision` | Enlazan el paquete de GHCR con el repositorio y con el commit |
 | Los jobs no tienen `name:` | El id del job es el nombre del check obligatorio. Cambiarlo rompería la protección de `main` |
-| Checks ligados a la app GitHub Actions (`app_id` 15368) | Otra app o un token con permiso de estados no puede marcar un check como correcto |
+| Checks ligados a la app que los publica: GitHub Actions (`app_id` 15368) y, para `CodeQL`, GitHub Advanced Security (`app_id` 57789) | Otra app o un token con permiso de estados no puede marcar un check como correcto |
 | Rama al día antes del merge (`strict`) | Lo que se mergea es lo que se probó contra el `main` actual |
 
 Validado con actionlint y con zizmor en modo pedantic. zizmor solo deja avisos informativos: jobs sin `name:`, a propósito, y permisos sin comentario.
@@ -123,6 +123,7 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 - Con la etiqueta `breaking-change`, informa y no falla. El workflow escucha `labeled` y `unlabeled` para volver a evaluar. Antes de la 1.0.0 un cambio incompatible se admite así, con su nota en la release ([guía de API](../api/api-guidelines.md#12-openapi)).
 - `.github/tools/oasdiff/severity-levels.txt` sube a `ERR` dos cambios que oasdiff trata como informativos: quitar una propiedad opcional de una respuesta (`response-optional-property-removed`) y volverla de solo escritura (`response-optional-property-became-write-only`). springdoc no marca como obligatorios los campos de las respuestas, así que sin esto quitar uno no hacía fallar la comparación.
 - oasdiff corre en local, en una imagen sin red (`--network none`). No sube nada a oasdiff.com.
+- Como todo check de un `pull_request`, el workflow, el Dockerfile y `severity-levels.txt` se leen del propio PR: un PR que los cambia puede debilitar su propia comparación. Se ve en el diff de la revisión, igual que un cambio en `ci.yml`.
 
 **ZAP** (`contents: read`, sin secretos del repositorio):
 
@@ -130,7 +131,7 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 - `compose.zap.yml` sube el access token a 60 minutos, los rate limits a valores altos (con los de serie, ZAP recibe `429` en el registro y en el login) y apaga el motor y el worker de entregas: lo que el escaneo crea (monitores, canales de webhook) no genera tráfico saliente. Solo vale para una base desechable.
 - [`scripts/zap-auth.sh`](../../scripts/zap-auth.sh) registra un usuario con un email único, lee el email de verificación en la API de Mailpit, lo verifica e inicia sesión. El token se enmascara (`::add-mask::`) y solo vive en el paso que lo usa.
 - `zap-api-scan.py` recorre `/v3/api-docs`, la especificación que sirve la aplicación levantada, con las reglas de [`.zap/rules.tsv`](../../.zap/rules.tsv) y `-I` (los avisos no hacen fallar al propio script). Es la misma que `docs/api/openapi.json`, porque `OpenApiSpecIT` lo garantiza, y así el escaneo no depende de que el fichero esté al día.
-- El job falla si ZAP importa menos URLs que rutas tiene la especificación (un fallo al leerla deja el escaneo casi vacío y en verde) o si hay alertas de riesgo alto (`riskcode` 3). Los medios y bajos se revisan en el informe. Sube los informes y `zap.log` como artefacto.
+- El job falla si ZAP importa menos URLs que rutas tiene la especificación (un fallo al leerla deja el escaneo casi vacío y en verde), si al terminar el token del escaneo ya no vale (`GET /api/v1/me` distinto de `200`: el escaneo habría seguido sin sesión) o si hay alertas de riesgo alto (`riskcode` 3). Los medios y bajos se revisan en el informe. Sube los informes y `zap.log` como artefacto.
 - **Primer escaneo (2026-12-14):** 61 URLs importadas para 42 rutas, reglas activas, 0 altos y 0 medios. Tres avisos de riesgo bajo, corregidos en OW-042: un `500` con un parámetro de query sin nombre, un `500` al pedir `/error` directamente y la falta de `Cross-Origin-Resource-Policy`.
 
 **Imágenes de ZAP y oasdiff por digest, no sus acciones de GitHub.** Decisión de Ricardo del 2026-12-14, que cambia lo que pedía el backlog (`zaproxy/action-api-scan`):

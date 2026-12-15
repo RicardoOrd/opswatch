@@ -63,6 +63,13 @@ jobs:
             opswatch-zap \
             zap-api-scan.py -t http://localhost:8080/v3/api-docs -f openapi \
               -c rules.tsv -I -J report.json -r report.html -w report.md 2>&1 | tee zap-out/zap.log
+          # Si el escaneo dejó sin valer el token (una cuenta borrada o deshabilitada por lo que probó ZAP), el resto
+          # corrió como anónimo y el verde no diría nada de los endpoints autenticados
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" http://localhost:8080/api/v1/me)
+          if [[ ${status} != 200 ]]; then
+            echo "::error::Al terminar el escaneo, GET /api/v1/me con el token de ZAP dio ${status}: el escaneo pudo correr sin sesión"
+            exit 1
+          fi
       # Sin esto, un fallo al leer la especificación deja a ZAP con unas pocas URLs y el job en verde sin haber escaneado
       # la API (pasó con un parámetro sin schema: 3 URLs de 42 rutas). ZAP imprime por stderr, tal cual:
       #   2026-12-14 23:15:25,038 Number of Imported URLs: 59
