@@ -53,9 +53,12 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Límite de concurrencia por host de destino en el motor: 10 checks en vuelo por host y por instancia, con el resto aplazado 5 s dentro de la transacción del claim, y gauge y aviso de concentración de monitores por host (OW-041, v0.5.0 en curso) | **Implemented** |
 | Reintento de las publicaciones de eventos: las fallidas se reenvían con esperas crecientes bajo un lock entre instancias, y las que llevan más de 5 minutos en vuelo pasan a fallidas para reintentarse; un arranque ya no reenvía nada (OW-037 y OW-048, v0.5.0 en curso) | **Implemented** |
 | Los filtros de fecha `from` y `to` de checks, incidentes y audit log admiten los años 1 a 9999; fuera de ese rango responden `400 invalid-parameter` en lugar de `500` (OW-050, v0.5.0 en curso) | **Implemented** |
+| CodeQL en cada PR (Java, `security-extended`, con un modelo propio de `JdbcClient`) y escaneo autenticado de la API con ZAP en CI contra la aplicación levantada con Compose, sin hallazgos altos ni medios en el primer escaneo (OW-042, v0.5.0 en curso) | **Implemented** |
+| La especificación OpenAPI versionada en `docs/api/openapi.json`, que un test mantiene igual a la que sirve la aplicación, y su comparación con la rama base del PR: un cambio incompatible falla salvo con la etiqueta `breaking-change` (OW-042, v0.5.0 en curso) | **Implemented** |
+| Threat model revisado entero: las 43 amenazas de las fases 0 a 5, cada una con el test o la configuración que prueba su control (OW-042, v0.5.0 en curso) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** el milestone [v0.5.0 — Endurecimiento de seguridad](https://github.com/RicardoOrd/opswatch/milestone/6), refinado contra lo que dejó construido la v0.4.0. Solo le falta OW-042: CodeQL, ZAP, comparación del OpenAPI en CI y revisión del threat model. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** la v0.5.0 — Endurecimiento de seguridad está completa (el [milestone](https://github.com/RicardoOrd/opswatch/milestone/6), con OW-042 incluida) y falta publicar la release. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
@@ -90,7 +93,7 @@ Cada monitor hace algo como `GET https://api.example.com/health` cada 60 segundo
 | Incidentes automáticos con reconocimiento (acknowledge) y resolución | **Implemented** | 4 |
 | Notificaciones por email y por webhook firmado con HMAC | **Implemented** | 4 |
 | Verificación de email, reset de contraseña, invitaciones, audit log y rate limiting de toda la API | **Implemented** | 5 |
-| CodeQL, escaneo de la API con ZAP y comparación del OpenAPI en CI | Planned | 5 |
+| CodeQL, escaneo de la API con ZAP y comparación del OpenAPI en CI | **Implemented** | 5 |
 | Despliegue público en un VPS con CI/CD | Planned | 6 |
 | Métricas en Prometheus, dashboards en Grafana y benchmarks reproducibles | Planned | 7 |
 | Actualizaciones en tiempo real y páginas de estado públicas | Planned | 8 |

@@ -1,16 +1,21 @@
 package io.github.ricardoord.opswatch.shared.web;
 
 import io.github.ricardoord.opswatch.shared.security.CurrentUser;
+import io.swagger.v3.oas.annotations.OpenAPIDefinition;
 import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+import io.swagger.v3.oas.annotations.info.Info;
 import io.swagger.v3.oas.annotations.security.SecurityScheme;
+import io.swagger.v3.oas.annotations.servers.Server;
 import org.springdoc.core.utils.SpringDocUtils;
 import org.springframework.context.annotation.Configuration;
 
 /**
  * API-wide OpenAPI settings. Endpoints that need an access token declare {@code @SecurityRequirement(name = BEARER)},
- * so Swagger UI can send it.
+ * so Swagger UI can send it. The title, version and server are fixed so that the specification does not depend on the
+ * request that asks for it: {@code docs/api/openapi.json} is generated from it and compared by OpenApiSpecIT.
  */
 @Configuration(proxyBeanMethods = false)
+@OpenAPIDefinition(info = @Info(title = "OpsWatch API", version = "v1"), servers = @Server(url = "/"))
 @SecurityScheme(
         name = OpenApiConfiguration.BEARER,
         type = SecuritySchemeType.HTTP,

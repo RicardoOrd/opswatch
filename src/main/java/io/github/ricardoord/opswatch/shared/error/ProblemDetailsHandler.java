@@ -102,6 +102,19 @@ public class ProblemDetailsHandler extends ResponseEntityExceptionHandler {
                 ProblemCode.ACCESS_DENIED, "You are not allowed to perform this action.", request.getRequestURI()));
     }
 
+    /**
+     * Tomcat parses the query on the first {@code getParameter} and throws this, an {@code IllegalStateException}, when
+     * it finds a parameter it rejects, for example one with no name ({@code ?page=0&=}). It is the client's request that
+     * is wrong, not the server: it must not be an {@code ERROR} in the log or a 500.
+     */
+    @ExceptionHandler(org.apache.tomcat.util.http.InvalidParameterException.class)
+    ResponseEntity<ProblemDetail> handleUnreadableParameters(HttpServletRequest request) {
+        return respond(problems.create(
+                ProblemCode.INVALID_PARAMETER,
+                "The request has a query or form parameter that cannot be read.",
+                request.getRequestURI()));
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<ProblemDetail> handleUnexpected(Exception ex, HttpServletRequest request) {
         log.error("Unexpected error handling {} {}", request.getMethod(), request.getRequestURI(), ex);

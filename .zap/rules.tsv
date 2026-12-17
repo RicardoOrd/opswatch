@@ -1,0 +1,7 @@
+# Reglas de zap-api-scan.py (-c rules.tsv): id de la regla, TAB, IGNORE | INFO | WARN | FAIL, TAB, comentario.
+# Sin reglas: todas valen lo que dice ZAP por defecto. El job zap solo falla con hallazgos de riesgo alto
+# (.github/workflows/zap.yml); los medios y bajos se revisan en el informe.
+#
+# Cada regla ignorada lleva su motivo y la fecha del informe donde salió:
+#
+#   10020	IGNORE	(Anti-clickjacking Header) motivo, run del AAAA-MM-DD
