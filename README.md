@@ -10,7 +10,7 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 
 ## Estado actual
 
-**v0.4.0 publicada** (Incidentes y notificaciones): sobre el motor de la v0.3.0, cada caída abre un incidente y cada recuperación lo resuelve, con un solo incidente activo por monitor garantizado por la base de datos. Los incidentes se consultan y se reconocen por la API, con su timeline. Cada apertura y cada resolución se avisan por email y por webhooks firmados con HMAC, con entregas que sobreviven a un reinicio y se reintentan con backoff. Todavía no hay despliegue: el endurecimiento de seguridad llega con la v0.5.0 y el despliegue con la v1.0.0.
+**v0.5.0 publicada** (Endurecimiento de seguridad): sobre los incidentes y notificaciones de la v0.4.0, una cuenta no inicia sesión hasta verificar su email, y ni el registro ni el reset de contraseña revelan si un email existe. Los miembros entran por invitación, y un destinatario externo de un canal de email no recibe avisos hasta confirmar su dirección y puede darse de baja desde el propio email. Las acciones sensibles quedan en un audit log; la API limita las peticiones por usuario y el motor, los checks en vuelo por host de destino. En CI se suman CodeQL, un escaneo autenticado con ZAP y la comparación de la especificación OpenAPI, y el threat model está revisado entero. Todavía no hay despliegue: llega con la v1.0.0.
 
 | Qué | Estado |
 |---|---|
@@ -58,7 +58,7 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Threat model revisado entero: las 43 amenazas de las fases 0 a 5, cada una con el test o la configuración que prueba su control (OW-042, v0.5.0 en curso) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** la v0.5.0 — Endurecimiento de seguridad está completa (el [milestone](https://github.com/RicardoOrd/opswatch/milestone/6), con OW-042 incluida) y falta publicar la release. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** refinar el milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7) contra lo que dejó construido la v0.5.0: despliegue, CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
