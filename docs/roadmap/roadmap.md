@@ -1,6 +1,6 @@
 # Roadmap
 
-Estado: diseño inicial · Última revisión: 2026-12-17
+Estado: diseño inicial · Última revisión: 2026-12-18
 
 Sin fechas: es un proyecto personal y el ritmo es variable. El orden y los criterios de salida sí son firmes. Cada fase cumple la [Definition of Done global](definition-of-done.md) además de la suya.
 
@@ -8,9 +8,9 @@ Sin fechas: es un proyecto personal y el ritmo es variable. El orden y los crite
 
 | | |
 |---|---|
-| **Ahora** | **Refinar la v1.0.0 — V1 desplegada** ([Fase 6](#fase-6-despliegue-y-cd--100-v1)) contra lo que dejó construido la v0.5.0: sus issues se crean en ese refinamiento ([backlog](backlog.md#v100--v1-desplegada)). Antes hay que decidir el hosting y el proveedor de email |
+| **Ahora** | **Refinar la v1.0.0 — V1 desplegada** contra lo que dejó construido la v0.5.0, empezando por el [frontend](#frontend-antes-del-despliegue) (ADR del stack y pantallas de la primera entrega): sus issues se crean en ese refinamiento ([backlog](backlog.md#v100--v1-desplegada)) |
 | **Hecho** | v0.5.0 — Endurecimiento de seguridad, publicada el 2026-12-17 (release #156). v0.4.0 — Incidentes y notificaciones, publicada el 2026-10-12 (release #102). v0.3.0 — Motor de monitoreo, publicada el 2026-10-05 (release #90). v0.2.0 — Proyectos y monitores, publicada el 2026-10-03 (release #79). v0.1.0 — Identity y organizaciones, publicada el 2026-09-29 (release #69). Sprint 0 cerrado el 2026-09-28 |
-| **Orden** | Se fija al refinar la v1.0.0 |
+| **Orden** | Frontend, y después el [despliegue](#fase-6-despliegue-y-cd--100-v1) (Fase 6), que ya lo incluye. El hosting y el proveedor de email se deciden antes de la Fase 6 |
 | **Fuera de foco** | Todo lo de V2 a V5 (Redis, broker, microservicios, tiempo real). Vive en este roadmap y en los ADR propuestos, no en issues |
 
 ## Milestones
@@ -25,7 +25,7 @@ Cada fase de V1 es un milestone de GitHub. Los milestones `vX.Y.Z` terminan en u
 | v0.3.0 — Motor de monitoreo | 3 | Checks reales, correctos y medibles | Ídem, Fase 3 | Un destino que cae pasa a `DOWN` tras 3 checks, con métricas en `/actuator/prometheus` |
 | v0.4.0 — Incidentes y notificaciones | 4 | Incidentes y avisos fiables | Ídem, Fase 4 | Una caída de 10 min = un incidente, un email de apertura y uno de resolución |
 | v0.5.0 — Endurecimiento de seguridad | 5 | Cerrar los riesgos aceptados de forma temporal | Ídem, Fase 5 | Registro sin enumeración, invitaciones y audit log |
-| v1.0.0 — V1 desplegada | 6 | V1 pública y recuperable | Ídem, Fase 6 | URL pública con TLS, despliegue por tag y restauración probada |
+| v1.0.0 — V1 desplegada | Frontend y 6 | V1 con interfaz web, pública y recuperable | Ídem, el frontend y la Fase 6 | URL pública con TLS que sirve la interfaz y la API, despliegue por tag y restauración probada |
 
 Las fases 7 a 12 no tienen milestones todavía: se crean cuando la fase anterior se cierra y, en las condicionadas, solo si su disparador se cumple.
 
@@ -34,7 +34,7 @@ Las fases 7 a 12 no tienen milestones todavía: se crean cuando la fase anterior
 ```mermaid
 flowchart LR
     subgraph V1["V1: monolito modular"]
-        P0["0 Fundaciones"] --> P1["1 Identity y<br/>organizaciones"] --> P2["2 Proyectos y<br/>monitores"] --> P3["3 Motor de<br/>monitoreo"] --> P4["4 Incidentes y<br/>notificaciones"] --> P5["5 Endurecimiento"] --> P6["6 Despliegue y CD<br/>1.0.0"]
+        P0["0 Fundaciones"] --> P1["1 Identity y<br/>organizaciones"] --> P2["2 Proyectos y<br/>monitores"] --> P3["3 Motor de<br/>monitoreo"] --> P4["4 Incidentes y<br/>notificaciones"] --> P5["5 Endurecimiento"] --> FE["Frontend"] --> P6["6 Despliegue y CD<br/>1.0.0"]
     end
     subgraph V2["V2: medir y escalar"]
         P7["7 Observabilidad<br/>y benchmarks"] --> P8["8 Tiempo real y<br/>páginas de estado"] --> P9["9 Escalado por<br/>evidencia"]
@@ -42,7 +42,7 @@ flowchart LR
     subgraph Cond["V3–V5: condicionadas a datos"]
         P10["10 Extracción de<br/>Monitoring"] --> P11["11 Broker de<br/>eventos"] --> P12["12 Notifications<br/>y Analytics"]
     end
-    P6 --> FE["Frontend<br/>(tras 1.0.0)"] --> P7
+    P6 --> P7
     P9 -. "solo si C1–C4" .-> P10
 ```
 
@@ -156,28 +156,35 @@ flowchart LR
 - **Riesgos:** el alcance se alarga ("un control más"). Mitigación: la lista cerrada de esta fase; lo demás va al backlog.
 - **Documentación:** threat model revisado, arquitectura de seguridad actualizada.
 
+## Frontend, antes del despliegue
+
+Decidido por Ricardo el 2026-12-18: la interfaz web se hace antes de la Fase 6 y dentro de la v1.0.0. Sustituye a la decisión del 2026-12-14, que la ponía tras la 1.0.0 (PR #147). Motivos:
+
+- La 1.0.0 congela la API `v1` ([versionado](../development/versioning.md)): desde ahí, un cambio incompatible exige `/api/v2`. El frontend es el primer cliente real de la API, y lo que pida cambiar se hace antes de la 1.0.0, cuando cuesta una nota en la release (con la etiqueta `breaking-change` si es incompatible) y no una `v2`.
+- El despliegue se diseña una vez. La interfaz se sirve desde el mismo sitio que la API, y eso afecta a las rutas de Caddy, a la CSP (hoy `default-src 'none'`, solo para la API), al build y a los smoke tests.
+- El motivo de la decisión del 2026-12-14 sigue cubierto: la demo visual llega con la URL pública.
+
+Costo aceptado: la URL pública llega más tarde.
+
+- **Antes de empezar:** un ADR con el stack ([decisiones abiertas](../architecture/open-decisions.md)) y las pantallas de la primera entrega.
+- **Dependencias:** Fase 5. Corre en local contra la API.
+- **Restricción:** se sirve desde el mismo sitio que la API, por la cookie `SameSite=Strict` del refresh token ([ADR-004](../adr/ADR-004-security-strategy.md)).
+- **Fuera de esta etapa:** el tiempo real y las páginas de estado, que siguen en la Fase 8.
+
 ## Fase 6: Despliegue y CD → **1.0.0 (V1)**
 
 - **Objetivo:** V1 pública, desplegada y recuperable.
-- **Funcionalidades:** VPS con Caddy y TLS; staging y producción; workflow de release (staging automático, producción con aprobación); copias de seguridad cifradas; firewall de salida (capa 6 de SSRF); monitor externo del propio OpsWatch; SBOM; la versión en `/actuator/info` (`build-info` del plugin de Spring Boot), que los smoke tests comparan con el tag desplegado.
-- **Dependencias:** Fase 5. Decisión del proveedor de hosting ([decisiones abiertas](../architecture/open-decisions.md)).
+- **Funcionalidades:** VPS con Caddy y TLS, que sirve el frontend desde el mismo sitio que la API; staging y producción; workflow de release (staging automático, producción con aprobación); copias de seguridad cifradas; firewall de salida (capa 6 de SSRF); monitor externo del propio OpsWatch; SBOM; la versión en `/actuator/info` (`build-info` del plugin de Spring Boot), que los smoke tests comparan con el tag desplegado.
+- **Dependencias:** el frontend, además de la Fase 5. Decisión del proveedor de hosting ([decisiones abiertas](../architecture/open-decisions.md)).
 - **Definition of Done:** despliegue reproducible con un tag; rollback probado; **restauración de una copia de seguridad probada**; runbook de operación en `docs/devops/`. El runbook genera las claves JWT y de cifrado en el propio servidor, distintas en `staging` y en `production`, y nunca las copia de `secrets/` de una máquina de desarrollo. Sustituye a una comprobación de huellas de claves de desarrollo que no tiene sentido ([entornos](../devops/environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo)).
 - **Criterios de aceptación:**
   - Un tag `v1.0.0` termina en producción sin pasos manuales salvo la aprobación.
   - Redesplegar `v0.9.x` (rollback) funciona con el esquema de `v1.0.0`.
   - Desde el contenedor de la aplicación no se alcanza `169.254.169.254`, aunque se salte la aplicación (se prueba con `wget` desde dentro).
   - `https://…` con una calificación A en un test de TLS público.
-- **Tests:** E2E smoke contra staging y producción en cada despliegue.
+- **Tests:** E2E smoke contra staging y producción en cada despliegue, que también cubren el frontend.
 - **Riesgos:** configuración de producción distinta de la probada. Mitigación: staging casi idéntico y salvaguardas de arranque.
 - **Documentación:** runbook, README con la URL de la demo, nota del proyecto en el vault.
-
-## Frontend, tras la 1.0.0
-
-Decidido por Ricardo el 2026-12-14: la interfaz web empieza en cuanto la v1.0.0 esté desplegada, antes de la Fase 7. El portafolio necesita una demo visual, y sin despliegue no hay dónde enseñarla.
-
-- **Antes de empezar:** un ADR con el stack ([decisiones abiertas](../architecture/open-decisions.md)) y las pantallas de la primera entrega.
-- **Restricción:** se sirve desde el mismo sitio que la API, por la cookie `SameSite=Strict` del refresh token ([ADR-004](../adr/ADR-004-security-strategy.md)).
-- **Fuera de esta etapa:** el tiempo real y las páginas de estado, que siguen en la Fase 8.
 
 ## Fase 7: Observabilidad y benchmarks base (V2)
 
@@ -193,7 +200,7 @@ Decidido por Ricardo el 2026-12-14: la interfaz web empieza en cuanto la v1.0.0 
 ## Fase 8: Tiempo real y páginas de estado (V2)
 
 - **Objetivo:** las funcionalidades visibles que faltan para un producto de monitoreo completo.
-- **Funcionalidades:** stream de eventos de estado e incidentes por organización o proyecto ([ADR-013](../adr/ADR-013-realtime-transport.md)); páginas de estado públicas (`StatusPage`, `StatusPageComponent`); ventanas de mantenimiento; sus pantallas en el frontend, que ya existe desde la etapa [Frontend, tras la 1.0.0](#frontend-tras-la-100).
+- **Funcionalidades:** stream de eventos de estado e incidentes por organización o proyecto ([ADR-013](../adr/ADR-013-realtime-transport.md)); páginas de estado públicas (`StatusPage`, `StatusPageComponent`); ventanas de mantenimiento; sus pantallas en el frontend, que ya existe desde la etapa [Frontend, antes del despliegue](#frontend-antes-del-despliegue).
 - **Dependencias:** Fase 7 (para medir el costo del tiempo real).
 - **Definition of Done:** un usuario ve el cambio de estado de un monitor sin recargar; una página de estado pública no filtra nada privado (test).
 - **Criterios de aceptación:** latencia desde la transición hasta la notificación en el cliente < 2 s; la página de estado carga sin autenticación con cache y rate limit.

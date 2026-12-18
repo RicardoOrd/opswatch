@@ -249,8 +249,8 @@ Tres riesgos guían el diseño:
 | 3 | Motor de monitoreo | 0.3.0 |
 | 4 | Incidentes y notificaciones | 0.4.0 |
 | 5 | Endurecimiento de seguridad | 0.5.0 |
+| — | Frontend web, con un ADR para el stack | **1.0.0 (V1)** |
 | 6 | Despliegue y CD | **1.0.0 (V1)** |
-| — | Frontend web, con un ADR para el stack | Tras la 1.0.0 |
 | 7 | Observabilidad y benchmarks base | V2 |
 | 8 | Tiempo real y páginas de estado | V2 |
 | 9 | Escalado basado en evidencia | V2 |
@@ -306,7 +306,7 @@ El índice completo, con un orden de lectura sugerido, está en [docs/README.md]
 
 ## Capturas
 
-Pendientes. Se añadirán cuando existan dashboards (Fase 7) o interfaz (tras la 1.0.0).
+Pendientes. Se añadirán cuando existan dashboards (Fase 7) o interfaz (antes de la 1.0.0).
 
 ## Licencia
 

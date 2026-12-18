@@ -1,6 +1,6 @@
 # Versionado
 
-Estado: diseño inicial · Última revisión: 2026-12-17
+Estado: diseño inicial · Última revisión: 2026-12-18
 
 ## Aplicación: Semantic Versioning
 
@@ -22,10 +22,11 @@ Estado: diseño inicial · Última revisión: 2026-12-17
 | 0.3.0 | Fase 3: motor de monitoreo | v0.3.0 — Motor de monitoreo |
 | 0.4.0 | Fase 4: incidentes y notificaciones | v0.4.0 — Incidentes y notificaciones |
 | 0.5.0 | Fase 5: endurecimiento de seguridad | v0.5.0 — Endurecimiento de seguridad |
-| **1.0.0** | Fase 6: V1 desplegada. A partir de aquí, la API `v1` es estable | v1.0.0 — V1 desplegada |
+| **1.0.0** | Frontend web y Fase 6: V1 desplegada. A partir de aquí, la API `v1` es estable | v1.0.0 — V1 desplegada |
 
 - La versión se expone en el User-Agent del motor. `/actuator/info` todavía no la da: el `build-info` del plugin de Spring Boot llega en la Fase 6, donde lo comprueban los smoke tests.
 - **Versión del pom:** el commit que recibe el tag lleva `X.Y.Z`, y justo después `main` pasa a la versión del siguiente milestone con `-SNAPSHOT`. Suele ser la siguiente minor (`X.(Y+1).0-SNAPSHOT`); tras la 0.5.0 fue `1.0.0-SNAPSHOT`, porque el siguiente milestone es la v1.0.0. Así el jar y la imagen de un tag se identifican con su versión, y un build de `main` entre releases no se confunde con uno publicado. Se aplica desde la 0.3.0: las releases 0.1.0 y 0.2.0 se publicaron con el pom en `0.1.0-SNAPSHOT`.
+- **Frontend:** no publica versión propia: entre la 0.5.0 y la 1.0.0 no hay minor intermedia. Un cambio incompatible de la API que pida el frontend lleva la etiqueta `breaking-change` y se anota en la release 1.0.0.
 - Correcciones sobre una versión publicada, si hacen falta: `0.N.1`, `0.N.2`… sin milestone propio.
 
 ### Proceso de release

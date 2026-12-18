@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: refinar la v1.0.0 — V1 desplegada** contra lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). Sus issues se crean en ese refinamiento ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: refinar la v1.0.0 — V1 desplegada** contra lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156), empezando por el frontend. Sus issues se crean en ese refinamiento ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -60,7 +60,7 @@ Cada fase del roadmap es un milestone. Cerrar un milestone de versión = publica
 | v0.3.0 — Motor de monitoreo | OW-024 a OW-030 | Checks reales, historial, uptime y métricas, sin duplicados con varias instancias |
 | v0.4.0 — Incidentes y notificaciones | OW-032, OW-033, OW-035, OW-036, OW-043 | Una caída = un incidente, un aviso de apertura y uno de resolución |
 | v0.5.0 — Endurecimiento de seguridad | OW-037 a OW-042 y OW-046 a OW-050 | Riesgos aceptados de forma temporal cerrados |
-| v1.0.0 — V1 desplegada | Se crean al cerrar la v0.5.0 | V1 pública, recuperable y con CD |
+| v1.0.0 — V1 desplegada | Se crean al refinarla: primero el frontend, después el despliegue | V1 con interfaz web, pública, recuperable y con CD |
 
 La descripción de cada milestone en GitHub repite su objetivo y criterio de cierre del [roadmap](roadmap.md#milestones).
 
@@ -1567,4 +1567,4 @@ Huecos y contradicciones corregidos:
 
 ## v1.0.0 — V1 desplegada
 
-Sin issues todavía: se crean al cerrar la v0.5.0 a partir de la [Fase 6 del roadmap](roadmap.md#fase-6-despliegue-y-cd--100-v1). Crearlas ahora sería planificar un despliegue que depende de decisiones abiertas (hosting, proveedor de email).
+Sin issues todavía: se crean al refinar la v1.0.0, a partir del [frontend](roadmap.md#frontend-antes-del-despliegue) y de la [Fase 6 del roadmap](roadmap.md#fase-6-despliegue-y-cd--100-v1). Empiezan por el frontend (decisión del 2026-12-18): su ADR del stack y sus pantallas. Las del despliegue dependen de decisiones abiertas (hosting, proveedor de email), que se toman antes de la Fase 6.
