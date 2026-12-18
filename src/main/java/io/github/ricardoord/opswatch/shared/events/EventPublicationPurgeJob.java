@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 /**
  * Deletes the completed event publications archived more than the retention ago (docs/database/data-retention.md).
  *
- * <p>Only the archive: with {@code spring.modulith.events.completion-mode=archive}, Spring Modulith 2.1.1 runs
+ * <p>Only the archive: with {@code spring.modulith.events.completion-mode=archive}, Spring Modulith 2.2.0 runs
  * {@link CompletedEventPublications#deletePublicationsOlderThan} against {@code event_publication_archive} and only
  * for completed rows. A pending publication in {@code event_publication} is work not done yet, so nothing here
  * deletes it, however old ({@code EventPublicationPurgeJobIT} keeps checking that after every upgrade).
