@@ -44,22 +44,23 @@ import org.springframework.stereotype.Component;
  * is. The delivery is at-least-once: a listener that outlasts {@code stale-after} may finish after its publication was
  * resubmitted.
  *
- * <p>The detection of Spring Modulith ({@code spring.modulith.events.staleness.*}) is not used because it measures
- * from {@code publication_date}: it would mark {@code FAILED}, every minute and from every instance, the retries in
- * flight of an old publication, and it would log their ids at {@code INFO}. It does not coordinate the instances either,
- * and it reads every row of each state with no limit. And there is no resubmission on start
+ * <p>The detection of Spring Modulith ({@code spring.modulith.events.staleness.*}) is not used: it runs on every
+ * instance every minute, with no coordination between them or with this job, it reads every row of each state with no
+ * limit and marks them one by one, and it logs at {@code INFO} on every check even when it finds nothing. Up to 2.1.1 it
+ * also measured from {@code publication_date} and marked {@code FAILED} the retries in flight of an old publication;
+ * since 2.2 it measures from the last resubmission, as this job does. And there is no resubmission on start
  * ({@code republish-outstanding-events-on-restart} is {@code false}): a restart used to resend every pending
  * publication at once, with no wait and no limit of attempts, and invalidated the account tokens of the emails that
  * were in flight. Nothing resubmits a publication but this job.
  *
- * <p><b>Several instances.</b> What Spring Modulith 2.1.1 does with the claim, in the repository of schema v2:
+ * <p><b>Several instances.</b> What Spring Modulith 2.2.0 does with the claim, in the repository of schema v2:
  *
  * <ul>
  *   <li>{@code DefaultEventPublicationRegistry.processFailedPublications} reads the {@code FAILED} publications
  *       (oldest first, at most {@code batch-size}), applies the filter in memory and then claims each one with
  *       {@code JdbcEventPublicationRepositoryV2.markResubmitted}: {@code UPDATE ... SET status = 'RESUBMITTED',
- *       completion_attempts = completion_attempts + 1, last_resubmission_date = ? WHERE id = ? AND status !=
- *       'RESUBMITTED'}, which resubmits only if one row changed;
+ *       completion_attempts = completion_attempts + 1, last_resubmission_date = ? WHERE id = ? AND completion_date IS
+ *       NULL AND (status IS NULL OR status != 'RESUBMITTED')}, which resubmits only if one row changed;
  *   <li>that claim is atomic while the publication is {@code RESUBMITTED}: two instances cannot both claim it from that
  *       state. But the {@code WHERE} does not say {@code status = 'FAILED'}, and the read and the claim are not one
  *       step. The listener moves a claimed publication on to {@code PROCESSING} within milliseconds, and back to

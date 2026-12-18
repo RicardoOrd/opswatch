@@ -2558,7 +2558,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -2849,7 +2852,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -3452,7 +3458,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -3978,11 +3987,17 @@
                 "properties": {
                   "List-Unsubscribe": {
                     "description": "Must be One-Click, as RFC 8058 says",
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "token": {
                     "description": "The ouc_ token of the List-Unsubscribe URL",
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "type": "object"
@@ -4427,7 +4442,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -5232,7 +5250,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -5872,7 +5893,10 @@
             "name": "If-Match",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
