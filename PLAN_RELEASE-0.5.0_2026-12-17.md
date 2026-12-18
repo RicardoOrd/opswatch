@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-17
 **Decisión de negocio (Ricardo):** publicar la v0.5.0, que cierra la Fase 5 (endurecimiento de seguridad) y su milestone, para pasar a la Fase 6 (v1.0.0, V1 desplegada).
-**Estado:** aprobado el 2026-12-17; en F2
+**Estado:** terminado el 2026-12-17 (aprobado el mismo día)
 
 Decisiones tomadas:
 
@@ -74,6 +74,13 @@ Además: `CodeQL` sin alertas altas abiertas tras el triage (`gh api …/code-sc
   - Al arrancar, el job de reintento reenvió 3 publicaciones `FAILED` que otras ejecuciones dejaron en la base de Compose. Es el comportamiento de OW-048.
 - **F1, E2 (`ejecutor`):** borrador de las notas, contrastado con los PR, el catálogo de endpoints y `openapi.json`. La revisión añadió el triage de CodeQL, corrigió la frase sobre Alpine y conservó el título real del #130.
 - **Criterio 6:** el run de `zap.yml` sobre `88599a1` importó 61 URLs para 42 rutas, con `FAIL-NEW: 0`, `WARN-NEW: 0` y `PASS: 120`.
+
+### F2 y F3 (2026-12-17)
+
+- Issue de release #156. PR de cierre #157, mergeado con squash (`091e443`). Sobre ese commit, `ci`, `codeql` y `zap` en verde en `main`, y la imagen `ghcr.io/ricardoord/opswatch:sha-091e443` publicada.
+- Tag `v0.5.0` sobre `091e443` y release de GitHub publicada con las notas revisadas. Al publicarla, 0 alertas abiertas de code scanning.
+- Este PR pasa `main` a `1.0.0-SNAPSHOT` y generaliza la regla del SNAPSHOT en `versioning.md` y en la plantilla de release.
+- Después del merge: cerrar #156 y el milestone v0.5.0, y actualizar la nota del vault.
 
 ## Pendiente de decidir
 
