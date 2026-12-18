@@ -1,6 +1,6 @@
 # Visión general de la arquitectura
 
-Estado: diseño inicial · Última revisión: 2026-12-12
+Estado: diseño inicial · Última revisión: 2026-12-18
 
 ## 1. Propósito
 
@@ -13,7 +13,7 @@ El proyecto tiene dos objetivos que conviven:
 
 ## 2. Alcance de V1
 
-Entra en V1 (fases 0 a 6):
+Entra en V1 (fases 0 a 6 y el frontend):
 
 - Cuentas de usuario con email y contraseña.
 - Organizaciones con miembros y roles por organización.
@@ -23,9 +23,10 @@ Entra en V1 (fases 0 a 6):
 - Historial de checks, uptime (24 h, 7 d, 30 d) y percentiles de latencia.
 - Incidentes automáticos: se abren y se resuelven según el estado del monitor, con acknowledge manual.
 - Notificaciones por email y webhook firmado.
+- Interfaz web propia, antes del despliegue. Todavía no está implementada: el stack lo decide un ADR.
 - Despliegue en un VPS con TLS y CI/CD.
 
-No entra en V1: interfaz web propia (la API se usa desde Swagger UI o curl), tiempo real, páginas de estado públicas, ventanas de mantenimiento, checks desde varias regiones, SSO, claves de API y planes de pago. Todo eso aparece en el [roadmap](../roadmap/roadmap.md) o en las [decisiones abiertas](open-decisions.md).
+No entra en V1: tiempo real, páginas de estado públicas, ventanas de mantenimiento, checks desde varias regiones, SSO, claves de API y planes de pago. Todo eso aparece en el [roadmap](../roadmap/roadmap.md) o en las [decisiones abiertas](open-decisions.md).
 
 ## 3. Actores
 
@@ -91,7 +92,7 @@ flowchart LR
 flowchart TB
     subgraph clients["Clientes"]
         swagger["Swagger UI / curl / Postman"]
-        spa["Frontend web<br/>[fuera de V1]"]
+        spa["Frontend web<br/>[V1, sin implementar]"]
     end
 
     subgraph vps["VPS"]

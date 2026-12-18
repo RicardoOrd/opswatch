@@ -6,7 +6,7 @@ Se revisa al cerrar cada fase y cada vez que aparece una interacción externa nu
 
 ## 1. Alcance
 
-V1: la aplicación `opswatch`, PostgreSQL, el reverse proxy, las peticiones salientes (checks, webhooks, SMTP), el pipeline de CI/CD y el host de despliegue. El frontend queda fuera porque no existe en V1.
+V1: la aplicación `opswatch`, PostgreSQL, el reverse proxy, las peticiones salientes (checks, webhooks, SMTP), el pipeline de CI/CD y el host de despliegue. El frontend queda fuera porque todavía no existe, aunque entra en V1 (antes de la Fase 6): el modelo se amplía cuando se construya.
 
 ## 2. Activos
 
