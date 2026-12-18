@@ -1,0 +1,175 @@
+# Plan del frontend web de la v1.0.0 (FE)
+
+**Fecha:** 2026-12-18
+**Decisión de negocio (Ricardo):** la v1.0.0 sale con interfaz web. El frontend es el primer cliente real de la API y la pone a prueba antes de que la 1.0.0 la congele. El despliegue (Fase 6) se diseña una sola vez, con la interfaz incluida. El portafolio necesita una demo visual en la URL pública.
+**Estado:** aprobado el 2026-12-18
+
+Decisiones tomadas (todas de Ricardo, 2026-12-18):
+
+- **Orden:** el frontend va antes del despliegue y dentro del milestone v1.0.0 (#162).
+- **Stack y despliegue:** Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Detalle en [ADR-014](docs/adr/ADR-014-frontend-angular.md) (#163).
+- **Alcance:** primera entrega, el recorrido de la demo: cuenta, organizaciones y proyectos, monitores, incidentes y canales de notificación. Segunda entrega, también antes de la 1.0.0: miembros e invitaciones, audit log y perfil.
+- **Idioma:** inglés, como los emails y los errores de la API. Sin i18n.
+- **Diseño:** dirección A «Ledger», con modo oscuro (System · Light · Dark).
+  - Schibsted Grotesk e IBM Plex Mono autoalojadas (OFL) e iconos Phosphor (MIT).
+  - Papel y tinta. El color solo marca estados, y siempre con forma propia más etiqueta.
+  - Las maquetas están en `.maquetas/frontend/a-ledger/`, fuera de git. La F0 las pasa a `docs/design/`.
+- **Versiones:** Node 26.15.1 (LTS «Lithium»), Angular 22.3, `frontend-maven-plugin` 2.0.2, Playwright 1.66.1 y `openapi-typescript` 7.13.0.
+- **Huecos de la API que encontraron las maquetas:** ninguno entra en la v1.0.0. Son añadidos compatibles (un endpoint o un valor nuevo) y no necesitan llegar antes de que la 1.0.0 congele la API. Quedan anotados en la sección v1.0.0 del backlog como candidatos sin issue, para después de la 1.0.0 (no hay milestone posterior todavía, y el script de issues exige uno):
+  - serie de latencia por intervalos;
+  - `sort=severity` (hoy `sort=status` es alfabético, `endpoints-v1.md:261`);
+  - uptime de cada monitor en la lista;
+  - recuento de checks por estado.
+  - El nombre del proyecto en un incidente y el incidente activo de un monitor se resuelven en el cliente con lo que ya hay (la lista de proyectos, y el filtro `monitorId` y `status` de incidentes).
+
+Por confirmar (mientras tanto se asume lo indicado):
+
+- El job `e2e` pasa a ser un check obligatorio de `main` desde la F2. Añadirlo a la protección de la rama lo hace Ricardo.
+- Las pantallas de la segunda entrega no llevan maquetas propias: se arman con las piezas de A y se enseñan en una galería de capturas antes del merge.
+
+**Alcance:** solo `opswatch`: `frontend/` (nuevo), `pom.xml`, `Dockerfile`, `identity/security`, `application-local.yml`, CI (`.github/`) y documentación. Las referencias `archivo:línea` son de `main` al 2026-12-18 (`3e005e9`). Cada fase es una issue, una rama `feat/ow-NNN-<slug>` y un PR. Los ejecutores en paralelo trabajan en worktrees que salen de esa rama.
+
+## Arquitectura
+
+| | Hoy | Con el cambio |
+|---|---|---|
+| Rutas que no son de la API | Todo cae en la cadena de la API, que termina en `anyRequest().authenticated()` (`identity/security/SecurityConfiguration.java:94`): un `GET /` da `401` | Una cadena nueva para la interfaz, entre la de la documentación (`@Order(1)`, l. 47) y la de la API (`@Order(2)`, l. 59). Los `GET` que no son de prefijos reservados devuelven `index.html` |
+| CSP | `default-src 'none'; frame-ancestors 'none'` para todo (`API_CSP`, l. 39) | La API conserva la suya. La interfaz lleva su CSP con un nonce por petición |
+| Build | Maven sin Node | `frontend-maven-plugin` instala Node 26.15.1 y ejecuta `npm ci`, lint, tests, la comprobación de tipos y el build hacia `target/classes/static`. `-Dfrontend.skip` lo salta |
+| Imagen | La etapa de build es `eclipse-temurin:25-jdk-alpine` (`Dockerfile:5`) | La etapa de build pasa a `eclipse-temurin:25-jdk` (glibc), por digest: el Node oficial que descarga el plugin no corre en musl. La etapa de ejecución sigue en Alpine |
+| Desarrollo local | Sin interfaz. `opswatch.web.base-url` vacía en `local` (los emails van sin enlace) | `ng serve` con proxy de `/api` a `:8080`. `local` añade `http://localhost:4200` a `opswatch.security.cors.allowed-origins` y pone `opswatch.web.base-url: http://localhost:8080` |
+| CI | `build` corre `./mvnw -B verify` (`ci.yml:36`). CodeQL solo `java-kotlin` (`codeql.yml:43`). Dependabot sin `npm` | `verify` incluye el frontend; job `e2e` nuevo (F2); CodeQL con `javascript-typescript`; Dependabot `npm` en `frontend/` |
+
+**Prefijos reservados:** `/api/`, `/actuator/`, `/v3/api-docs`, `/swagger-ui`. Una ruta de la API que no existe sigue dando Problem Details en JSON, nunca `index.html`. Así una caché o un cliente no reciben HTML donde esperan JSON.
+
+**Invariantes:**
+
+- La cadena de la API no cambia y sus respuestas conservan `API_CSP`. Lo comprueba un IT.
+- `index.html` lleva `Cache-Control: no-store`, porque su nonce cambia en cada petición. Los ficheros con hash llevan un año e `immutable`.
+- El access token solo vive en memoria. Lo único que guarda el navegador es el tema (`ow-theme`).
+- Ante un `401`, el cliente hace un solo refresh y un solo reintento. Los refresh se serializan entre pestañas con `navigator.locks`, porque dos simultáneos con la misma cookie cierran la sesión (ADR-004).
+- Los tipos de la API se generan desde `docs/api/openapi.json` y nunca se editan a mano.
+
+## Contrato
+
+**Servidor → interfaz (F1).**
+
+- `GET` a cualquier ruta que no sea de un prefijo reservado ni un fichero estático: `200`, `text/html`, `index.html`. Lleva estas cabeceras:
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'nonce-<n>'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
+  - `Cache-Control: no-store`;
+  - las mismas cabeceras de seguridad que la API.
+  - `<n>`: 16 bytes aleatorios en base64, distintos en cada petición. El servidor sustituye el marcador `__CSP_NONCE__` de `<app-root ngCspNonce="__CSP_NONCE__">` por el nonce.
+- Ficheros estáticos (`*.js`, `*.css`, `*.woff2`, `*.svg`, `*.ico`): `200` con `Cache-Control: public, max-age=31536000, immutable` si el nombre lleva hash, o `no-cache` si no.
+- La CSP admite el ajuste mínimo que exija el build de Angular, por ejemplo el CSS crítico en línea. El criterio es que ninguna página registre una violación de CSP en la consola (lo comprueban las E2E).
+
+**Rutas de la interfaz que ya fija el backend** (los enlaces de los emails, con el token en el fragmento):
+
+| Ruta | Email | Entrega |
+|---|---|---|
+| `/verify-email#token=…` | Verificación de cuenta (`AccountEmails.java:33`) | 1.ª |
+| `/reset-password#token=…` | Reset de contraseña (`AccountEmails.java:34`) | 1.ª |
+| `/notification-recipients/confirm#token=…` | Confirmación de destinatario (`RecipientConfirmationEmails.java:43`) | 1.ª |
+| `/notification-recipients/unsubscribe#token=…` | Pie de baja (`UnsubscribeLinks.java:24`) | 1.ª |
+| `/invitations/accept#token=…` | Invitación (`InvitationEmails.java:38`) | 2.ª |
+
+Las cinco son públicas (sin sesión), salvo aceptar una invitación, que pide iniciar sesión con la cuenta invitada.
+
+**Interfaz → API.** Los tipos generados con `openapi-typescript` van en `frontend/src/app/api/schema.d.ts`. Las peticiones van al mismo origen. El login devuelve el access token en el cuerpo y la cookie de refresh. `refresh` y `logout` son `POST` con `Content-Type: application/json`. Los errores se muestran por su `code` de Problem Details, con `requestId` a mano para soporte.
+
+## Cambios por capa
+
+### Servidor (F1)
+
+- `identity/security/SecurityConfiguration.java:39-100` → cadena de la interfaz (`@Order` entre 1 y 2), filtro del nonce y cabeceras.
+- Nuevo controlador o manejador de la SPA en `identity/web` (o donde encaje con los límites de Modulith): sirve `index.html` con el nonce y respeta los prefijos reservados.
+- `src/test/java/.../EndpointAuthorizationMatrixIT.java:54` → filas del endpoint nuevo.
+- `src/main/resources/application-local.yml:29-32` → `cors.allowed-origins` con `http://localhost:4200` y `opswatch.web.base-url`.
+- `pom.xml:229-310` → `frontend-maven-plugin` 2.0.2 (Node 26.15.1) con las ejecuciones de §Arquitectura y la propiedad `frontend.skip`.
+- `Dockerfile:5-15` → etapa de build con glibc, `frontend/` copiado antes del `package` y caché de npm montada.
+
+### Frontend
+
+- F1, `frontend/` nuevo: espacio de trabajo de Angular 22 (componentes standalone, signals, TypeScript estricto, `@angular/build`), salida a `target/classes/static`, `proxy.conf.json`, `theme-init.js` externo, tokens de diseño de A, angular-eslint, Vitest y el script de tipos de la API con su comprobación.
+- F2: sesión (interceptor, refresh con `navigator.locks`, recuperar la sesión al cargar), shell (organización, proyecto, navegación, menú de usuario con el tema) y las páginas públicas de cuenta (login, registro, verificación, reset).
+- F3: monitores (lista con resumen, detalle con gráfico de los últimos 200 checks y estadísticas, alta y edición con los errores de la API, pausa, reanudación y borrado) y organizaciones y proyectos.
+- F4: incidentes (lista, detalle, timeline, acknowledge) y canales de notificación (email con sus destinatarios, webhook, prueba y entregas), más las dos páginas públicas de destinatarios.
+- F5: miembros e invitaciones (con `/invitations/accept`), audit log y perfil.
+
+### CI y documentación
+
+- F1:
+  - `.github/workflows/codeql.yml:43` → `javascript-typescript`;
+  - `.github/dependabot.yml` → `npm` en `/frontend`;
+  - `npm audit --audit-level=high` en el build;
+  - `docs/design/` (F0);
+  - `docs/devops/docker.md` (la etapa de build);
+  - `docs/devops/environments.md:14` (CORS de `local`);
+  - `docs/security/security-architecture.md` §6 (la CSP de la interfaz).
+- F2:
+  - job `e2e` en `ci.yml` con PostgreSQL, Mailpit, el jar y Playwright (Chromium y WebKit, este último detrás de un proxy HTTPS de prueba);
+  - `docs/testing/testing-strategy.md`;
+  - `docs/security/threat-model.md` §1 (el frontend entra en el modelo).
+- Cada fase: la entrada del backlog pasa a **Hecha**, y el README mueve a Implemented lo que ya está en `main`.
+
+## Amenaza → control
+
+| Amenaza | Control | Prueba que lo cubre |
+|---|---|---|
+| XSS por datos de la API (nota de acknowledge, nombres, URL) | Interpolación de Angular, sin `innerHTML`; CSP sin `unsafe-inline` | E2E con una nota `<img src=x onerror=alert(1)>`: se ve literal y no hay violación de CSP |
+| Robo del access token | Solo en memoria; nada en `localStorage` ni `sessionStorage` salvo `ow-theme` | Unitaria del servicio de sesión; E2E que lee el almacenamiento tras el login |
+| CSRF en `refresh` y `logout` | `SameSite=Strict`, `TrustedOrigins` y JSON obligatorio, sin cambios | ITs existentes; E2E con `ng serve` (origen 4200 en la lista) |
+| Dos pestañas refrescan a la vez y cierran la sesión | `navigator.locks` | E2E con dos páginas del mismo contexto |
+| Clickjacking | `frame-ancestors 'none'` | IT de cabeceras de `index.html` |
+| Nonce reutilizado o `index.html` cacheado | Nonce por petición y `no-store` | IT: dos `GET /` dan nonces distintos y `no-store` |
+| HTML servido en una ruta de la API | Prefijos reservados | IT: `GET /api/v1/nope` da Problem Details en JSON |
+| Redirección abierta tras el login (`returnUrl`) | Solo rutas internas relativas | Unitaria del guard de login |
+| Dependencias npm vulnerables | `npm ci` con lockfile, `npm audit`, Dependabot `npm`, CodeQL JS/TS | CI |
+| Token de un enlace de email en los logs o en el `Referer` | El token va en el fragmento, nunca llega al servidor; la página lo lee y limpia la URL | E2E de `/verify-email`: tras verificar, la URL ya no tiene fragmento |
+
+## Pruebas
+
+- **IT del servidor (F1)**, `UiSecurityIT`:
+  - `GET /` y un enlace profundo (`/monitors/x`) dan `index.html` con CSP, nonce y `no-store`;
+  - dos peticiones dan nonces distintos;
+  - un fichero con hash lleva `immutable`;
+  - `/api/v1/**` conserva `API_CSP`;
+  - `GET /api/v1/nope` da JSON;
+  - `/actuator/health` no cambia.
+  - Más las filas de la matriz de autorización.
+- **Unitarias (Vitest):**
+  - el interceptor: un refresh, un reintento, el lock y que no haya bucle si el refresh da `401`;
+  - el servicio de tema;
+  - el mapeo de Problem Details;
+  - el guard de `returnUrl`;
+  - las páginas con token en el fragmento.
+- **E2E (Playwright, F2 en adelante):**
+  - el recorrido de la demo: registro, email en Mailpit, verificación, login, organización, proyecto, monitor contra un destino de prueba local (con `opswatch.egress.allowed-private-cidrs=127.0.0.0/8`, como en la verificación de la v0.5.0), incidente y acknowledge;
+  - recargar conserva la sesión;
+  - dos pestañas;
+  - XSS de la nota;
+  - cero violaciones de CSP;
+  - axe sin violaciones graves;
+  - en Chromium y en WebKit con el viewport del iPhone 15, y los dos temas en las pantallas clave.
+- **Revisión visual:** en cada fase, una galería de capturas (claro y oscuro, escritorio e iPhone) comparada con las maquetas de A, que Ricardo ve antes del merge.
+
+## Fases
+
+| Fase | Encargo (agente → rutas) | Criterio de aceptación | Despliegue |
+|---|---|---|---|
+| F0 · Diseño en el repo (PR de docs) | `ejecutor` → `docs/design/`: tokens de A (paleta clara y oscura con contrastes, tipografía, espacios, movimiento, glifos de estado) y las capturas de referencia | Enlaces y capturas presentes; sin caracteres invisibles | Merge |
+| F1 · Base: Angular en el jar (OW-051) | `backend` → `identity/security`, controlador de la SPA, `application-local.yml`, ITs, `pom.xml`, `Dockerfile`. `frontend` → `frontend/` (base, build, tema, tipos, lint, Vitest). `ejecutor` → CI y docs | `./mvnw -B verify` en verde con el frontend; `java -jar` sirve la interfaz en `:8080`; `docker build` en verde; `UiSecurityIT` en verde | Merge; nada que desplegar |
+| F2 · Sesión, shell y cuenta (OW-052) | `frontend` → sesión, shell, tema y páginas de cuenta. `tester` → job `e2e` e infraestructura (Mailpit, proxy HTTPS para WebKit) | `verify` y `e2e` en verde en Chromium y WebKit; galería revisada | Merge |
+| F3 · Monitores, organizaciones y proyectos (OW-053) | `frontend` → páginas. `tester` → E2E de monitores | Ídem | Merge |
+| F4 · Incidentes y canales (OW-054) | `frontend` → páginas. `tester` → E2E del recorrido completo | Ídem; recorrido de la demo de punta a punta | Merge |
+| F5 · Segunda entrega (OW-055) | `frontend` → miembros e invitaciones, audit log y perfil. `tester` → E2E | Ídem | Merge. Después sigue la Fase 6 (despliegue) |
+
+Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar este plan; los cuatro huecos de la API, como candidatos sin issue. Se sincronizan con `node scripts/sync-issues.mjs --run`.
+
+## Registro
+
+<Al cerrar cada fase: PRs y commits, desvíos y decisiones nuevas. La fase siguiente arranca en sesión nueva leyendo esta sección.>
+
+## Pendiente de decidir
+
+- El job `e2e` como check obligatorio de `main` (se asume que sí desde la F2; lo activa Ricardo).
+- Hosting y proveedor de email: antes de la Fase 6, no en este plan.

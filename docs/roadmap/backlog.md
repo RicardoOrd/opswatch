@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: refinar la v1.0.0 — V1 desplegada** contra lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156), empezando por el frontend. Sus issues se crean en ese refinamiento ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). Empieza por la F0 (el diseño en `docs/design/`, un PR de documentación sin issue) y sigue con OW-051 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -60,7 +60,7 @@ Cada fase del roadmap es un milestone. Cerrar un milestone de versión = publica
 | v0.3.0 — Motor de monitoreo | OW-024 a OW-030 | Checks reales, historial, uptime y métricas, sin duplicados con varias instancias |
 | v0.4.0 — Incidentes y notificaciones | OW-032, OW-033, OW-035, OW-036, OW-043 | Una caída = un incidente, un aviso de apertura y uno de resolución |
 | v0.5.0 — Endurecimiento de seguridad | OW-037 a OW-042 y OW-046 a OW-050 | Riesgos aceptados de forma temporal cerrados |
-| v1.0.0 — V1 desplegada | Se crean al refinarla: primero el frontend, después el despliegue | V1 con interfaz web, pública, recuperable y con CD |
+| v1.0.0 — V1 desplegada | OW-051 a OW-055 (frontend); las del despliegue, al refinar la Fase 6 | V1 con interfaz web, pública, recuperable y con CD |
 
 La descripción de cada milestone en GitHub repite su objetivo y criterio de cierre del [roadmap](roadmap.md#milestones).
 
@@ -1567,4 +1567,160 @@ Huecos y contradicciones corregidos:
 
 ## v1.0.0 — V1 desplegada
 
-Sin issues todavía: se crean al refinar la v1.0.0, a partir del [frontend](roadmap.md#frontend-antes-del-despliegue) y de la [Fase 6 del roadmap](roadmap.md#fase-6-despliegue-y-cd--100-v1). Empiezan por el frontend (decisión del 2026-12-18): su ADR del stack y sus pantallas. Las del despliegue dependen de decisiones abiertas (hosting, proveedor de email), que se toman antes de la Fase 6.
+El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051. Las issues del despliegue (Fase 6) se crean al refinarla, después de decidir el hosting y el proveedor de email.
+
+### OW-051 · Base del frontend: Angular en el jar, cadena de seguridad y CSP con nonce
+`architecture` `security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** hoy la aplicación no sirve ninguna interfaz: todo lo que no es de la API cae en la cadena de la API y un `GET /` da `401`, y la CSP de toda respuesta es `default-src 'none'`. La v1.0.0 sale con interfaz web ([ADR-014](../adr/ADR-014-frontend-angular.md)) y el frontend es el primer cliente real de la API. Es la F1 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md): la arquitectura, el contrato con el servidor y los cambios por capa están en sus secciones [Arquitectura](../../PLAN_FRONTEND_2026-12-18.md#arquitectura), [Contrato](../../PLAN_FRONTEND_2026-12-18.md#contrato) y [Cambios por capa](../../PLAN_FRONTEND_2026-12-18.md#cambios-por-capa).
+- **Objective:** que `java -jar` sirva una aplicación Angular en `:8080` con una CSP con nonce por petición, sin tocar la cadena de la API ni sus cabeceras, y con el frontend dentro de `./mvnw -B verify`, de la imagen y de CI.
+- **Tasks:**
+  - **Servidor:**
+    - [ ] Una cadena de seguridad nueva para la interfaz, entre la de la documentación (`@Order(1)`) y la de la API (`@Order(2)`). Los `GET` que no son de un prefijo reservado (`/api/`, `/actuator/`, `/v3/api-docs`, `/swagger-ui`) ni un fichero estático devuelven `index.html`. Una ruta de la API que no existe sigue dando Problem Details en JSON.
+    - [ ] Filtro del nonce: 16 bytes aleatorios en base64 por petición, que sustituyen al marcador `__CSP_NONCE__` de `<app-root ngCspNonce="…">`. La CSP de la interfaz, `Cache-Control: no-store` en `index.html` y las mismas cabeceras de seguridad que la API (valores exactos en el [contrato](../../PLAN_FRONTEND_2026-12-18.md#contrato)).
+    - [ ] Ficheros con hash: `Cache-Control: public, max-age=31536000, immutable`. Sin hash: `no-cache`.
+    - [ ] Controlador o manejador de la SPA donde encaje con los límites de Spring Modulith, y las filas del endpoint nuevo en `EndpointAuthorizationMatrixIT`.
+    - [ ] `application-local.yml`: `http://localhost:4200` en `opswatch.security.cors.allowed-origins` y `opswatch.web.base-url: http://localhost:8080`.
+  - **Build e imagen:**
+    - [ ] `frontend-maven-plugin` 2.0.2 con Node 26.15.1 en `pom.xml`: `npm ci`, lint, tests, comprobación de tipos y build hacia `target/classes/static`, y la propiedad `frontend.skip`.
+    - [ ] `Dockerfile`: la etapa de build pasa a `eclipse-temurin:25-jdk` (glibc), por digest, con `frontend/` copiado antes del `package` y la caché de npm montada. La etapa de ejecución sigue en Alpine.
+  - **`frontend/`:**
+    - [ ] Espacio de trabajo de Angular 22.3: componentes standalone, signals, TypeScript estricto y `@angular/build`.
+    - [ ] `proxy.conf.json` (`/api` a `:8080`), `theme-init.js` externo (el tema en `ow-theme`, sin script en línea) y los tokens de diseño de la dirección A «Ledger» tomados de `docs/design/` (F0): fuentes autoalojadas (Schibsted Grotesk e IBM Plex Mono) e iconos Phosphor.
+    - [ ] angular-eslint, Vitest y el servicio de tema (System, Light, Dark) con su prueba.
+    - [ ] `openapi-typescript` 7.13.0: los tipos salen de `docs/api/openapi.json` hacia `frontend/src/app/api/schema.d.ts`, nunca a mano, y el build comprueba que están al día.
+  - **CI y documentación:**
+    - [ ] `codeql.yml` con `javascript-typescript`, Dependabot `npm` en `/frontend` y `npm audit --audit-level=high` en el build.
+    - [ ] `docs/devops/docker.md` (la etapa de build), `docs/devops/environments.md` (CORS de `local`) y `docs/security/security-architecture.md` §6 (la CSP de la interfaz).
+- **Acceptance Criteria:**
+  - `./mvnw -B verify` en verde con el frontend dentro, y `docker build` en verde;
+  - `java -jar target/opswatch.jar` sirve la interfaz en `:8080`, también en un enlace profundo (`/monitors/x`);
+  - `index.html` lleva la CSP con un nonce distinto en cada petición y `no-store`;
+  - las respuestas de `/api/**` conservan `API_CSP`, y `GET /api/v1/nope` da Problem Details en JSON, nunca `index.html`;
+  - la consola del navegador no registra violaciones de CSP en la página inicial.
+- **Testing:**
+  - Integración: `UiSecurityIT`: `GET /` y un enlace profundo dan `index.html` con CSP, nonce y `no-store`; dos peticiones dan nonces distintos; un fichero con hash lleva `immutable`; `/api/v1/**` conserva `API_CSP`; `GET /api/v1/nope` da JSON; `/actuator/health` no cambia. Más las filas de `EndpointAuthorizationMatrixIT`.
+  - Arquitectura: `ModularityTests` y `ArchitectureRulesTests` en verde con el controlador nuevo.
+  - Unitarias (Vitest): el servicio de tema.
+  - CI: `verify` con el frontend, `image` con la etapa de build nueva, `npm audit` y CodeQL sobre JavaScript y TypeScript.
+  - Manual: arrancar con `ng serve` y el proxy, y con el jar, y comprobar que la interfaz carga en los dos.
+- **Security considerations:** clickjacking (`frame-ancestors 'none'`), nonce reutilizado o `index.html` cacheado (nonce por petición y `no-store`), HTML servido donde un cliente espera JSON (prefijos reservados) y dependencias npm vulnerables (`npm ci` con lockfile, `npm audit`, Dependabot y CodeQL). La cadena de la API no cambia. Detalle en [Amenaza → control](../../PLAN_FRONTEND_2026-12-18.md#amenaza--control).
+- **Dependencies:** la F0 del plan (`docs/design/`, PR de documentación sin issue) y la v0.5.0.
+- **Definition of Done:** la tabla de [Amenaza → control](../../PLAN_FRONTEND_2026-12-18.md#amenaza--control) cubierta por pruebas en lo que toca a esta fase; `docker.md`, `environments.md` y `security-architecture.md` al día; el README mueve a Implemented la interfaz base; el registro de la F1 en el plan.
+
+### OW-052 · Sesión, navegación y páginas de cuenta
+`feature` `security` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F2 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md). Con la base de OW-051, falta el cliente de la sesión y las páginas públicas de cuenta, que ya fija el backend en los enlaces de sus emails (`/verify-email#token=…` y `/reset-password#token=…`). El access token solo vive en memoria y el refresh va en una cookie: dos refresh simultáneos con la misma cookie cierran la sesión ([ADR-004](../adr/ADR-004-security-strategy.md)). También trae el job `e2e`, que probará las fases siguientes.
+- **Objective:** registrarse, verificar el email, iniciar sesión, recuperar la contraseña y navegar por un shell con organización, proyecto y tema, con la sesión segura y probada de punta a punta en un navegador real.
+- **Tasks:**
+  - **Sesión:**
+    - [ ] Servicio de sesión: el access token solo en memoria (lo único que guarda el navegador es `ow-theme`) y recuperación de la sesión al cargar, con el refresh por cookie.
+    - [ ] Interceptor: ante un `401`, un solo refresh y un solo reintento, sin bucle si el refresh da `401`. Los refresh se serializan entre pestañas con `navigator.locks`.
+    - [ ] Guard de login con `returnUrl`: solo rutas internas relativas.
+    - [ ] Mapeo de Problem Details a mensajes por `code`, con el `requestId` a mano para soporte.
+  - **Shell:** organización y proyecto activos, navegación, menú de usuario con el tema (System · Light · Dark) y estados vacíos y de carga.
+  - **Páginas de cuenta:** login (con el `403 email-not-verified` y el reenvío de la verificación), registro (la respuesta es siempre `202`: el mensaje no revela si el email existía), `/verify-email` y reset de contraseña (petición y `/reset-password`). Las dos páginas con token lo leen del fragmento, limpian la URL y no lo guardan.
+  - **E2E (`tester`):**
+    - [ ] Job `e2e` en `ci.yml` con PostgreSQL, Mailpit, el jar y Playwright 1.66.1, en Chromium y en WebKit (este último detrás de un proxy HTTPS de prueba, porque WebKit descarta las cookies `Secure` en `http`).
+    - [ ] Casos: registro, email en Mailpit, verificación, login y recarga que conserva la sesión; dos pestañas; cero violaciones de CSP; axe sin violaciones graves; los dos temas en las pantallas clave; el viewport del iPhone 15.
+  - **Documentación:** `docs/testing/testing-strategy.md` (el job `e2e`) y `docs/security/threat-model.md` §1 (el frontend entra en el modelo).
+  - [ ] Galería de capturas (claro y oscuro, escritorio e iPhone) comparada con las maquetas de A, para que Ricardo la revise antes del merge.
+- **Acceptance Criteria:**
+  - `verify` y `e2e` en verde en Chromium y en WebKit;
+  - el recorrido registro, verificación, login y cierre de sesión funciona contra la aplicación real, y recargar conserva la sesión;
+  - tras el login, `localStorage` y `sessionStorage` solo contienen `ow-theme`;
+  - dos pestañas que refrescan a la vez no cierran la sesión;
+  - tras verificar el email o restablecer la contraseña, la URL ya no tiene fragmento;
+  - ninguna página registra violaciones de CSP.
+- **Testing:**
+  - Unitarias (Vitest): el interceptor (un refresh, un reintento, el lock y sin bucle ante un `401` del refresh), el guard de `returnUrl`, el mapeo de Problem Details, el servicio de sesión y las páginas con token en el fragmento.
+  - E2E (Playwright): los casos de arriba, con Mailpit para leer los emails.
+  - Seguridad: E2E que lee el almacenamiento tras el login y E2E con `ng serve` (origen 4200 en la lista de CORS), para el CSRF de `refresh` y `logout`.
+  - Manual: la revisión visual de la galería.
+- **Security considerations:** robo del access token (solo en memoria), CSRF en `refresh` y `logout` (`SameSite=Strict`, orígenes de confianza y JSON obligatorio, sin cambios), dos pestañas que cierran la sesión (`navigator.locks`), redirección abierta tras el login (`returnUrl`) y token de un enlace de email en los logs o en el `Referer` (va en el fragmento). Detalle en [Amenaza → control](../../PLAN_FRONTEND_2026-12-18.md#amenaza--control).
+- **Dependencies:** OW-051.
+- **Definition of Done:** `testing-strategy.md` y `threat-model.md` §1 al día; la galería revisada por Ricardo. El job `e2e` pasa a ser un check obligatorio de `main` desde esta fase: añadirlo a la protección de la rama lo hace Ricardo (pendiente de confirmar en el plan). El README mueve a Implemented lo que ya está en `main`; el registro de la F2 en el plan.
+
+### OW-053 · Pantallas de monitores, organizaciones y proyectos
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F3 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), la primera mitad del recorrido de la demo. Con la sesión y el shell de OW-052, faltan las pantallas de lo que se vigila. Los tipos salen de `docs/api/openapi.json`.
+- **Objective:** crear y gestionar organizaciones, proyectos y monitores desde la interfaz, y ver el estado y el historial de cada monitor.
+- **Tasks:**
+  - [ ] Organizaciones y proyectos: lista, alta, edición y borrado, y el cambio de organización y de proyecto activos del shell.
+  - [ ] Monitores: lista con su resumen de estado; detalle con el gráfico de los últimos 200 checks y las estadísticas; alta y edición, que muestran los errores de la API por campo (incluida la política SSRF); pausa, reanudación y borrado con confirmación.
+  - [ ] Estados vacíos, de carga y de error en cada pantalla, y los permisos por rol: un `VIEWER` no ve acciones que daría `403`.
+  - [ ] E2E de monitores (`tester`): un monitor contra un destino de prueba local, con `opswatch.egress.allowed-private-cidrs=127.0.0.0/8` como en la verificación de la v0.5.0.
+  - [ ] Galería de capturas comparada con las maquetas de A.
+- **Acceptance Criteria:**
+  - desde la interfaz se crea una organización, un proyecto y un monitor que acaba con sus checks en el detalle;
+  - una URL rechazada por la política SSRF muestra el error de la API en el campo;
+  - pausar, reanudar y borrar un monitor se reflejan en la lista;
+  - `verify` y `e2e` en verde en Chromium y en WebKit.
+- **Testing:**
+  - Unitarias (Vitest): el cálculo y el formato del gráfico y de las estadísticas, y la traducción de errores de la API a campos del formulario.
+  - E2E (Playwright): alta, edición, pausa, reanudación y borrado de un monitor, y los dos temas en el detalle.
+  - Manual: la galería de capturas (claro y oscuro, escritorio e iPhone).
+- **Security considerations:** XSS por datos de la API (nombres de organizaciones, proyectos y monitores, y URL): interpolación de Angular, sin `innerHTML`, con la CSP de OW-051. La interfaz no sustituye a la API: la autorización se sigue aplicando en el servidor.
+- **Dependencies:** OW-052.
+- **Definition of Done:** el README mueve a Implemented lo que ya está en `main`; el registro de la F3 en el plan; la galería revisada por Ricardo.
+
+### OW-054 · Pantallas de incidentes y canales de notificación
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F4 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), la segunda mitad del recorrido de la demo. Los huecos que encontraron las maquetas no entran en la v1.0.0: el nombre del proyecto de un incidente y el incidente activo de un monitor se resuelven en el cliente con lo que ya devuelve la API (la lista de proyectos, y los filtros `monitorId` y `status` de los incidentes). Los enlaces de los emails a los destinatarios, con el token en el fragmento, necesitan sus dos páginas públicas.
+- **Objective:** ver y atender los incidentes, y configurar y probar los canales de aviso, hasta cerrar el recorrido de la demo de punta a punta.
+- **Tasks:**
+  - [ ] Incidentes: lista con filtros, detalle con su timeline y acknowledge con nota.
+  - [ ] Canales: email con sus destinatarios (confirmados, pendientes y dados de baja) y reenvío de las confirmaciones, webhook, prueba del canal y entregas. Sin guardar secretos en el cliente.
+  - [ ] Páginas públicas de destinatarios, sin sesión: `/notification-recipients/confirm` y `/notification-recipients/unsubscribe`, que leen el token del fragmento y limpian la URL.
+  - [ ] E2E del recorrido completo (`tester`): registro, email en Mailpit, verificación, login, organización, proyecto, monitor contra un destino local que cae, incidente y acknowledge.
+  - [ ] Galería de capturas comparada con las maquetas de A.
+- **Acceptance Criteria:**
+  - el recorrido de la demo funciona de punta a punta en el E2E;
+  - una nota de acknowledge como `<img src=x onerror=alert(1)>` se ve literal, sin ejecutarse y sin violación de CSP;
+  - un destinatario confirma su dirección y se da de baja desde las dos páginas públicas, sin sesión;
+  - `verify` y `e2e` en verde en Chromium y en WebKit.
+- **Testing:**
+  - Unitarias (Vitest): las páginas públicas con el token en el fragmento y la resolución en el cliente del proyecto de un incidente y del incidente activo de un monitor.
+  - E2E (Playwright): el recorrido completo, el XSS de la nota, los canales, con Mailpit para el email de confirmación, y axe y los dos temas en las pantallas clave.
+  - Manual: la galería de capturas.
+- **Security considerations:** XSS por datos de la API (la nota de acknowledge, los nombres y la URL de un webhook), la misma garantía que en OW-053 pero ahora con texto libre del usuario. Un token de destinatario en un enlace de email va en el fragmento y la página lo limpia. Detalle en [Amenaza → control](../../PLAN_FRONTEND_2026-12-18.md#amenaza--control).
+- **Dependencies:** OW-053.
+- **Definition of Done:** el README mueve a Implemented lo que ya está en `main`; el registro de la F4 en el plan; la galería revisada por Ricardo.
+
+### OW-055 · Segunda entrega: miembros e invitaciones, audit log y perfil
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F5 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md): la segunda entrega, también antes de la 1.0.0. Sus pantallas no llevan maquetas propias: se arman con las piezas de la dirección A y se enseñan en una galería de capturas antes del merge. Cubre la API de OW-038 (invitaciones), OW-040 (audit log) y OW-045 (perfil).
+- **Objective:** gestionar el equipo de una organización, leer su audit log y editar el perfil desde la interfaz, y dejar la interfaz completa para el despliegue.
+- **Tasks:**
+  - [ ] Miembros e invitaciones: lista de miembros, cambio de rol y baja; invitar, reenviar y revocar; los permisos por rol.
+  - [ ] `/invitations/accept`, que lee el token del fragmento, limpia la URL y pide iniciar sesión con la cuenta invitada (la única de las cinco páginas de los emails que no es pública).
+  - [ ] Audit log: lista con cursor y los filtros de la API (`action`, `actorId`, `from` y `to`), visible solo para `OWNER` y `ADMIN`.
+  - [ ] Perfil: nombre y cambio de contraseña. Como el cambio revoca todas las sesiones, la interfaz lleva al login.
+  - [ ] E2E (`tester`): invitar y aceptar con una segunda cuenta, cambio de rol, audit log y cambio de contraseña.
+  - [ ] Galería de capturas, con las piezas de A y sin maquetas propias.
+- **Acceptance Criteria:**
+  - una invitación llega por email, se acepta con la cuenta invitada y la persona entra con el rol de la invitación;
+  - un cambio de rol aparece en el audit log con quien lo hizo y los dos roles;
+  - un `MEMBER` no ve el audit log ni invita a un `ADMIN`;
+  - tras cambiar la contraseña, la sesión anterior deja de valer y la interfaz pide iniciar sesión;
+  - `verify` y `e2e` en verde en Chromium y en WebKit.
+- **Testing:**
+  - Unitarias (Vitest): `/invitations/accept` con el token en el fragmento y sin sesión, y la visibilidad por rol de las acciones.
+  - E2E (Playwright): los casos de arriba, con dos cuentas y Mailpit.
+  - Manual: la galería de capturas (claro y oscuro, escritorio e iPhone).
+- **Security considerations:** token de la invitación en el fragmento (nunca llega al servidor ni al `Referer`) y aceptación solo con la cuenta invitada, que el servidor comprueba. Los nombres y los `details` del audit log son datos de la API: se muestran por interpolación, sin `innerHTML`.
+- **Dependencies:** OW-054 y la API de OW-038, OW-040 y OW-045.
+- **Definition of Done:** el README mueve a Implemented la interfaz completa; el registro de la F5 en el plan; la galería revisada por Ricardo. Después sigue la Fase 6 (despliegue), cuyas issues se crean al refinarla.
+
+### Candidatos para después de la 1.0.0, sin issue
+
+Los huecos de la API que encontraron las maquetas del frontend. Son añadidos compatibles (un endpoint o un valor nuevo), así que no hace falta meterlos antes de la 1.0.0 (decisión de Ricardo del 2026-12-18). Se convierten en issues cuando exista el milestone siguiente: hoy no hay ninguno y el [script de issues](../../scripts/sync-issues.mjs) exige uno.
+
+- Serie de latencia por intervalos.
+- `sort=severity` en la lista de monitores: hoy `sort=status` es alfabético ([catálogo de endpoints](../api/endpoints-v1.md)).
+- El uptime de cada monitor en la lista.
+- El recuento de checks por estado.
