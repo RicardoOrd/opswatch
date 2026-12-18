@@ -23,7 +23,7 @@ Entra en V1 (fases 0 a 6 y el frontend):
 - Historial de checks, uptime (24 h, 7 d, 30 d) y percentiles de latencia.
 - Incidentes automáticos: se abren y se resuelven según el estado del monitor, con acknowledge manual.
 - Notificaciones por email y webhook firmado.
-- Interfaz web propia, antes del despliegue. Todavía no está implementada: el stack lo decide un ADR.
+- Interfaz web propia en Angular, servida por la propia aplicación y antes del despliegue ([ADR-014](../adr/ADR-014-frontend-angular.md)). Todavía no está implementada.
 - Despliegue en un VPS con TLS y CI/CD.
 
 No entra en V1: tiempo real, páginas de estado públicas, ventanas de mantenimiento, checks desde varias regiones, SSO, claves de API y planes de pago. Todo eso aparece en el [roadmap](../roadmap/roadmap.md) o en las [decisiones abiertas](open-decisions.md).
@@ -92,7 +92,7 @@ flowchart LR
 flowchart TB
     subgraph clients["Clientes"]
         swagger["Swagger UI / curl / Postman"]
-        spa["Frontend web<br/>[V1, sin implementar]"]
+        spa["Interfaz web<br/>[Angular, servida por la app,<br/>sin implementar]"]
     end
 
     subgraph vps["VPS"]

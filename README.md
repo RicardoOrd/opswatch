@@ -148,7 +148,7 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 
 **Stack actual:** el esqueleto compila y pasa `./mvnw verify` con Java 25 (Temurin 25.0.4), Spring Boot 4.2.0 y Spring Modulith 2.2.0. Arranca contra PostgreSQL 18 con Flyway, todavía sin migraciones. Lo demás de la tabla está planificado.
 
-### V1 (planificado, fases 0 a 6)
+### V1 (planificado, fases 0 a 6 y el frontend)
 
 | Tecnología | Por qué está | Decisión |
 |---|---|---|
@@ -164,6 +164,7 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 | Docker, Docker Compose | Entorno local y despliegue | [Docker](docs/devops/docker.md) |
 | GitHub Actions | CI/CD | [CI/CD](docs/devops/ci-cd.md) |
 | springdoc-openapi | Documentación OpenAPI generada desde el código | [Guía de API](docs/api/api-guidelines.md) |
+| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. Todavía no está implementada | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
 
 ### Futuro, condicionado a evidencia (V2 a V5)
 
@@ -297,6 +298,7 @@ Cada flecha tiene criterios medibles. Si los datos no los cumplen, la siguiente 
 | [011](docs/adr/ADR-011-monitoring-extraction.md) | Extracción de Monitoring | Propuesto |
 | [012](docs/adr/ADR-012-notifications-analytics-extraction.md) | Extracción de Notifications y Analytics | Propuesto |
 | [013](docs/adr/ADR-013-realtime-transport.md) | SSE frente a WebSocket | Propuesto |
+| [014](docs/adr/ADR-014-frontend-angular.md) | Interfaz web en Angular, servida por la aplicación | Aceptado |
 
 ---
 
