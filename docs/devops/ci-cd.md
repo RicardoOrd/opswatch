@@ -66,7 +66,7 @@ El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-
 |---|---|---|
 | `build` | `spotless:check` primero, porque un fallo de formato no debe esperar a los tests. Después `./mvnw verify`: compilación sin warnings, unitarios, integración con Testcontainers y `verify()` de Modulith. Sube los informes de tests si falla, y la cobertura y la documentación de módulos siempre | `contents: read` |
 | `secrets-scan` | gitleaks sobre los commits del PR o del push | `contents: read`, `pull-requests: read` (la acción lista los commits del PR) |
-| `image` | Solo si `build` pasa. Construye la imagen con la cache de GitHub Actions y la pasa por Trivy. Comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida). En los push a `main`, publica `ghcr.io/ricardoord/opswatch:sha-<7>` y `:main` | `contents: read`, `packages: write` (el único que puede publicar) |
+| `image` | Solo si `build` pasa. Construye la imagen con la cache de GitHub Actions, salvo la etapa de ejecución, que se construye siempre para que el `apk upgrade` corra en cada build ([docker](docker.md#dockerfile-multi-stage)), y la pasa por Trivy. Comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida). En los push a `main`, publica `ghcr.io/ricardoord/opswatch:sha-<7>` y `:main` | `contents: read`, `packages: write` (el único que puede publicar) |
 
 Decisiones:
 
