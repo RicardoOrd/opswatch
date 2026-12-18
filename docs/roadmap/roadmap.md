@@ -166,7 +166,9 @@ Decidido por Ricardo el 2026-12-18: la interfaz web se hace antes de la Fase 6 y
 
 Costo aceptado: la URL pública llega más tarde.
 
-- **Antes de empezar:** un ADR con el stack ([decisiones abiertas](../architecture/open-decisions.md)) y las pantallas de la primera entrega.
+- **Antes de empezar:** el stack y el alcance están decididos en [ADR-014](../adr/ADR-014-frontend-angular.md) (Angular 22 en `frontend/`, servido por la aplicación). Falta el sistema visual, que se elige con las maquetas.
+- **Primera entrega:** el recorrido de la demo. Cuenta (registro, verificación de email, login, reset de contraseña), organizaciones y proyectos, monitores (crear, editar, pausar, reanudar y borrar) con su detalle (checks, uptime, latencia), incidentes (lista, timeline, acknowledge) y canales de notificación (email con sus destinatarios, webhook).
+- **Segunda entrega, también antes de la 1.0.0:** miembros e invitaciones, audit log y perfil. Toda la API tiene pantalla antes de que la 1.0.0 la congele.
 - **Dependencias:** Fase 5. Corre en local contra la API.
 - **Restricción:** se sirve desde el mismo sitio que la API, por la cookie `SameSite=Strict` del refresh token ([ADR-004](../adr/ADR-004-security-strategy.md)).
 - **Fuera de esta etapa:** el tiempo real y las páginas de estado, que siguen en la Fase 8.
