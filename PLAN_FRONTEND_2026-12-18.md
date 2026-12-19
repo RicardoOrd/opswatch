@@ -169,6 +169,21 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
 
 <Al cerrar cada fase: PRs y commits, desvíos y decisiones nuevas. La fase siguiente arranca en sesión nueva leyendo esta sección.>
 
+### F0 · Diseño en el repo (2026-12-18)
+
+- **PR #170** (rama `docs/design-frontend`, sin issue): `docs/design/README.md` (sistema de diseño de A «Ledger»), 16 capturas en `docs/design/references/` (8 pantallas en claro y oscuro) y la fila de `design/` en `docs/README.md`.
+- **Correcciones respecto a las maquetas**, ya aplicadas en el documento:
+  - borde de controles en claro `#837d6b`, no el `#8A8472` de la primera tabla de `NOTAS.md`;
+  - `--shimmer` en claro era circular y no se pintaba: queda `rgb(251 249 244 / 0.6)`. Se comprueba en la galería de la fase que haga los esqueletos de carga.
+- **Decisiones:**
+  - el documento incluye `theme-init.js` completo y el CSS de la transición de tema, porque las fases siguientes no tienen las maquetas en git;
+  - la hoja de componentes (`parts`, 13 110 px) se enlaza, no se incrusta;
+  - los PNG ya salían optimizados de Playwright: suman 8,3 MB.
+- **Para la F1:**
+  - los tokens salen del bloque `:root` de `docs/design/README.md` §CSS de referencia;
+  - las fuentes (los `woff2` estáticos, no la variable) y los iconos Phosphor salen de sus paquetes npm, con sus licencias;
+  - la CSP de la interfaz bloquea los atributos `style="..."` estáticos que usan las maquetas.
+
 ## Pendiente de decidir
 
 - El job `e2e` como check obligatorio de `main` (se asume que sí desde la F2; lo activa Ricardo).

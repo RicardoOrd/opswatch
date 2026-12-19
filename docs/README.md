@@ -59,6 +59,7 @@ Para entender el proyecto en una hora:
 | | [risk-register.md](roadmap/risk-register.md) | Registro de riesgos |
 | `adr/` | [README.md](adr/README.md) | Índice de ADR, plantilla y proceso |
 | `portfolio/` | [project-story.md](portfolio/project-story.md) | Cómo contar el proyecto en una entrevista |
+| `design/` | [README.md](design/README.md) | Sistema de diseño de la interfaz web: tokens, glifos de estado y capturas de referencia |
 
 ## Convenciones de esta documentación
 
