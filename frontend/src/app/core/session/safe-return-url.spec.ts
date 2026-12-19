@@ -22,7 +22,7 @@ describe('safeReturnUrl', () => {
     '',
     '   /orgs',
     '/\t/evil.com',
-    '/%0d%0a'.replace('%0d%0a', '\r\n'),
+    '/\r\n',
     '/orgs\\..\\evil',
   ])('sends %j to the home page', (url) => {
     expect(safeReturnUrl(url)).toBe('/');
