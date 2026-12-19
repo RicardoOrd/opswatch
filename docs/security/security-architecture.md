@@ -1,6 +1,6 @@
 # Arquitectura de seguridad
 
-Estado: diseño inicial · Última revisión: 2026-12-14 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
+Estado: diseño inicial · Última revisión: 2026-12-18 · Decisión: [ADR-004](../adr/ADR-004-security-strategy.md)
 
 Documentos relacionados: [Modelo de autorización](authorization-model.md) · [Threat model](threat-model.md) · [Protección SSRF](ssrf-protection.md)
 
@@ -209,7 +209,7 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 
 ### XSS
 
-- La API solo devuelve JSON (`Content-Type: application/json`), así que no hay HTML generado en el servidor en V1.
+- La API solo devuelve JSON (`Content-Type: application/json`). El único HTML que sirve la aplicación es `index.html` de la interfaz (OW-051): un fichero estático al que el servidor solo cambia el nonce, sin datos de nadie. Lo que sale de la API lo pinta Angular con interpolación, nunca con `innerHTML`, y la CSP de la interfaz no admite scripts ni estilos en línea sin nonce ([más abajo](#interfaz-web-csp-con-nonce-caché-y-cadenas-de-seguridad)).
 - Los textos de usuario (nombres de organizaciones, proyectos y monitores, notas) se guardan **tal cual**, validando longitud y caracteres de control, y se **escapan al mostrarlos**. La defensa correcta contra XSS es codificar según el contexto de salida, no "sanear" la entrada: un sanitizador que borra `<` rompe nombres legítimos y no protege contextos como atributos o URLs.
 - Las plantillas de email escapan HTML. Las páginas de estado (Fase 8) tendrán su propia CSP.
 
@@ -224,6 +224,33 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 | `Cross-Origin-Resource-Policy` | `same-origin`: ninguna otra página puede incrustar una respuesta de la API (OW-042: lo pidió ZAP) |
 | `Cache-Control` | `no-store` en respuestas autenticadas |
 | `Strict-Transport-Security` | Desde Caddy (sección 5) |
+
+### Interfaz web: CSP con nonce, caché y cadenas de seguridad
+
+Desde OW-051 la aplicación sirve la interfaz Angular desde el jar ([ADR-014](../adr/ADR-014-frontend-angular.md)). Hay tres cadenas de seguridad (`SecurityConfiguration`), evaluadas por `@Order`:
+
+| Orden | Cadena | Atiende | Política |
+|---|---|---|---|
+| 1 | `apiDocsSecurityFilterChain` | `/v3/api-docs/**` y `/swagger-ui/**` | Pública, sin CSP propia (Swagger UI la necesita laxa) |
+| 2 | `uiSecurityFilterChain` | Los `GET` y `HEAD` que no son de un prefijo reservado (`SpaRoutes`) | Pública: la interfaz es código, y sus datos vienen de la API con su propio token |
+| 3 | `apiSecurityFilterChain` | Todo lo demás | Sin cambios: autenticación por Bearer y denegar por defecto |
+
+- **Prefijos reservados**: `/api`, `/actuator` y `/error` (el segmento entero: `/api` y `/api/…`, no `/apixyz`) y, como prefijo simple, `/v3/api-docs` y `/swagger-ui`. Se comparan sobre la ruta que ve Spring MVC, ya decodificada, así que `/%61pi/…` no los esquiva. Una ruta de la API que no existe sigue dando Problem Details en JSON, nunca `index.html`: una caché o un cliente no reciben HTML donde esperan JSON.
+- **Solo `GET` y `HEAD`.** Cualquier otro método a una ruta de la interfaz (`POST /`, `DELETE /monitors/x`) cae en la cadena de la API y da `401`: denegar por defecto sigue valiendo fuera de `/api`.
+- **La cadena de la API y `API_CSP` no cambian.** Las respuestas de `/api/**` siguen con `default-src 'none'; frame-ancestors 'none'` y `Cache-Control: no-store` ([`UiSecurityIT`](../../src/test/java/io/github/ricardoord/opswatch/identity/security/UiSecurityIT.java) lo comprueba).
+- **Cabeceras.** La cadena de la interfaz lleva las mismas que la de la API (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`) menos la CSP, que pone `SpaFilter` porque su nonce cambia en cada respuesta.
+
+**CSP de `index.html`** (y de cualquier ruta de la interfaz), con `<n>` distinto en cada petición:
+
+```text
+default-src 'self'; script-src 'self'; style-src 'self' 'nonce-<n>'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+```
+
+- **Nonce por petición.** 16 bytes de `SecureRandom` en Base64. `SpaFilter` lee `static/index.html` una vez y, en cada respuesta, sustituye **todas** las apariciones del marcador `__CSP_NONCE__` (el builder de Angular copia el `ngCspNonce` de `<app-root>` a otros sitios del documento). El nonce de la cabecera y los del cuerpo son el mismo.
+- **Sin `unsafe-inline`.** `script-src 'self'`: no hay scripts en línea (el tema inicial lo pone `theme-init.js`, un fichero externo). Los estilos en línea solo valen con el nonce.
+- **Cabeceras de caché.** `index.html` y las rutas de la interfaz: `Cache-Control: no-store`, porque su nonce no puede reutilizarse. Un fichero estático cuyo nombre lleva el hash del build (`main-ABCD1234.js`: ocho caracteres `[A-Z0-9]` antes de la extensión): `public, max-age=31536000, immutable`. Cualquier otro (`theme-init.js`, `licenses/…`): `no-cache`.
+- **Un fichero que no existe** (`/nope.js`) es un `404` de Problem Details: una ruta de la interfaz es la que no tiene punto en su último segmento. Si la aplicación se construyó sin interfaz (`-Dfrontend.skip`), `SpaFilter` no sirve nada y arranca igual.
+- **Cobertura.** `UiSecurityIT` y `SpaFilterTest` ([estrategia de testing](../testing/testing-strategy.md#interfaz-web-ow-051)).
 
 ## 7. Validación de entrada, inyección y mass assignment
 
@@ -297,11 +324,12 @@ Detalle en [Docker](../devops/docker.md):
 
 | Control | Herramienta | Fase |
 |---|---|---|
-| Actualización de dependencias y alertas | Dependabot (Maven, Docker, GitHub Actions) | 0 |
+| Actualización de dependencias y alertas | Dependabot (Maven, npm, Docker, GitHub Actions) | 0 |
+| Dependencias npm del frontend | `npm ci` con lockfile, `npm audit --audit-level=high` en el job `build` y Dependabot `npm` en `frontend/` (OW-051) | Frontend |
 | Escaneo de vulnerabilidades en la imagen y las dependencias | Trivy en el pipeline. Falla con `CRITICAL` o `HIGH` que tengan corrección disponible | 0 |
 | Secretos en el código | gitleaks en el pipeline más la *push protection* de GitHub | 0 |
 | Acciones de GitHub fijadas por SHA | Revisión y Dependabot | 0 |
-| Análisis estático de seguridad | CodeQL (Java, consultas `security-extended`) en cada PR, en cada push a `main` y cada lunes. Es un check obligatorio de `main`. Un modelo propio de `JdbcClient` en `.github/codeql/extensions/opswatch-java-models/` lo cuenta como destino de inyección SQL, porque CodeQL no lo trae de serie ([CI/CD](../devops/ci-cd.md#otros-workflows)) | 5 |
+| Análisis estático de seguridad | CodeQL (Java, JavaScript y TypeScript, consultas `security-extended`) en cada PR, en cada push a `main` y cada lunes. Es un check obligatorio de `main`. Un modelo propio de `JdbcClient` en `.github/codeql/extensions/opswatch-java-models/` lo cuenta como destino de inyección SQL, porque CodeQL no lo trae de serie ([CI/CD](../devops/ci-cd.md#otros-workflows)) | 5 |
 | Escaneo dinámico de la API | OWASP ZAP (API scan autenticado) contra la aplicación levantada con Compose, en cada push a `main`, cada lunes y a mano. Falla con riesgo alto. No es un check de los PR | 5 |
 | Cambios incompatibles de la API | `OpenApiSpecIT` mantiene `docs/api/openapi.json` al día, y `oasdiff` lo compara con la rama base del PR. Es un check obligatorio de `main` ([guía de API](../api/api-guidelines.md#12-openapi)) | 5 |
 | Imágenes de las herramientas de CI | ZAP y oasdiff por digest, en Dockerfiles que vigila Dependabot | 5 |

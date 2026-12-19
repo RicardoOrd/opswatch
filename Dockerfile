@@ -4,6 +4,8 @@
 # ---------- build ----------
 # glibc y no Alpine: el Node oficial que descarga frontend-maven-plugin no corre en musl. La etapa de ejecución sigue en Alpine
 FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS build
+# El Node 26 del plugin enlaza libatomic, que la imagen de Temurin no trae: sin ella, npm ci sale con 127
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 
 # Primero las dependencias: esta capa se cachea mientras el pom no cambie

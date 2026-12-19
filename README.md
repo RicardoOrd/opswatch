@@ -56,9 +56,11 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | CodeQL en cada PR (Java, `security-extended`, con un modelo propio de `JdbcClient`) y escaneo autenticado de la API con ZAP en CI contra la aplicación levantada con Compose, sin hallazgos altos ni medios en el primer escaneo (OW-042, v0.5.0 en curso) | **Implemented** |
 | La especificación OpenAPI versionada en `docs/api/openapi.json`, que un test mantiene igual a la que sirve la aplicación, y su comparación con la rama base del PR: un cambio incompatible falla salvo con la etiqueta `breaking-change` (OW-042, v0.5.0 en curso) | **Implemented** |
 | Threat model revisado entero: las 43 amenazas de las fases 0 a 5, cada una con el test o la configuración que prueba su control (OW-042, v0.5.0 en curso) | **Implemented** |
+| Interfaz web base (OW-051): la aplicación sirve un Angular desde el propio jar, con el tema claro y oscuro, y una CSP con un nonce distinto en cada respuesta; la API conserva la suya. CodeQL sobre JavaScript y TypeScript, Dependabot `npm` y `npm audit` en CI | **Implemented** |
+| Pantallas de la interfaz: sesión, monitores, incidentes, canales, miembros y perfil (OW-052 a OW-055) | Planned |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** refinar el milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7) contra lo que dejó construido la v0.5.0: despliegue, CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** el frontend del milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7): la base ya está (OW-051) y siguen la sesión y la navegación (OW-052), antes del despliegue, el CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
@@ -94,6 +96,8 @@ Cada monitor hace algo como `GET https://api.example.com/health` cada 60 segundo
 | Notificaciones por email y por webhook firmado con HMAC | **Implemented** | 4 |
 | Verificación de email, reset de contraseña, invitaciones, audit log y rate limiting de toda la API | **Implemented** | 5 |
 | CodeQL, escaneo de la API con ZAP y comparación del OpenAPI en CI | **Implemented** | 5 |
+| Interfaz web: base servida desde el jar, con CSP con nonce y tema claro y oscuro | **Implemented** | Frontend |
+| Interfaz web: pantallas de sesión, monitores, incidentes, canales, miembros y perfil | Planned | Frontend |
 | Despliegue público en un VPS con CI/CD | Planned | 6 |
 | Métricas en Prometheus, dashboards en Grafana y benchmarks reproducibles | Planned | 7 |
 | Actualizaciones en tiempo real y páginas de estado públicas | Planned | 8 |
@@ -111,7 +115,7 @@ V1 es un **único backend Spring Boot** sobre **PostgreSQL**. Está dividido en 
 
 ```mermaid
 flowchart LR
-    client["Cliente<br/>(Swagger UI, curl, frontend futuro)"]
+    client["Cliente<br/>(interfaz web, Swagger UI, curl)"]
     subgraph app["opswatch (Spring Boot)"]
         identity
         organization
@@ -164,7 +168,7 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 | Docker, Docker Compose | Entorno local y despliegue | [Docker](docs/devops/docker.md) |
 | GitHub Actions | CI/CD | [CI/CD](docs/devops/ci-cd.md) |
 | springdoc-openapi | Documentación OpenAPI generada desde el código | [Guía de API](docs/api/api-guidelines.md) |
-| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. Todavía no está implementada | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
+| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. La base está implementada (OW-051); las pantallas, no | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
 
 ### Futuro, condicionado a evidencia (V2 a V5)
 

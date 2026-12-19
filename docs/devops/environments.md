@@ -1,6 +1,6 @@
 # Entornos, configuración y secretos
 
-Estado: diseño inicial · Última revisión: 2026-12-14
+Estado: diseño inicial · Última revisión: 2026-12-18
 
 ## Perfiles
 
@@ -11,7 +11,7 @@ Estado: diseño inicial · Última revisión: 2026-12-14
 | Formato de logs | Texto legible con colores | Texto | JSON (ECS) | JSON (ECS) |
 | Nivel de log de `io.github.ricardoord.opswatch` | `DEBUG` | `INFO` | `INFO` | `INFO` |
 | Swagger UI | Sí | No | Sí | No |
-| CORS | `http://localhost:5173` (frontend futuro) | — | Origen de staging | Vacío (mismo origen) |
+| CORS | `http://localhost:4200` (`ng serve`, la interfaz en desarrollo) | — | Origen de staging | Vacío (mismo origen) |
 | Fuente de los secretos | `.env` | Generados en el test | Docker secrets | Docker secrets |
 | Claves JWT y de cifrado | De desarrollo, generadas por un script local | Generadas por test | Propias de staging | Propias de producción, **distintas** de staging |
 | `egress.allowed-private-cidrs` | Vacío (o la red local si se prueba con un destino propio) | Loopback y la red de Testcontainers | **Vacío** | **Vacío. Obligatorio: la aplicación no arranca si no** |
@@ -92,7 +92,7 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.security.encryption.keys.<id>` | — (**secreto**) | AES-256 en Base64 (32 bytes). `<id>` de 0 a 255: es el byte `keyId` de cada texto cifrado. Varias para rotar |
 | `opswatch.security.encryption.active-key-id` | — | Clave con la que se cifra lo nuevo |
 | `opswatch.security.fingerprint.key` | — (**secreto**, obligatoria en todo perfil) | 32 bytes en Base64 (`openssl rand -base64 32`). Clave del HMAC-SHA256 de `shared.crypto.Fingerprints`, con la que `notification` busca la confirmación de una dirección de email sin descifrar nada (OW-046). **No es una clave de cifrado** y no se reutiliza una como ella: mezclar propósitos, y rotar una cambiaría las huellas. En local, `secrets/fingerprint-dev-key` (`scripts/dev-keys.sh`); desplegada, el Docker secret `opswatch.security.fingerprint.key`; en los tests, `TestEncryptionKeys` genera una por JVM. **No rota en V1**: cambiarla cambia todas las huellas, y recalcularlas exigiría descifrar cada dirección guardada. Es una configuración obligatoria nueva de la v0.5.0: sin ella la aplicación no arranca |
-| `opswatch.security.cors.allowed-origins` | vacío | Nunca `*` |
+| `opswatch.security.cors.allowed-origins` | vacío | Nunca `*`. `local` pone `http://localhost:4200`: es otro origen que la API y el proxy de `ng serve` no reescribe el `Origin`. La lista no es solo de CORS: `TrustedOrigins` la usa para aceptar `refresh` y `logout`. Con la interfaz servida por el jar (mismo origen) no hace falta |
 | `opswatch.security.rate-limit.login-per-ip` | `10/1m` | Formato `<intentos>/<periodo>`. IPv6 por prefijo /64. Los límites de login, registro, refresh y verificación de email son `100000/1m` en `test`, porque los tests con MockMvc comparten 127.0.0.1; `AuthRateLimitIT` prueba estos |
 | `opswatch.security.rate-limit.login-per-email` | `5/1m` | Email normalizado |
 | `opswatch.security.rate-limit.register-per-ip` | `5/1h` | |
@@ -164,7 +164,7 @@ El transporte SMTP es de `shared.mail` y existe en **toda** instancia, con o sin
 | Propiedad | Por defecto |
 |---|---|
 | `opswatch.mail.from` | Sin valor por defecto: **obligatoria en todos los entornos** (OW-037). Admite nombre (`OpsWatch <alerts@example.com>`). `local` y `test` usan `OpsWatch <alerts@opswatch.test>`. En `staging` y `production`, sin ella la aplicación no arranca |
-| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta y de invitación (`<base-url>/verify-email#token=…`, `<base-url>/reset-password#token=…`, `<base-url>/invitations/accept#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
+| `opswatch.web.base-url` | Vacía. La URL pública del cliente web, para los enlaces de los emails de cuenta y de invitación (`<base-url>/verify-email#token=…`, `<base-url>/reset-password#token=…`, `<base-url>/invitations/accept#token=…`). Vacía, el email no lleva enlace y explica cómo usar el token. `local` la pone en `http://localhost:8080`, donde el jar sirve la interfaz (OW-051), así que los enlaces de Mailpit se abren. `http` o `https`, sin query ni fragmento (la barra final se quita) (`WebProperties`, en `shared.web`: la leen los módulos que escriben emails con enlaces); si no, la aplicación no arranca. En `staging` y `production`, si está puesta, empieza por `https://` |
 | `opswatch.api.base-url` | Vacía. La URL pública de la **API** (no la del cliente web), con la que los avisos, las pruebas y el email de confirmación arman la cabecera `List-Unsubscribe` de RFC 8058: `<{api-base-url}/api/v1/notification-recipients/one-click-unsubscribe?token=ouc_…>` y `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (OW-049). Vacía, esos emails no llevan las cabeceras y el pie de baja sigue funcionando. Mismas reglas que `opswatch.web.base-url`: `http` o `https`, sin query ni fragmento, la barra final se quita; si no, no arranca. En `staging` y `production`, si está puesta, empieza por `https://` (RFC 8058 lo exige). `local` la pone en `http://localhost:8080`. Con ella puesta, el relé SMTP debe firmar las cabeceras con DKIM: [guía](../api/email-notices.md#para-quien-opera-el-correo) |
 | `spring.mail.*` | Según el entorno (host, puerto, usuario, contraseña **secreta**, STARTTLS). En `local`, el Mailpit de Compose (`localhost:1025`; el servicio `app` usa `SPRING_MAIL_HOST=mailpit`) |
 | `spring.mail.properties.mail.smtp.connectiontimeout`, `timeout`, `writetimeout` | `5000`, `10000` y `10000` ms. Jakarta Mail espera sin límite si no se fijan (T-33, OW-036) |

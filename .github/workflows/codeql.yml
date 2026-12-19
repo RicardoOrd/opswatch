@@ -23,6 +23,16 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Un análisis por lenguaje: build-mode es de toda la llamada a init, y Java compila (manual) mientras que
+    # JavaScript y TypeScript no necesitan compilar (none). Cada uno sube sus resultados con su propia categoría
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: java-kotlin
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
     permissions:
       contents: read
       # Solo este job sube resultados a code scanning. En un repo público no hace falta actions: read
@@ -31,7 +41,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Solo Java necesita JDK y Maven: el build de CodeQL para JavaScript y TypeScript lee frontend/ tal cual
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: matrix.language == 'java-kotlin'
         with:
           distribution: temurin
           java-version: '25'
@@ -40,12 +52,14 @@ jobs:
       # que CodeQL 2.27.7 no trae y sin el cual java/sql-injection no ve las consultas armadas con JdbcClient.sql)
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          languages: java-kotlin
-          build-mode: manual
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
           queries: security-extended
-      # Solo el código de producción. Spotless y los tests cuelgan de la fase verify, así que compile no los toca
+      # Solo el código de producción. Spotless y los tests cuelgan de la fase verify, así que compile no los toca. Con
+      # -Dfrontend.skip no instala Node ni construye la interfaz: el código que analiza CodeQL es el de frontend/
       - name: Compilar
-        run: ./mvnw -B compile
+        if: matrix.language == 'java-kotlin'
+        run: ./mvnw -B compile -Dfrontend.skip
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: '/language:java-kotlin'
+          category: '/language:${{ matrix.language }}'

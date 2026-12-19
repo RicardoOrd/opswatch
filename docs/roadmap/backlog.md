@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha; sigue OW-051 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, y OW-051 (la base del frontend) también; sigue OW-052 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1570,28 +1570,28 @@ Huecos y contradicciones corregidos:
 El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051: hecha en #170. Las issues del despliegue (Fase 6) se crean al refinarla, después de decidir el hosting y el proveedor de email.
 
 ### OW-051 · Base del frontend: Angular en el jar, cadena de seguridad y CSP con nonce
-`architecture` `security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`architecture` `security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** hoy la aplicación no sirve ninguna interfaz: todo lo que no es de la API cae en la cadena de la API y un `GET /` da `401`, y la CSP de toda respuesta es `default-src 'none'`. La v1.0.0 sale con interfaz web ([ADR-014](../adr/ADR-014-frontend-angular.md)) y el frontend es el primer cliente real de la API. Es la F1 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md): la arquitectura, el contrato con el servidor y los cambios por capa están en sus secciones [Arquitectura](../../PLAN_FRONTEND_2026-12-18.md#arquitectura), [Contrato](../../PLAN_FRONTEND_2026-12-18.md#contrato) y [Cambios por capa](../../PLAN_FRONTEND_2026-12-18.md#cambios-por-capa).
 - **Objective:** que `java -jar` sirva una aplicación Angular en `:8080` con una CSP con nonce por petición, sin tocar la cadena de la API ni sus cabeceras, y con el frontend dentro de `./mvnw -B verify`, de la imagen y de CI.
 - **Tasks:**
   - **Servidor:**
-    - [ ] Una cadena de seguridad nueva para la interfaz, entre la de la documentación (`@Order(1)`) y la de la API (`@Order(2)`). Los `GET` que no son de un prefijo reservado (`/api/`, `/actuator/`, `/v3/api-docs`, `/swagger-ui`) ni un fichero estático devuelven `index.html`. Una ruta de la API que no existe sigue dando Problem Details en JSON.
-    - [ ] Filtro del nonce: 16 bytes aleatorios en base64 por petición, que sustituyen al marcador `__CSP_NONCE__` de `<app-root ngCspNonce="…">`. La CSP de la interfaz, `Cache-Control: no-store` en `index.html` y las mismas cabeceras de seguridad que la API (valores exactos en el [contrato](../../PLAN_FRONTEND_2026-12-18.md#contrato)).
-    - [ ] Ficheros con hash: `Cache-Control: public, max-age=31536000, immutable`. Sin hash: `no-cache`.
-    - [ ] Controlador o manejador de la SPA donde encaje con los límites de Spring Modulith, y las filas del endpoint nuevo en `EndpointAuthorizationMatrixIT`.
-    - [ ] `application-local.yml`: `http://localhost:4200` en `opswatch.security.cors.allowed-origins` y `opswatch.web.base-url: http://localhost:8080`.
+    - [x] Una cadena de seguridad nueva para la interfaz (`@Order(2)`), entre la de la documentación (`@Order(1)`) y la de la API, que pasa a `@Order(3)`. Los `GET` que no son de un prefijo reservado (`/api/`, `/actuator/`, `/v3/api-docs`, `/swagger-ui`) ni un fichero estático devuelven `index.html`. Una ruta de la API que no existe sigue dando Problem Details en JSON.
+    - [x] Filtro del nonce: 16 bytes aleatorios en base64 por petición, que sustituyen al marcador `__CSP_NONCE__` de `<app-root ngCspNonce="…">`. La CSP de la interfaz, `Cache-Control: no-store` en `index.html` y las mismas cabeceras de seguridad que la API (valores exactos en el [contrato](../../PLAN_FRONTEND_2026-12-18.md#contrato)).
+    - [x] Ficheros con hash: `Cache-Control: public, max-age=31536000, immutable`. Sin hash: `no-cache`.
+    - [x] Controlador o manejador de la SPA donde encaje con los límites de Spring Modulith, y las filas del endpoint nuevo en `EndpointAuthorizationMatrixIT`. Resultado: `SpaFilter` y `SpaRoutes` en `identity.security`, un filtro y no un endpoint; sin endpoint nuevo en la API, la matriz no cambia.
+    - [x] `application-local.yml`: `http://localhost:4200` en `opswatch.security.cors.allowed-origins` y `opswatch.web.base-url: http://localhost:8080`.
   - **Build e imagen:**
-    - [ ] `frontend-maven-plugin` 2.0.2 con Node 26.15.1 en `pom.xml`: `npm ci`, lint, tests, comprobación de tipos y build hacia `target/classes/static`, y la propiedad `frontend.skip`.
-    - [ ] `Dockerfile`: la etapa de build pasa a `eclipse-temurin:25-jdk` (glibc), por digest, con `frontend/` copiado antes del `package` y la caché de npm montada. La etapa de ejecución sigue en Alpine.
+    - [x] `frontend-maven-plugin` 2.0.2 con Node 26.15.1 en `pom.xml`: `npm ci`, lint, tests, comprobación de tipos y build hacia `target/classes/static`, y la propiedad `frontend.skip`.
+    - [x] `Dockerfile`: la etapa de build pasa a `eclipse-temurin:25-jdk` (glibc), por digest, con `frontend/` copiado antes del `package` y la caché de npm montada. La etapa de ejecución sigue en Alpine.
   - **`frontend/`:**
-    - [ ] Espacio de trabajo de Angular 22.3: componentes standalone, signals, TypeScript estricto y `@angular/build`.
-    - [ ] `proxy.conf.json` (`/api` a `:8080`), `theme-init.js` externo (el tema en `ow-theme`, sin script en línea) y los tokens de diseño de la dirección A «Ledger» tomados de `docs/design/` (F0): fuentes autoalojadas (Schibsted Grotesk e IBM Plex Mono) e iconos Phosphor.
-    - [ ] angular-eslint, Vitest y el servicio de tema (System, Light, Dark) con su prueba.
-    - [ ] `openapi-typescript` 7.13.0: los tipos salen de `docs/api/openapi.json` hacia `frontend/src/app/api/schema.d.ts`, nunca a mano, y el build comprueba que están al día.
+    - [x] Espacio de trabajo de Angular 22.3: componentes standalone, signals, TypeScript estricto y `@angular/build`.
+    - [x] `proxy.conf.json` (`/api` a `:8080`), `theme-init.js` externo (el tema en `ow-theme`, sin script en línea) y los tokens de diseño de la dirección A «Ledger» tomados de `docs/design/` (F0): fuentes autoalojadas (Schibsted Grotesk e IBM Plex Mono) e iconos Phosphor.
+    - [x] angular-eslint, Vitest y el servicio de tema (System, Light, Dark) con su prueba.
+    - [x] `openapi-typescript` 7.13.0: los tipos salen de `docs/api/openapi.json` hacia `frontend/src/app/api/schema.d.ts`, nunca a mano, y el build comprueba que están al día.
   - **CI y documentación:**
-    - [ ] `codeql.yml` con `javascript-typescript`, Dependabot `npm` en `/frontend` y `npm audit --audit-level=high` en el build.
-    - [ ] `docs/devops/docker.md` (la etapa de build), `docs/devops/environments.md` (CORS de `local`) y `docs/security/security-architecture.md` §6 (la CSP de la interfaz).
+    - [x] `codeql.yml` con `javascript-typescript`, Dependabot `npm` en `/frontend` y `npm audit --audit-level=high` en el build.
+    - [x] `docs/devops/docker.md` (la etapa de build), `docs/devops/environments.md` (CORS de `local`) y `docs/security/security-architecture.md` §6 (la CSP de la interfaz).
 - **Acceptance Criteria:**
   - `./mvnw -B verify` en verde con el frontend dentro, y `docker build` en verde;
   - `java -jar target/opswatch.jar` sirve la interfaz en `:8080`, también en un enlace profundo (`/monitors/x`);

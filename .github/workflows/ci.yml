@@ -28,10 +28,22 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      # Solo para npm audit y la caché de ~/.npm: el Node que ejecuta el build es el que instala frontend-maven-plugin
+      # (mismo número, fijado en frontend/.node-version), y su npm ci reutiliza esta caché
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       # Primero lo más rápido: un fallo de formato no espera a los tests
       - name: Formato
         run: ./mvnw -B spotless:check
-      # Compilación sin warnings, tests unitarios, integración con Testcontainers y límites de módulo
+      # Dependencias npm con vulnerabilidades altas o críticas conocidas (OW-051). Lee el lockfile, sin instalar nada
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      # Compilación sin warnings, tests unitarios, integración con Testcontainers y límites de módulo. Incluye el frontend:
+      # npm ci, api:check, lint, build y tests de Vitest (frontend-maven-plugin)
       - name: Verify
         run: ./mvnw -B verify
       - name: Informes de tests
