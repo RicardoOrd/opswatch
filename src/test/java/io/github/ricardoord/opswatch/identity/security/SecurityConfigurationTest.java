@@ -76,7 +76,9 @@ class SecurityConfigurationTest {
     void unknownRoutesAreDeniedBeforeAnythingElse() {
         // Deny by default: a route nobody declared is closed, not open
         assertThat(mvc.get().uri("/api/v1/not-declared").exchange()).hasStatus(401);
-        assertThat(mvc.get().uri("/anything-else").exchange()).hasStatus(401);
+        // The web interface answers GET and HEAD outside the reserved prefixes (UiSecurityIT); any other method is
+        // denied
+        assertThat(mvc.post().uri("/anything-else").exchange()).hasStatus(401);
     }
 
     @Test
@@ -105,7 +107,7 @@ class SecurityConfigurationTest {
 
     @Test
     void neitherFormLoginNorHttpBasicExist() {
-        assertThat(mvc.get().uri("/login").exchange()).hasStatus(401);
+        assertThat(mvc.post().uri("/login").exchange()).hasStatus(401);
         assertThat(mvc.get()
                         .uri("/api/v1/probe")
                         .header(HttpHeaders.AUTHORIZATION, "Basic dXNlcjpwYXNzd29yZA==")
