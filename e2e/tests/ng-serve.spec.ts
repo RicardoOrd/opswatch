@@ -12,6 +12,10 @@ test.describe('from the origin of ng serve', () => {
     page,
   }) => {
     const { account } = await createWorkspace(api, { label: 'ngserve' });
+    await signIn(page, account);
+    await expectSignedIn(page);
+
+    // From here on, every refresh has a cookie to use: the 401 of the login page, before signing in, does not count
     const refreshes: number[] = [];
     page.on('response', (response) => {
       if (response.url().endsWith('/api/v1/auth/refresh') && response.request().method() === 'POST') {
@@ -19,14 +23,11 @@ test.describe('from the origin of ng serve', () => {
       }
     });
 
-    await signIn(page, account);
-    await expectSignedIn(page);
-
     // After the reload, the access token is gone and only the cookie can bring the session back
     const refreshed = page.waitForResponse((response) => response.url().endsWith('/api/v1/auth/refresh'));
     await page.reload();
     const refresh = await refreshed;
-    expect(refresh.request().headers()['origin']).toBe(new URL(NG_SERVE_URL).origin);
+    expect((await refresh.request().allHeaders())['origin']).toBe(new URL(NG_SERVE_URL).origin);
     expect(refresh.status()).toBe(200);
     await expectSignedIn(page);
 
@@ -34,7 +35,7 @@ test.describe('from the origin of ng serve', () => {
     await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('menuitem', { name: 'Sign out' }).click();
     const logout = await loggedOut;
-    expect(logout.request().headers()['origin']).toBe(new URL(NG_SERVE_URL).origin);
+    expect((await logout.request().allHeaders())['origin']).toBe(new URL(NG_SERVE_URL).origin);
     expect(logout.status()).toBeLessThan(300);
     await expect(heading(page, 'Sign in')).toBeVisible();
     expect(refreshes.filter((status) => status !== 200)).toEqual([]);

@@ -122,14 +122,13 @@ test.describe('returnUrl after signing in', () => {
   for (const returnUrl of ['//evil.com', 'https://evil.com/phish', '/\\evil.com', 'javascript:alert(1)']) {
     flow(`${returnUrl} ends on a page of the application`, async ({ api, page }, testInfo) => {
       // Whatever the browser tried to follow outside would go nowhere
-      await page.route(/evil\.com/, (route) => route.abort());
+      await page.route((url) => url.hostname === 'evil.com', (route) => route.abort());
       const { account, organization, project } = await createWorkspace(api, { label: 'redirect' });
 
       await signIn(page, account, returnUrl);
       await expectSignedIn(page);
-      const landed = new URL(page.url());
-      expect(landed.origin).toBe(new URL(testInfo.project.use.baseURL ?? '').origin);
-      expect(landed.pathname).toBe(`/orgs/${organization.id}/projects/${project.id}/monitors`);
+      const baseOrigin = new URL(testInfo.project.use.baseURL ?? '').origin;
+      await expect(page).toHaveURL(`${baseOrigin}/orgs/${organization.id}/projects/${project.id}/monitors`);
     });
   }
 

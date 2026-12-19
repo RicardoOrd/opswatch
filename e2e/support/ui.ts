@@ -45,3 +45,14 @@ export async function browserStorage(page: Page): Promise<{ local: string[]; ses
 export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/**
+ * On a phone the navigation is folded under a "Navigation" button; on a desktop the button is not shown and the links
+ * are already there. Opens it when it is needed.
+ */
+export async function openNavigation(page: Page): Promise<void> {
+  const toggle = page.getByRole('button', { name: 'Navigation', exact: true });
+  if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+}

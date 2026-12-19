@@ -97,12 +97,8 @@ export async function expectNoSeriousViolations(page: Page): Promise<void> {
   expect(serious, 'axe violations (serious, critical)').toEqual([]);
 }
 
-/**
- * The tests of the pages of OW-052 (account, session, shell). They are written against the contract of accessible
- * names of the plan and stay `fixme` until those pages are in the jar under test: with `E2E_FLOWS=1` they run (the job
- * `e2e` of the CI sets it). Once the pages are merged, this line is the only thing to change: `export const flow = test`.
- */
-export const flow = process.env.E2E_FLOWS === '1' ? test : test.fixme;
+/** The tests of the pages of OW-052 (account, session, shell), written against the contract of accessible names of the plan. */
+export const flow = test;
 
 /** The h1 of the page, by its exact name. */
 export function heading(page: Page, name: string) {

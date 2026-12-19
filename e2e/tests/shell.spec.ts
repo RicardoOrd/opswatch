@@ -1,6 +1,6 @@
 import { createOrganization, createProject, createVerifiedAccount, createWorkspace, login } from '../support/api';
 import { expect, flow, heading, test } from '../support/fixtures';
-import { browserStorage, escapeRegExp, expectSignedIn, openAccountMenu, signIn } from '../support/ui';
+import { browserStorage, escapeRegExp, expectSignedIn, openAccountMenu, openNavigation, signIn } from '../support/ui';
 import type { Page } from '@playwright/test';
 
 async function chooseTheme(page: Page, name: 'System' | 'Light' | 'Dark') {
@@ -31,6 +31,7 @@ test.describe('shell', () => {
     await expect(banner.getByRole('button', { name: /^Organization:.*Acme Corp/ })).toBeVisible();
     await expect(banner.getByRole('button', { name: /^Project:.*Website/ })).toBeVisible();
 
+    await openNavigation(page);
     const navigation = page.getByRole('navigation', { name: 'Main' });
     for (const name of ['Monitors', 'Incidents', 'Notification channels', 'Members', 'Audit log']) {
       await expect(navigation.getByRole('link', { name })).toBeVisible();

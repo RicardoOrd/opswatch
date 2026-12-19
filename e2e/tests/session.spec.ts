@@ -53,6 +53,9 @@ test.describe('session', () => {
       });
     }
     for (let round = 0; round < 3; round++) {
+      // A reload that interrupts the load of the previous one cancels its module script, and WebKit logs that as an error:
+      // the pages are let to finish loading first, so what is under test is the session and not the aborted loads
+      await Promise.all([page.waitForLoadState('networkidle'), other.waitForLoadState('networkidle')]);
       await Promise.all([page.reload(), other.reload()]);
       await expectSignedIn(page);
       await expectSignedIn(other);

@@ -21,11 +21,17 @@ import { expectSignedIn, signIn } from '../support/ui';
 const themes = ['light', 'dark'] as const;
 
 async function capture(page: Page, diagnostics: Diagnostics, project: string, name: string, theme: string) {
+  // Loaded for good: a navigation that cancels a load in progress makes WebKit log the module script as failed
+  await page.waitForLoadState('networkidle');
   await page.evaluate(() => document.fonts.ready);
   diagnostics.assertClean();
   const directory = resolve('gallery', project);
   mkdirSync(directory, { recursive: true });
   await page.screenshot({ path: resolve(directory, `${name}-${theme}.png`), fullPage: true });
+  // The violation that the capture itself causes in WebKit is reported through a binding: one round trip to the page
+  // makes sure it has arrived, and it is dropped, so the next capture only sees what the page did
+  await page.evaluate(() => 0);
+  diagnostics.reset();
 }
 
 for (const theme of themes) {
@@ -61,6 +67,10 @@ for (const theme of themes) {
       await expect(heading(page, 'Email verified')).toBeVisible();
       await capture(page, diagnostics, testInfo.project.name, 'verify-email', theme);
 
+      // Another token in the same page is only a change of fragment: it is loaded again from another one
+      await page.goto('/login');
+      await expect(heading(page, 'Sign in')).toBeVisible();
+      await page.waitForLoadState('networkidle');
       await page.goto('/verify-email#token=not-a-real-token');
       await expect(heading(page, 'This link is not valid')).toBeVisible();
       await capture(page, diagnostics, testInfo.project.name, 'verify-email-invalid', theme);
@@ -90,7 +100,6 @@ for (const theme of themes) {
       const { account } = await createWorkspace(api, { label: 'gallery-shell' });
       await signIn(page, account);
       await expectSignedIn(page);
-      await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
       await capture(page, diagnostics, testInfo.project.name, 'shell', theme);
     });
 
