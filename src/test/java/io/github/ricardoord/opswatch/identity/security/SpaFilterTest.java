@@ -43,7 +43,13 @@ class SpaFilterTest {
                 "/v3/api-docs",
                 "/v3/api-docs/swagger-config",
                 "/swagger-ui.html",
-                "/swagger-ui/index.html"
+                "/swagger-ui/index.html",
+                "/API/v1/me",
+                "/Api",
+                "/ACTUATOR/health",
+                "/Error",
+                "/V3/API-DOCS",
+                "/Swagger-UI.html"
             })
     void reservedPathsAreNotTheInterface(String path) {
         assertThat(SpaRoutes.isReserved(path)).isTrue();

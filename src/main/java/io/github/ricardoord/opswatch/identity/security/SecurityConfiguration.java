@@ -24,6 +24,7 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.ShallowEtagHeaderFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
 /**
@@ -71,7 +72,13 @@ public class SecurityConfiguration {
         http.securityMatcher(new SpaRoutes())
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
                 .addFilterAfter(new SpaFilter(), AuthorizationFilter.class)
-                .csrf(AbstractHttpConfigurer::disable)
+                // Static files without a hash are revalidated (no-cache), and the jar's entries all carry the same
+                // date (reproducible build), so Last-Modified cannot tell two releases apart: the validator is an ETag
+                // of the content. After SpaFilter, so it only wraps what reaches the resource handler and never
+                // index.html (no-store, never eligible for an ETag)
+                .addFilterAfter(new ShallowEtagHeaderFilter(), SpaFilter.class)
+                // CSRF stays on as defense in depth. This chain only sees GET and HEAD, which CSRF does not guard, and
+                // it is stateless: the deferred token never creates a session or a cookie (UiSecurityIT)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)

@@ -116,6 +116,67 @@ class UiSecurityIT {
     }
 
     @Test
+    void filesWithoutAHashHaveAnEtagOfTheirContentAndNoLastModified() {
+        MvcTestResult result = mvc.get().uri("/theme-init.js").exchange();
+
+        String etag = result.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(etag).isNotBlank();
+        // The jar's entries share one date, so a date cannot tell two releases apart
+        assertThat(result).headers().doesNotContainHeader(HttpHeaders.LAST_MODIFIED);
+
+        MvcTestResult sameVersion = mvc.get()
+                .uri("/theme-init.js")
+                .header(HttpHeaders.IF_NONE_MATCH, etag)
+                .exchange();
+        assertThat(sameVersion).hasStatus(304);
+        assertThat(sameVersion).headers().hasValue(HttpHeaders.ETAG, etag);
+
+        MvcTestResult otherVersion = mvc.get()
+                .uri("/theme-init.js")
+                .header(HttpHeaders.IF_NONE_MATCH, "\"another-version\"")
+                .exchange();
+        assertThat(otherVersion).hasStatus(200);
+        assertThat(body(otherVersion)).contains("dataset.theme");
+    }
+
+    @Test
+    void anOldIfModifiedSinceDoesNotAnswerNotModified() {
+        MvcTestResult result = mvc.get()
+                .uri("/theme-init.js")
+                .header(HttpHeaders.IF_MODIFIED_SINCE, "Fri, 01 Feb 1980 00:00:00 GMT")
+                .exchange();
+
+        assertThat(result).hasStatus(200);
+        assertThat(body(result)).contains("dataset.theme");
+    }
+
+    @Test
+    void theInterfaceNeverSetsCookiesNorCreatesASession() {
+        // CSRF protection is on in this chain, but it is stateless and defers its token: nothing is stored
+        for (String path : new String[] {"/", "/monitors/x", "/theme-init.js", "/main-ABCD1234.js"}) {
+            MvcTestResult result = mvc.get().uri(path).exchange();
+
+            assertThat(result).hasStatus(200);
+            assertThat(result).headers().doesNotContainHeader(HttpHeaders.SET_COOKIE);
+            assertThat(result.getRequest().getSession(false)).isNull();
+        }
+    }
+
+    @Test
+    void indexHasNoEtag() {
+        assertThat(mvc.get().uri("/").exchange()).headers().doesNotContainHeader(HttpHeaders.ETAG);
+    }
+
+    @Test
+    void reservedPrefixesInUpperCaseStillGoToTheApi() {
+        // A client that expects JSON never gets HTML because of the case of the path
+        MvcTestResult result = mvc.get().uri("/API/v1/me").exchange();
+
+        assertThat(result).hasStatus(401).hasContentType(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(result).headers().hasValue("Content-Security-Policy", SecurityConfiguration.API_CSP);
+    }
+
+    @Test
     void licenseFilesOfTheBuildAreRevalidated() {
         MvcTestResult result = mvc.get().uri("/licenses/some-package.txt").exchange();
 

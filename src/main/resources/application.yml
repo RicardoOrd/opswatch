@@ -41,6 +41,12 @@ spring:
     # Los mensajes de la API son un contrato técnico en inglés, sea cual sea el idioma del servidor o del cliente
     locale: en
     locale-resolver: fixed
+    resources:
+      cache:
+        # Los ficheros del jar llevan todos la misma fecha (build reproducible): Last-Modified no distingue una versión de
+        # otra y haría que un fichero sin hash se quedara en 304 para siempre. El validador es el ETag por contenido de
+        # ShallowEtagHeaderFilter, en la cadena de la interfaz (SecurityConfiguration)
+        use-last-modified: false
   # Event Publication Registry (OW-034, docs/architecture/events.md#4-semántica-transaccional)
   modulith:
     events:

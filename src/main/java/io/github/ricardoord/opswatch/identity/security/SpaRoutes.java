@@ -1,6 +1,7 @@
 package io.github.ricardoord.opswatch.identity.security;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Locale;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
@@ -32,7 +33,9 @@ final class SpaRoutes implements RequestMatcher {
         return pathInfo == null ? servletPath : servletPath + pathInfo;
     }
 
-    static boolean isReserved(String path) {
+    /** Case-insensitive: {@code /API/v1/me} must not get HTML where its client expects JSON. */
+    static boolean isReserved(String rawPath) {
+        String path = rawPath.toLowerCase(Locale.ROOT);
         for (String segment : RESERVED_SEGMENTS) {
             if (path.equals(segment) || path.startsWith(segment + "/")) {
                 return true;

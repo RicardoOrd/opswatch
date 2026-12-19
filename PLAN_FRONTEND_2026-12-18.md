@@ -214,6 +214,11 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
     - `/nope.js` da `404` en JSON.
   - Chromium y WebKit (iPhone 15): cero violaciones de CSP, fuentes cargadas, tema guardado tras recargar y sin scroll horizontal.
   - `docker build` en verde, y el jar de la imagen lleva `static/`. Primero falló: el Node 26 del plugin enlaza `libatomic.so.1`, que `eclipse-temurin:25-jdk` no trae, y `npm ci` salía con 127. La etapa de build instala ahora `libatomic1`.
+- **Revisión (`revisor`) y CI del PR #171:**
+  - **Caché de los ficheros sin hash.** El jar reproducible fecha todas sus entradas en 1980, así que con `no-cache` y `Last-Modified` un `theme-init.js` viejo recibía `304` para siempre. Ahora el validador es un `ETag` por contenido (`ShallowEtagHeaderFilter` en la cadena de la interfaz) y `spring.web.resources.cache.use-last-modified: false`.
+  - **Mayúsculas.** Los prefijos reservados se comparan sin distinguirlas: `/API/v1/me` da `401` en JSON, no `index.html`.
+  - **CSRF.** CodeQL marcó `java/spring-disabled-csrf-protection` en la cadena de la interfaz. Ya no se desactiva: solo ve `GET` y `HEAD`, y no crea sesión ni cookie (lo comprueba `UiSecurityIT`).
+  - **Limitación anotada:** una ruta de la interfaz con punto en su último segmento da `404`.
 - **Trampa para la F2:** en WebKit, `page.screenshot()` de Playwright inyecta un estilo que la CSP bloquea. Las violaciones se cuentan antes de capturar (anotado en `CLAUDE.md`).
 - **Para la F2:** la página provisional (`pages/placeholder-page`) se sustituye por el shell. `threat-model.md` §1 sigue diciendo que el frontend no existe: le toca a la F2.
 
