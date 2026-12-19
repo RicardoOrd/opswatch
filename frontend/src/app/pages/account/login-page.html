@@ -1,0 +1,61 @@
+<ow-account-layout>
+  <h1 class="form-title">Sign in</h1>
+  <p class="form-lede">Use the email you registered with.</p>
+
+  @if (resend() === 'sent') {
+    <p class="notice" role="status">
+      If this account needs verification, we have sent a new link. Open it, then sign in.
+    </p>
+  } @else if (problem(); as current) {
+    @if (current.code === 'email-not-verified') {
+      <ow-problem-alert [problem]="current">
+        <p class="notice-text">
+          Open the link in the verification email we sent you, or ask for a new one.
+        </p>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          [disabled]="resend() === 'sending'"
+          (click)="resendVerification()"
+        >
+          Resend verification email
+        </button>
+      </ow-problem-alert>
+    } @else {
+      <ow-problem-alert [problem]="current" />
+    }
+  }
+
+  <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+    <ow-field
+      label="Email"
+      type="email"
+      autocomplete="username"
+      placeholder="email@example.com"
+      [control]="form.controls.email"
+      [messages]="emailMessages"
+      [submitted]="submitted()"
+    />
+    <ow-field
+      label="Password"
+      type="password"
+      autocomplete="current-password"
+      [control]="form.controls.password"
+      [messages]="passwordMessages"
+      [submitted]="submitted()"
+    />
+    <button
+      type="submit"
+      class="btn btn-primary btn-block"
+      [disabled]="busy()"
+      [attr.aria-busy]="busy()"
+    >
+      Sign in
+    </button>
+  </form>
+
+  <p class="form-links">
+    <a class="link" routerLink="/forgot-password">Forgot password?</a>
+    <a class="link" routerLink="/register">Create an account</a>
+  </p>
+</ow-account-layout>

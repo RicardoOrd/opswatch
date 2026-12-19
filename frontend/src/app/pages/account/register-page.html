@@ -1,0 +1,62 @@
+<ow-account-layout>
+  @if (sentTo(); as address) {
+    <h1 class="form-title" owFocusOnRender>Check your email</h1>
+    <p class="form-lede">
+      If the address can be registered, we've sent a link to {{ address }}. Open it to verify your
+      account, then sign in.
+    </p>
+    <p class="form-links">
+      <a class="link" routerLink="/login">Back to sign in</a>
+    </p>
+  } @else {
+    <h1 class="form-title">Create your account</h1>
+    <p class="form-lede">You will confirm your email before you can sign in.</p>
+
+    @if (problem(); as current) {
+      <ow-problem-alert [problem]="current" />
+    }
+
+    <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+      <ow-field
+        label="Name"
+        autocomplete="name"
+        [control]="form.controls.displayName"
+        [messages]="nameMessages"
+        [submitted]="submitted()"
+        [serverError]="serverErrors()['displayName']"
+      />
+      <ow-field
+        label="Email"
+        type="email"
+        autocomplete="username"
+        placeholder="email@example.com"
+        [control]="form.controls.email"
+        [messages]="emailMessages"
+        [submitted]="submitted()"
+        [serverError]="serverErrors()['email']"
+      />
+      <ow-field
+        label="Password"
+        type="password"
+        autocomplete="new-password"
+        hint="At least 12 characters."
+        [control]="form.controls.password"
+        [messages]="passwordMessages"
+        [submitted]="submitted()"
+        [serverError]="serverErrors()['password']"
+      />
+      <button
+        type="submit"
+        class="btn btn-primary btn-block"
+        [disabled]="busy()"
+        [attr.aria-busy]="busy()"
+      >
+        Create account
+      </button>
+    </form>
+
+    <p class="form-links">
+      <span>Already have an account? <a class="link" routerLink="/login">Sign in</a></span>
+    </p>
+  }
+</ow-account-layout>
