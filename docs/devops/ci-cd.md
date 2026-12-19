@@ -1,6 +1,6 @@
 # CI/CD
 
-Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); despliegue en diseño (Fase 6) · Última revisión: 2026-12-14
+Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); despliegue en diseño (Fase 6) · Última revisión: 2026-12-18
 
 ## Estrategia de ramas
 
@@ -28,7 +28,7 @@ Configuración de GitHub, activa desde OW-010 (2026-09-28):
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
-- `dependabot.yml` vigila Maven, las imágenes del Dockerfile y de Compose, las de las herramientas de CI (`.github/tools/oasdiff` y `.github/tools/zap`) y GitHub Actions.
+- `dependabot.yml` vigila Maven, npm (`frontend/`, con Angular agrupado), las imágenes del Dockerfile y de Compose, las de las herramientas de CI (`.github/tools/oasdiff` y `.github/tools/zap`) y GitHub Actions.
 
 ## Pipeline de integración (Sprint 0)
 
@@ -64,7 +64,7 @@ El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-
 
 | Job | Qué hace | Permisos |
 |---|---|---|
-| `build` | `spotless:check` primero, porque un fallo de formato no debe esperar a los tests. Después `./mvnw verify`: compilación sin warnings, unitarios, integración con Testcontainers y `verify()` de Modulith. Sube los informes de tests si falla, y la cobertura y la documentación de módulos siempre | `contents: read` |
+| `build` | `spotless:check` primero, porque un fallo de formato no debe esperar a los tests. Después `npm audit --audit-level=high` sobre `frontend/` (falla con una vulnerabilidad alta o crítica conocida; `actions/setup-node` instala el Node de `frontend/.node-version` y cachea `~/.npm`, que reutiliza el `npm ci` del plugin de Maven) y `./mvnw verify`: compilación sin warnings, unitarios, integración con Testcontainers, `verify()` de Modulith y el frontend (`npm ci`, `api:check`, lint, build y Vitest, con el Node que instala `frontend-maven-plugin`). Sube los informes de tests si falla, y la cobertura y la documentación de módulos siempre | `contents: read` |
 | `secrets-scan` | gitleaks sobre los commits del PR o del push | `contents: read`, `pull-requests: read` (la acción lista los commits del PR) |
 | `image` | Solo si `build` pasa. Construye la imagen con la cache de GitHub Actions, salvo la etapa de ejecución, que se construye siempre para que el `apk upgrade` corra en cada build ([docker](docker.md#dockerfile-multi-stage)), y la pasa por Trivy. Comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida). En los push a `main`, publica `ghcr.io/ricardoord/opswatch:sha-<7>` y `:main` | `contents: read`, `packages: write` (el único que puede publicar) |
 
@@ -105,7 +105,7 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 
 | Workflow | Job | Disparador | Check obligatorio | Fase |
 |---|---|---|---|---|
-| Dependabot (Maven, Docker, Compose, GitHub Actions) | — | Semanal | No | 0 |
+| Dependabot (Maven, npm, Docker, Compose, GitHub Actions) | — | Semanal | No | 0 |
 | [`codeql.yml`](../../.github/workflows/codeql.yml): CodeQL | `analyze` | PR, push a `main` y los lunes a las 05:30 UTC | Sí (el check `CodeQL` de code scanning) | 5 (OW-042) |
 | [`api-contract.yml`](../../.github/workflows/api-contract.yml): comparación del OpenAPI | `openapi-diff` | PR (también al poner o quitar etiquetas) | Sí | 5 (OW-042) |
 | [`zap.yml`](../../.github/workflows/zap.yml): API scan de ZAP | `zap` | Push a `main`, los lunes a las 05:17 UTC y a mano | No: no corre en los PR | 5 (OW-042) |
@@ -113,7 +113,9 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 
 **CodeQL** (`security-events: write` solo en `analyze`; `contents: read` en el resto):
 
-- Java (`java-kotlin`) con las consultas `security-extended` y `build-mode: manual`: compila con `./mvnw -B compile` y Java 25. Usa el bundle 2.27.7, con la acción `github/codeql-action` 4.39.7 fijada por SHA. CodeQL soporta Java 25 desde la 2.23.1.
+- Un análisis por lenguaje (matriz del job `analyze`, cada uno con su categoría `/language:<lenguaje>`), porque `build-mode` es de toda la llamada a `init`.
+- JavaScript y TypeScript (`javascript-typescript`, OW-051) con `build-mode: none`: analiza `frontend/` sin instalar nada.
+- Java (`java-kotlin`) con las consultas `security-extended` y `build-mode: manual`: compila con `./mvnw -B compile -Dfrontend.skip` (sin Node: la interfaz no hace falta para compilar Java) y Java 25. Usa el bundle 2.27.7, con la acción `github/codeql-action` 4.39.7 fijada por SHA. CodeQL soporta Java 25 desde la 2.23.1.
 - **CodeQL no trae un modelo de `JdbcClient`** (Spring 6.1 en adelante), que es lo que usa el repositorio para el SQL propio. Sin él, `JdbcClient.sql(String)` no cuenta como destino de una inyección SQL y la consulta `java/sql-injection` no vería nada. El repositorio lleva su propio modelo en `.github/codeql/extensions/opswatch-java-models/`, que la acción carga: no se borra. Detalle: [trampas del código](../../CLAUDE.md#trampas-del-código).
 - Una alerta falsa se descarta en GitHub con su motivo.
 

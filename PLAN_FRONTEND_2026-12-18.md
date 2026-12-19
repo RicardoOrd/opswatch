@@ -184,6 +184,44 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - las fuentes (los `woff2` estáticos, no la variable) y los iconos Phosphor salen de sus paquetes npm, con sus licencias;
   - la CSP de la interfaz bloquea los atributos `style="..."` estáticos que usan las maquetas.
 
+### F1 · Base: Angular en el jar (OW-051, 2026-12-18)
+
+- **Rama `feat/ow-051-frontend-base`.** El trabajo se repartió entre tres ejecutores: `backend` y `frontend` en paralelo, en worktrees separados, con el contrato entre los dos fijado de antemano; después, `ejecutor` para CI y documentación sobre la rama ya integrada.
+- **Servidor:**
+  - `uiSecurityFilterChain` en `@Order(2)`; la cadena de la API pasa a `@Order(3)` sin cambiar su contenido.
+  - `SpaFilter` y `SpaRoutes`, en `identity.security`.
+- **Desvíos del plan:**
+  - **La SPA la sirve un filtro de la cadena, no un controlador.** Al no haber mapping de MVC, `openapi.json` y la matriz de autorización no cambian.
+  - **El marcador del nonce sale 4 veces en `index.html`, no 1.** El builder de Angular copia `ngCspNonce` al `<script>` de `theme-init.js`, al `<link>` de estilos y al `<script>` principal, y no se puede apagar. El servidor sustituye todas las apariciones.
+  - **La salida trae además `licenses/*.txt`** con las licencias OFL y MIT. Angular no las mete en `3rdpartylicenses.txt` porque no son JavaScript.
+- **Decisiones:**
+  - Node se instala en `frontend/node`.
+  - Fases del plugin:
+    - `generate-resources`: Node, `npm ci`, `api:check` y `lint`;
+    - `process-resources`: el build;
+    - `test`: Vitest.
+  - `-DskipTests` y `-Dmaven.test.skip=true` saltan las comprobaciones, no el build.
+  - CodeQL pasa a una matriz por lenguaje; la entrada de Java compila con `-Dfrontend.skip`.
+  - Dependabot `npm` agrupa Angular con TypeScript e ignora sus minors (`@angular/build` pide `<6.1`).
+  - Iconos: `npm run icons:generate` escribe `icon-paths.ts` desde `@phosphor-icons/core`, sin `innerHTML`.
+- **Versiones resueltas:** Angular 22.3.4 (CLI 22.3.2), TypeScript 6.0.3, Vitest 5.1.2, angular-eslint 22.8.0, ESLint 10.17.0 y `actions/setup-node` v7.2.0. `openapi-typescript` 7.13.0 pide TypeScript 5, así que lleva un `overrides`.
+- **Verificación:**
+  - `./mvnw -B verify` con el frontend: 1134 unitarias, 975 de integración y 3 suites de Vitest, en verde.
+  - `java -jar` en `:8080`, en `/` y en `/monitors/x`:
+    - CSP con nonce distinto en cada petición y `no-store`;
+    - `immutable` en los ficheros con hash;
+    - la API conserva `API_CSP`;
+    - `/nope.js` da `404` en JSON.
+  - Chromium y WebKit (iPhone 15): cero violaciones de CSP, fuentes cargadas, tema guardado tras recargar y sin scroll horizontal.
+  - `docker build` en verde, y el jar de la imagen lleva `static/`. Primero falló: el Node 26 del plugin enlaza `libatomic.so.1`, que `eclipse-temurin:25-jdk` no trae, y `npm ci` salía con 127. La etapa de build instala ahora `libatomic1`.
+- **Revisión (`revisor`) y CI del PR #171:**
+  - **Caché de los ficheros sin hash.** El jar reproducible fecha todas sus entradas en 1980, así que con `no-cache` y `Last-Modified` un `theme-init.js` viejo recibía `304` para siempre. Ahora el validador es un `ETag` por contenido (`ShallowEtagHeaderFilter` en la cadena de la interfaz) y `spring.web.resources.cache.use-last-modified: false`.
+  - **Mayúsculas.** Los prefijos reservados se comparan sin distinguirlas: `/API/v1/me` da `401` en JSON, no `index.html`.
+  - **CSRF.** CodeQL marcó `java/spring-disabled-csrf-protection` en la cadena de la interfaz. Ya no se desactiva: solo ve `GET` y `HEAD`, y no crea sesión ni cookie (lo comprueba `UiSecurityIT`).
+  - **Limitación anotada:** una ruta de la interfaz con punto en su último segmento da `404`.
+- **Trampa para la F2:** en WebKit, `page.screenshot()` de Playwright inyecta un estilo que la CSP bloquea. Las violaciones se cuentan antes de capturar (anotado en `CLAUDE.md`).
+- **Para la F2:** la página provisional (`pages/placeholder-page`) se sustituye por el shell. `threat-model.md` §1 sigue diciendo que el frontend no existe: le toca a la F2.
+
 ## Pendiente de decidir
 
 - El job `e2e` como check obligatorio de `main` (se asume que sí desde la F2; lo activa Ricardo).

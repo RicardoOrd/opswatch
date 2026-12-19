@@ -18,11 +18,13 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.header.writers.CrossOriginResourcePolicyHeaderWriter.CrossOriginResourcePolicy;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.ShallowEtagHeaderFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
 /**
@@ -55,8 +57,41 @@ public class SecurityConfiguration {
         return http.build();
     }
 
+    /**
+     * The web interface (OW-051, ADR-014): the single-page application served from the jar. It takes the {@code GET}
+     * and {@code HEAD} requests that are not for a reserved prefix (the API, the actuator, the documentation,
+     * {@code /error}); every other request still reaches the API chain and is denied by default. Everything it serves is
+     * public: the application is code, and its data comes from the API with its own token.
+     *
+     * <p>No Content-Security-Policy is configured here: {@link SpaFilter} sets the one of {@code index.html}, whose
+     * nonce is different on every response. The other security headers are the ones of the API.
+     */
     @Bean
     @Order(2)
+    SecurityFilterChain uiSecurityFilterChain(HttpSecurity http) throws Exception {
+        http.securityMatcher(new SpaRoutes())
+                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                .addFilterAfter(new SpaFilter(), AuthorizationFilter.class)
+                // Static files without a hash are revalidated (no-cache), and the jar's entries all carry the same
+                // date (reproducible build), so Last-Modified cannot tell two releases apart: the validator is an ETag
+                // of the content. After SpaFilter, so it only wraps what reaches the resource handler and never
+                // index.html (no-store, never eligible for an ETag)
+                .addFilterAfter(new ShallowEtagHeaderFilter(), SpaFilter.class)
+                // CSRF stays on as defense in depth. This chain only sees GET and HEAD, which CSRF does not guard, and
+                // it is stateless: the deferred token never creates a session or a cookie (UiSecurityIT)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .formLogin(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .requestCache(AbstractHttpConfigurer::disable)
+                .headers(headers -> headers.referrerPolicy(referrer -> referrer.policy(ReferrerPolicy.NO_REFERRER))
+                        .crossOriginResourcePolicy(corp -> corp.policy(CrossOriginResourcePolicy.SAME_ORIGIN))
+                        .frameOptions(frame -> frame.deny()));
+        return http.build();
+    }
+
+    @Bean
+    @Order(3)
     SecurityFilterChain apiSecurityFilterChain(
             HttpSecurity http,
             AuthenticationEntryPoint entryPoint,

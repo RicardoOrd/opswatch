@@ -8,13 +8,26 @@ El `JAVA_HOME` de usuario apunta a un JDK 17 que necesita otro proyecto. Sin cam
 
 ```bash
 export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot"
-./mvnw -B verify          # unitarios (*Test), integración (*IT), Spotless, límites de Modulith y JaCoCo
+./mvnw -B verify          # unitarios (*Test), integración (*IT), Spotless, límites de Modulith, JaCoCo y el frontend
 ./mvnw -B spotless:apply  # antes de cada commit
-./mvnw -B test            # solo unitarios, sin Docker
+./mvnw -B test            # solo unitarios, sin Docker (con el frontend, que sí corre)
+./mvnw -B verify -Dfrontend.skip   # sin Node ni interfaz: el jar sale sin ella y arranca igual
 ```
 
 - Los `*IT` los ejecuta failsafe en `verify` y usan Testcontainers: necesitan Docker. Docker Desktop a veces no arranca solo; el síntoma es `open //./pipe/dockerDesktopLinuxEngine`. Ejecuta `docker version` antes de lanzar los IT.
 - `-Xlint:all -Werror`: un warning del compilador rompe el build.
+
+### Frontend (`frontend/`)
+
+- `frontend-maven-plugin` instala Node 26.15.1 en `frontend/node` (hace falta red; está en `.gitignore`) y corre `npm ci`, `api:check`, `lint`, el build hacia `target/classes/static` y los tests de Vitest. `-Dfrontend.skip` salta todo. `-DskipTests` y `-Dmaven.test.skip=true` saltan las comprobaciones, **no el build**: sin él, el jar no lleva interfaz.
+- Los scripts de npm se lanzan desde `frontend/`: `api:generate`, `api:check`, `icons:generate`, `lint`, `test`, `build` y `start`. Con el Node del sistema o con el de fnm. En Git Bash, `fnm exec -- npm` falla con «program not found»: pon el Node en el `PATH` a mano.
+
+```bash
+export PATH="$HOME/AppData/Roaming/fnm/node-versions/v26.15.1/installation:$PATH"
+cd frontend && npm run lint && npm run test
+```
+
+- `ng serve` con proxy: `docker compose up -d --wait postgres`, la aplicación con el perfil `local` y `npm start` en `frontend/`. La interfaz queda en `http://localhost:4200` y `proxy.conf.json` manda `/api` a `:8080`. `local` ya admite el origen 4200 en CORS. Con el jar, la interfaz sale en `http://localhost:8080`.
 
 ### Arrancar en local
 
@@ -64,6 +77,7 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **Secretos de prueba de baja entropía** (`"whsec_" + "0".repeat(43)`). Uno con aspecto real dispara gitleaks en `secrets-scan`.
 - **`@Timeout` sobre una lectura de socket** necesita `threadMode = SEPARATE_THREAD`; si no, el test se cuelga (ejemplo: `WebhookSenderTest`).
 - **Fechas de los checks.** Un check anterior al último cambio de estado del monitor (`statusChangedAt`) no mueve nada. En los tests, fecha los checks después de crear el monitor y en orden.
+- **Playwright y la CSP de la interfaz.** En WebKit, `page.screenshot()` inyecta un estilo que la CSP bloquea («Refused to apply a stylesheet»), también con `caret: 'initial'`. No es de la aplicación: cuenta las violaciones y los errores de consola antes de capturar.
 - Esperas con Awaitility o latches, nunca con `Thread.sleep`. La base de los tests es compartida: cada test crea sus datos (emails únicos, ids nuevos) en vez de limpiar.
 
 ## Trampas del código
@@ -77,6 +91,9 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **Proxy y Tomcat 11.** `server.tomcat.remoteip.internal-proxies` con `/` se lee como lista CIDR y sin `/` como regex. `DeploymentGuardrails` exige proxies en CIDR y `server.forward-headers-strategy=native` en `staging` y `production`; sin ellos la aplicación no arranca.
 - **Contraseñas.** `CommonPasswords.rejectIfCommon(field, password)` lo llaman los servicios que fijan una contraseña (`RegistrationService`, `ProfileService`), no Bean Validation. Un servicio nuevo que fije contraseñas debe llamarlo.
 - **Email de las invitaciones.** La validación del email (ASCII imprimible, 254 caracteres, minúsculas y sin espacios) está copiada en `CreateInvitationRequest` e `Invitation.normalizeEmail`, porque `identity.domain` es interno y `organization` no lo ve. Si cambia la de `identity` (`User`), cambia la copia, o una invitación guardará un email que ninguna cuenta puede tener.
+- **`ngCspNonce` en `index.html`.** El builder de Angular copia el nonce de `<app-root ngCspNonce="__CSP_NONCE__">` a otros tres sitios del documento (cuatro en total). `SpaFilter` sustituye **todas** las apariciones del marcador, no la primera: `UiSecurityIT` cuenta cuatro y que ninguna sobra.
+- **CSP de la interfaz.** Sin `unsafe-inline`: un atributo `style="…"` estático en una plantilla, un `<style>` en línea o un script en línea sin nonce lo bloquea el navegador. Para estilos, clases o `[style.x]`/`[ngStyle]`, que Angular aplica por el CSSOM. `innerHTML` y `bypassSecurityTrust*` rompen la regla de XSS ([seguridad](docs/security/security-architecture.md#interfaz-web-csp-con-nonce-caché-y-cadenas-de-seguridad)): se interpola.
+- **`frontend/src/app/api/schema.d.ts`.** Nunca se edita a mano: sale de `docs/api/openapi.json` con `npm run api:generate`, y `api:check` (dentro del build) falla si no coincide. Si cambias la API, regenera `openapi.json` y después los tipos, en el mismo PR.
 - **Tráfico saliente.** Solo el módulo `egress` construye clientes HTTP ([SSRF](docs/security/ssrf-protection.md)); `ArchitectureRulesTests` lo comprueba (regla ArchUnit `ONLY_EGRESS_BUILDS_HTTP_CLIENTS`).
 - **`docs/api/openapi.json`.** Es la especificación que sirve la aplicación, normalizada, y nunca se edita a mano. Un cambio de endpoint, de DTO o de anotaciones que la cambie rompe `OpenApiSpecIT` hasta que la regeneres, en el mismo PR: `./mvnw -B test-compile failsafe:integration-test failsafe:verify -Dit.test=OpenApiSpecIT -Dopenapi.write=true`. Un cambio incompatible a propósito (quitar un campo, un endpoint o un valor de un enum) hace fallar `openapi-diff`, que compara con la rama base del PR: se pasa con la etiqueta `breaking-change` y su nota en la release ([guía de API](docs/api/api-guidelines.md#12-openapi)).
 - **`@Parameter` de cabecera o de cookie.** Necesita `schema`. Sin él la especificación no es válida y ZAP no la importa entera (importaba 3 URLs de 42 rutas); el job de ZAP falla si importa menos URLs que rutas.

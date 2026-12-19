@@ -5,3 +5,8 @@
 !mvnw
 !pom.xml
 !src/main/
+# La interfaz web (OW-051): el código, nunca el Node que instala el plugin ni lo que genera npm
+!frontend/
+frontend/node/
+frontend/node_modules/
+frontend/.angular/

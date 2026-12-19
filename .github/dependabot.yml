@@ -14,6 +14,31 @@ updates:
         patterns:
           - "org.springframework*"
 
+  # Interfaz web (OW-051): dependencias npm de frontend/
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Angular se sube junto: sus paquetes, el CLI, angular-eslint y TypeScript van de la mano
+      angular:
+        patterns:
+          - "@angular/*"
+          - "@angular-devkit/*"
+          - "angular-eslint"
+          - "typescript"
+    ignore:
+      # @angular/build y @angular/compiler-cli piden typescript ">=6.0 <6.1": una 6.1 (o la 7) rompe el build de Angular.
+      # TypeScript sube de minor en minor lo que otros paquetes suben de major, así que se ignoran las dos. Los parches
+      # siguen entrando. Se quita cuando una versión de Angular amplíe el rango
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+
   # Imágenes base del Dockerfile, fijadas por digest
   - package-ecosystem: docker
     directory: /

@@ -26,11 +26,19 @@ spring:
       "[mail.from]": alerts@opswatch.test
 
 opswatch:
+  web:
+    # La dirección pública de la interfaz, para los enlaces de los emails (verificación, reset, confirmación): con ella
+    # llevan enlace y se pueden abrir desde Mailpit. La interfaz sale del mismo jar, en el mismo puerto
+    base-url: http://localhost:8080
   api:
     # La dirección pública de la API, para List-Unsubscribe de los emails (RFC 8058): con ella los avisos llevan la
     # cabecera y se ve en Mailpit. Sin ella, los emails solo llevan el pie de baja
     base-url: http://localhost:8080
   security:
+    cors:
+      # ng serve (frontend/, puerto 4200): es otro origen que la API, y su proxy no reescribe el Origin
+      allowed-origins:
+        - http://localhost:4200
     jwt:
       issuer: http://localhost:8080
       private-key: ${jwt-dev-private.pem}

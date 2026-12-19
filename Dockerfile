@@ -2,7 +2,10 @@
 # Imagen de la aplicación (docs/devops/docker.md). Imágenes base fijadas por digest; Dependabot las actualiza.
 
 # ---------- build ----------
-FROM eclipse-temurin:25-jdk-alpine@sha256:22edbb1021420ae6e248519d1af07577742314d67d4c60fcbb2e285b7e47fa78 AS build
+# glibc y no Alpine: el Node oficial que descarga frontend-maven-plugin no corre en musl. La etapa de ejecución sigue en Alpine
+FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS build
+# El Node 26 del plugin enlaza libatomic, que la imagen de Temurin no trae: sin ella, npm ci sale con 127
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 
 # Primero las dependencias: esta capa se cachea mientras el pom no cambie
@@ -10,9 +13,13 @@ COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q dependency:go-offline
 
+COPY frontend/ frontend/
 COPY src/main/ src/main/
-# Los tests corren en el job build de CI; aquí solo se compila y se empaqueta
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -Dmaven.test.skip=true
+# Los tests y las comprobaciones del frontend (api:check, lint, test) corren en el job build de CI; aquí solo se compila y
+# se empaqueta, y el build de Angular escribe en target/classes/static. api:check necesitaría docs/api/openapi.json, que
+# no entra en el contexto
+RUN --mount=type=cache,target=/root/.m2 --mount=type=cache,target=/root/.npm \
+    ./mvnw -B -q package -Dmaven.test.skip=true
 
 # Capas de Spring Boot: un cambio de código solo invalida la capa application
 RUN java -Djarmode=tools -jar target/opswatch.jar extract --layers --destination target/extracted

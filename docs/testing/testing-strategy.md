@@ -1,6 +1,6 @@
 # Estrategia de testing
 
-Estado: diseño inicial · Última revisión: 2026-12-14
+Estado: diseño inicial · Última revisión: 2026-12-18
 
 ## Objetivos
 
@@ -110,7 +110,7 @@ String token = TestEmails.verificationToken(message);   // de identity: lee la p
 | Redacción | Se captura el log de un login, de la creación de un monitor con headers y de un webhook, y se comprueba que no aparecen secretos. `toString()` de los DTOs sensibles |
 | Salvaguardas de producción | El contexto con el perfil `production` y configuración insegura **no arranca** |
 | Errores | Un `500` provocado no devuelve stack trace ni mensajes internos |
-| Análisis estático (CodeQL, OW-042) | Java con las consultas `security-extended`, en cada PR, en cada push a `main` y los lunes. Es un check obligatorio de `main`. Usa un modelo propio de `JdbcClient` (`.github/codeql/extensions/opswatch-java-models/`), que CodeQL no trae. No sustituye a los tests: no prueba autorización ni aislamiento entre organizaciones |
+| Análisis estático (CodeQL, OW-042) | Java y, desde OW-051, JavaScript y TypeScript (`frontend/`), con las consultas `security-extended`, en cada PR, en cada push a `main` y los lunes. Es un check obligatorio de `main`. Usa un modelo propio de `JdbcClient` (`.github/codeql/extensions/opswatch-java-models/`), que CodeQL no trae. No sustituye a los tests: no prueba autorización ni aislamiento entre organizaciones |
 | API scan de ZAP (OW-042) | Autenticado, contra la aplicación levantada con Compose (`staging`, rate limits altos, sin motor ni worker), en cada push a `main`, los lunes y a mano. Falla con riesgo alto y si importa menos URLs que rutas tiene la especificación. No es un check de los PR. Usa un solo usuario: no prueba roles ni IDOR |
 | `OpenApiSpecIT` y `openapi-diff` (OW-042) | `OpenApiSpecIT` falla si `docs/api/openapi.json` no es la especificación que sirve la aplicación, y dice cómo regenerarla. `openapi-diff` falla ante un cambio incompatible respecto a la rama base, salvo con la etiqueta `breaking-change` ([guía de API](../api/api-guidelines.md#12-openapi)) |
 
@@ -136,6 +136,22 @@ Desde OW-038 no hay endpoint que añada un miembro: se entra aceptando una invit
 - Si el test ordena por `createdAt` (`joinedAt`), la membresía insertada lleva la hora de la JVM (`Timestamp.from(Instant.now())`) y no `now()` de la base: la del dueño la escribe la aplicación con su `Clock`, y el reloj del contenedor va por detrás.
 - Una cuenta que va a aceptar una invitación se crea ya verificada (`TestAccounts.registerVerified`), con el email invitado. Si el test necesita una sin verificar, le quita la verificación por SQL después de iniciar sesión: el login la rechazaría antes.
 - Un empate (dos filas con la misma fecha) se fabrica por SQL con un solo `UPDATE`, que usa un solo `now()`.
+
+### Interfaz web (OW-051)
+
+La interfaz Angular vive en `frontend/` y la sirve el jar. Su base se prueba en tres sitios, todos dentro de `./mvnw -B verify`:
+
+| Prueba | Dónde corre | Qué comprueba |
+|---|---|---|
+| [`SpaFilterTest`](../../src/test/java/io/github/ricardoord/opswatch/identity/security/SpaFilterTest.java) | Unitaria (`*Test`, sin Docker) | Qué nombres cuentan como «con hash» (`main-ABCD1234.js`) y cuáles se revalidan, y qué rutas son de un prefijo reservado y cuáles son de la interfaz |
+| [`UiSecurityIT`](../../src/test/java/io/github/ricardoord/opswatch/identity/security/UiSecurityIT.java) | Integración (`*IT`, contexto completo con Docker). Usa un `index.html` y ficheros de prueba en `src/test/resources/static/` | `GET /`, `/index.html` y un enlace profundo dan `index.html` con la CSP exacta, el nonce (el del cuerpo es el de la cabecera, en sus cuatro sitios) y `no-store`; cada petición, un nonce distinto de 16 bytes; `HEAD` sin cuerpo; `immutable` en un fichero con hash y `no-cache` en los demás; `/nope.js` es `404`, no HTML; `/api/v1/nope` da Problem Details con `API_CSP`; los prefijos reservados no devuelven la interfaz; solo `GET` y `HEAD` caen en ella |
+| Vitest (`npm run test`, en `frontend/`) | El `frontend-maven-plugin` lo ejecuta en la fase `test` | Unitarias de la interfaz: hoy el servicio de tema, el componente de iconos y la página provisional. `ng test` con `--watch=false`, sobre jsdom |
+
+Las otras comprobaciones del frontend corren antes, en `generate-resources`: `npm ci`, `api:check` (los tipos de `schema.d.ts` están al día respecto a `docs/api/openapi.json`) y `lint`. `-DskipTests` y `-Dmaven.test.skip=true` las saltan, pero no el build de Angular ([Docker](../devops/docker.md#frontend-en-la-imagen)); `-Dfrontend.skip` salta todo el frontend.
+
+`EndpointAuthorizationMatrixIT` no cambia: la interfaz no es un endpoint de la API, y solo recorre lo registrado bajo `/api/`.
+
+Las pruebas E2E de navegador (Playwright) **no existen todavía**: llegan con el job `e2e` de la F2 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md). Hasta entonces, que la consola del navegador no registre violaciones de CSP en la página inicial se comprueba a mano, con `ng serve` y con el jar.
 
 ### Arquitectura
 
