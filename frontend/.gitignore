@@ -1,0 +1,16 @@
+# Dependencies and Angular caches
+/node_modules/
+/.angular/
+
+# Test output
+/coverage/
+__screenshots__/
+
+# Logs
+npm-debug.log*
+
+# Editors and system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
