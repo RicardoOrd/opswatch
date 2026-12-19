@@ -76,7 +76,7 @@ test.describe('session', () => {
     await other.goto('/');
     await expectSignedIn(other);
 
-    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('button', { name: /account menu$/i }).click();
     await page.getByRole('menuitem', { name: 'Sign out' }).click();
     await expect(heading(page, 'Sign in')).toBeVisible();
 

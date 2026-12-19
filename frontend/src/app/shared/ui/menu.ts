@@ -1,6 +1,7 @@
 import { DOCUMENT } from '@angular/common';
 import {
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   ElementRef,
   Injector,
@@ -128,6 +129,7 @@ export class Menu {
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly injector = inject(Injector);
+  private readonly changes = inject(ChangeDetectorRef);
   private readonly document = inject(DOCUMENT);
   private readonly trigger = viewChild.required<ElementRef<HTMLButtonElement>>('trigger');
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
@@ -215,6 +217,9 @@ export class Menu {
 
   private close(restoreFocus: boolean): void {
     this.open.set(false);
+    // The panel leaves the page within the same event, not on a later tick: whoever acts right after
+    // an Esc (a script, a test) never finds a menu that is closing.
+    this.changes.detectChanges();
     if (restoreFocus) {
       this.trigger().nativeElement.focus();
     }

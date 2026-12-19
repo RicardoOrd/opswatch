@@ -87,6 +87,11 @@
   font-weight: 700;
 }
 
+.avatar::before {
+  /* Drawn, not written: the initials are decoration and must not count as the visible name. */
+  content: attr(data-initials);
+}
+
 .user-name {
   max-width: 16ch;
   overflow: hidden;

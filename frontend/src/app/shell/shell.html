@@ -62,9 +62,14 @@
         }
       </div>
 
-      <ow-menu class="user" placement="end" ariaLabel="Account menu" menuLabel="Account">
+      <ow-menu
+        class="user"
+        placement="end"
+        [ariaLabel]="displayName() + ', account menu'"
+        menuLabel="Account"
+      >
         <span menuTrigger class="user-trigger">
-          <span class="avatar" aria-hidden="true">{{ initials() }}</span>
+          <span class="avatar" aria-hidden="true" [attr.data-initials]="initials()"></span>
           <span class="user-name">{{ displayName() }}</span>
         </span>
         <div menuHeader class="menu-heading">

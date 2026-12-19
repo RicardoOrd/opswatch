@@ -77,7 +77,9 @@ describe('Shell', () => {
     expect(banner).not.toBeNull();
     expect(byName(banner as HTMLElement, 'button', 'Organization: CharityLink')).not.toBeNull();
     expect(byName(banner as HTMLElement, 'button', 'Project: Donations platform')).not.toBeNull();
-    expect(button(banner as HTMLElement, 'Account menu')).not.toBeNull();
+    expect(button(banner as HTMLElement, /account menu$/i)?.getAttribute('aria-label')).toBe(
+      'Ana Ruiz, account menu',
+    );
 
     const nav = root.querySelector('nav[aria-label="Main"]') as HTMLElement;
     const labels = Array.from(nav.querySelectorAll('a')).map((a) => text(a));
@@ -109,7 +111,7 @@ describe('Shell', () => {
 
   it('opens the user menu with name, email, the theme group and Sign out; Esc closes it and returns the focus', async () => {
     await openMonitors();
-    const trigger = button(root, 'Account menu') as HTMLButtonElement;
+    const trigger = button(root, /account menu$/i) as HTMLButtonElement;
 
     trigger.focus();
     trigger.click();
@@ -134,7 +136,7 @@ describe('Shell', () => {
 
   it('moves between items with the arrow keys', async () => {
     await openMonitors();
-    (button(root, 'Account menu') as HTMLButtonElement).click();
+    (button(root, /account menu$/i) as HTMLButtonElement).click();
     await settle(harness.fixture);
     const items = Array.from(root.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
     const press = (key: string) =>
@@ -152,7 +154,7 @@ describe('Shell', () => {
 
   it('changes the theme with the radios and keeps only ow-theme in storage', async () => {
     await openMonitors();
-    (button(root, 'Account menu') as HTMLButtonElement).click();
+    (button(root, /account menu$/i) as HTMLButtonElement).click();
     await settle(harness.fixture);
 
     byName(root, '[role="menuitemradio"]', 'Dark')?.click();
@@ -163,7 +165,7 @@ describe('Shell', () => {
     expect(Object.keys(localStorage)).toEqual(['ow-theme']);
     expect(root.querySelector('[role="menu"]')).toBeNull();
 
-    (button(root, 'Account menu') as HTMLButtonElement).click();
+    (button(root, /account menu$/i) as HTMLButtonElement).click();
     await settle(harness.fixture);
     expect(byName(root, '[role="menuitemradio"]', 'Dark')?.getAttribute('aria-checked')).toBe(
       'true',
@@ -189,7 +191,7 @@ describe('Shell', () => {
 
   it('signs out: POST logout, no session and the login page', async () => {
     await openMonitors();
-    (button(root, 'Account menu') as HTMLButtonElement).click();
+    (button(root, /account menu$/i) as HTMLButtonElement).click();
     await settle(harness.fixture);
 
     byName(root, '[role="menuitem"]', 'Sign out')?.click();
@@ -221,7 +223,7 @@ describe('Shell', () => {
 
     expect(heading(root)).toBe('No organizations yet');
     expect(root.querySelector('nav[aria-label="Main"]')).toBeNull();
-    expect(button(root, 'Account menu')).not.toBeNull();
+    expect(button(root, /account menu$/i)).not.toBeNull();
   });
 
   it('shows "No projects yet" when the organization has none', async () => {

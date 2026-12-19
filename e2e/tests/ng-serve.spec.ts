@@ -32,7 +32,7 @@ test.describe('from the origin of ng serve', () => {
     await expectSignedIn(page);
 
     const loggedOut = page.waitForResponse((response) => response.url().endsWith('/api/v1/auth/logout'));
-    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('button', { name: /account menu$/i }).click();
     await page.getByRole('menuitem', { name: 'Sign out' }).click();
     const logout = await loggedOut;
     expect((await logout.request().allHeaders())['origin']).toBe(new URL(NG_SERVE_URL).origin);

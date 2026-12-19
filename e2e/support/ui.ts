@@ -21,11 +21,11 @@ export async function signIn(page: Page, account: Pick<Account, 'email' | 'passw
 
 /** The shell with a session: the account menu is there. */
 export async function expectSignedIn(page: Page): Promise<void> {
-  await expect(page.getByRole('banner').getByRole('button', { name: 'Account menu' })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('button', { name: /account menu$/i })).toBeVisible();
 }
 
 export async function openAccountMenu(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Account menu' }).click();
+  await page.getByRole('button', { name: /account menu$/i }).click();
 }
 
 export async function signOut(page: Page): Promise<void> {
