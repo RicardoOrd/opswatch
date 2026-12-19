@@ -1,0 +1,112 @@
+:host {
+  display: block;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.frame {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: inherit;
+}
+
+.aside {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--s7);
+  padding: var(--s7) clamp(var(--s6), 8vw, 120px);
+  background: var(--paper-2);
+}
+
+.brand {
+  align-self: flex-start;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.headline {
+  max-width: 11em;
+  margin: 0;
+  font-size: clamp(34px, 4.2vw, 56px);
+  line-height: 1.04;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.guides {
+  display: grid;
+  gap: var(--s4);
+  margin: 0;
+  max-width: 460px;
+  color: var(--ink-2);
+}
+
+.guide {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  white-space: nowrap;
+}
+
+/* Dotted guide between key and value */
+.guide dt {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: var(--s3);
+}
+
+.guide dt::after {
+  content: '';
+  flex: 1;
+  min-width: var(--s5);
+  border-bottom: 1px dotted var(--edge);
+  transform: translateY(-4px);
+}
+
+.guide dd {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  padding: var(--s7) clamp(var(--s5), 8vw, 120px);
+}
+
+.main:focus {
+  outline: none;
+}
+
+.content {
+  width: 100%;
+  max-width: 440px;
+}
+
+@media (max-width: 860px) {
+  .frame {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  .aside {
+    padding: var(--s5) var(--s5);
+  }
+
+  .headline,
+  .guides {
+    display: none;
+  }
+
+  .main {
+    align-items: flex-start;
+    padding: var(--s6) var(--s5) var(--s7);
+  }
+}

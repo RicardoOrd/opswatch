@@ -151,7 +151,86 @@ Las otras comprobaciones del frontend corren antes, en `generate-resources`: `np
 
 `EndpointAuthorizationMatrixIT` no cambia: la interfaz no es un endpoint de la API, y solo recorre lo registrado bajo `/api/`.
 
-Las pruebas E2E de navegador (Playwright) **no existen todavía**: llegan con el job `e2e` de la F2 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md). Hasta entonces, que la consola del navegador no registre violaciones de CSP en la página inicial se comprueba a mano, con `ng serve` y con el jar.
+### E2E de la interfaz (OW-052)
+
+Las pruebas de navegador (Playwright 1.66.1 y `@axe-core/playwright` 4.14.1, versiones exactas) viven en `e2e/`, un paquete aparte de `frontend/` para no compartir su lockfile. No arrancan la aplicación: se ejecutan contra el **jar real** con el perfil `local`, una base desechable y Mailpit. Cubren lo que ni Vitest ni los IT pueden ver: el navegador de verdad, la cookie de refresh, la CSP y el contraste.
+
+```text
+e2e/
+├── playwright.config.ts          los tres proyectos y el proxy
+├── playwright.gallery.config.ts  la galería de capturas (fuera de CI)
+├── scripts/
+│   ├── start-app.sh              arranca el jar con los orígenes, el base-url y los límites que piden las pruebas
+│   └── https-proxy.mjs           el proxy HTTPS de prueba
+├── support/                      env, Mailpit, API de la aplicación, fixtures (CSP y consola), axe y utilidades de UI
+├── tests/                        smoke, infraestructura, cuenta, sesión, shell, páginas y ng-serve
+└── capture/gallery.spec.ts       las capturas
+```
+
+| Proyecto | Navegador | Origen | Qué corre |
+|---|---|---|---|
+| `chromium` | Chromium de escritorio (1440×900) | `http://localhost:8080`, directo al jar | Todo menos `ng-serve.spec.ts` |
+| `webkit-iphone` | WebKit con el dispositivo «iPhone 15» | `https://localhost:8443`, a través del proxy | Lo mismo |
+| `chromium-ng-serve` | Chromium | `http://localhost:4200`, `ng serve` con su proxy de `/api` | Solo `ng-serve.spec.ts`: iniciar sesión, recuperarla con el refresh tras recargar y cerrarla desde el origen 4200 |
+
+**Por qué un proxy HTTPS.** La cookie de refresh (`opswatch_refresh`) es `Secure`, y WebKit descarta las cookies `Secure` recibidas por `http`, también en `localhost` (Chromium las acepta). Sin el proxy, WebKit nunca conservaría la sesión. `scripts/https-proxy.mjs` es un servidor `node:https` que reenvía todo a la aplicación y deja intactos el `Host` y el `Origin`: `refresh` y `logout` miran el `Origin`.
+
+- El certificado es autofirmado y se genera al arrancar con `openssl` en un directorio temporal, que se borra en cuanto la clave y el certificado están en memoria. **Ninguna clave se guarda**, ni en el repositorio (gitleaks) ni en el disco.
+- `ignoreHTTPSErrors` está solo en el proyecto `webkit-iphone`.
+- Playwright lo arranca como `webServer` y lo comprueba con `/__proxy_health`, que responde el propio proxy.
+
+**Orígenes de confianza.** `refresh` y `logout` solo aceptan el origen del emisor del JWT y la lista `opswatch.security.cors.allowed-origins` (`TrustedOrigins`). Cada origen desde el que se prueba tiene que estar en ella: el `http` directo (es el emisor), el `https` del proxy y `http://localhost:4200`. `e2e/scripts/start-app.sh` los pone, junto con `opswatch.web.base-url` (los enlaces de los emails) y los límites de frecuencia sin freno, porque todos los tests salen de `127.0.0.1`. Sin los límites, el registro (5 por hora) devolvería `429` en el primer minuto.
+
+**Correrlo en local.** Hace falta Node 26.15.1 (`e2e/.node-version`), Docker y el jar. En Git Bash:
+
+```bash
+export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot"
+export PATH="$HOME/AppData/Roaming/fnm/node-versions/v26.15.1/installation:$PATH"
+docker compose --profile mail up -d --wait postgres mailpit
+bash scripts/dev-keys.sh
+./mvnw -B -DskipTests package                  # el jar lleva la interfaz
+bash e2e/scripts/start-app.sh &                # puerto 8080; E2E_APP_PORT y E2E_MGMT_PORT lo cambian
+cd e2e && npm ci && npx playwright install chromium webkit
+npm test                                       # chromium y webkit-iphone
+npm run test:ng-serve                          # arranca `ng serve` (frontend/ con sus dependencias instaladas)
+npm run test:all                               # los tres, como el job de CI
+npm run gallery                                # las capturas, en e2e/gallery/
+```
+
+Si la aplicación corre en otro puerto (con otra en el 8080), `E2E_APP_URL`, `E2E_HTTPS_PORT` y `E2E_NG_SERVE_URL` apuntan las pruebas, y `start-app.sh` toma `E2E_APP_PORT`, `E2E_MGMT_PORT`, `E2E_HTTPS_PORT` y `E2E_NG_ORIGIN`. `E2E_MAILPIT_URL` cambia el Mailpit (`http://localhost:8025`). Antes de empezar, `support/global-setup.ts` comprueba que la aplicación y Mailpit responden y dice qué falta.
+
+**Qué se prueba.**
+
+- `smoke.spec.ts`: lo que vale para cualquier página: CSP con nonce y `no-store`, cero violaciones de CSP y de consola, axe en claro y en oscuro, y que el fixture detecta de verdad una violación.
+- `infrastructure.spec.ts`: las utilidades contra la aplicación y Mailpit reales (registro, email, verificación, organización y proyecto), y que la cookie de refresh llega a `refresh` desde el origen de cada proyecto y se rechaza otro.
+- `account.spec.ts`: registro, email en Mailpit, verificación (sin fragmento después), login, recarga y cierre de sesión; cuenta sin verificar con reenvío; reset de contraseña de punta a punta; la respuesta del registro y del reset no revela si el email existía; `returnUrl` malicioso (`//evil.com`, `https://evil.com`, `/\evil.com`, `javascript:`) que acaba en una ruta interna.
+- `session.spec.ts`: `localStorage` y `sessionStorage` solo con `ow-theme`, cookie `HttpOnly`, recarga que conserva la sesión, **dos pestañas que recargan a la vez** sin ningún refresh fallido, y cierre de sesión entre pestañas.
+- `shell.spec.ts`: `/` redirige a los monitores, selectores de organización y proyecto, navegación, estados vacíos, tema (System, Light y Dark se aplican y persisten) y el XSS: un nombre de organización `<img src=x onerror=alert(1)>` se ve literal y no ejecuta nada.
+- `pages.spec.ts`: cada página pública y el shell cargan sin violaciones; axe sin violaciones `serious` ni `critical`, en claro y en oscuro, en login, registro y shell.
+
+Las amenazas que cubre cada una están en el [modelo de amenazas](../security/threat-model.md#1-alcance).
+
+**Convenciones.**
+
+- Los emails son únicos por test (`e2e-<etiqueta>-<8 hex>@e2e.test`): la base y Mailpit son compartidos y no se limpia nada. `waitForEmail` filtra por destinatario y asunto exacto, y `alreadySeen` distingue un reenvío del primer email.
+- La preparación va por la API, directo al puerto `http` de la aplicación, sea cual sea el proyecto: una prueba que solo necesita una cuenta o una organización no pasa por el navegador para tenerla.
+- Los nombres accesibles (`getByRole`, `getByLabel` con `exact: true`) son el contrato entre las páginas y las pruebas; `getByLabel('Password')` sin `exact` también casaría con un botón «Show password».
+- Sin esperas fijas: `expect` con reintento y `expect.poll`. Sin reintentos de tests (`retries: 0`).
+- **Violaciones de CSP y errores de consola.** El fixture `diagnostics` (automático) las cuenta en todas las páginas del contexto, incluidas las pestañas nuevas, y falla el test al terminar. Un `securitypolicyviolation` se recoge con un script de inicio, así que cubre también cada navegación. Los `Failed to load resource` de llamadas a `/api/` no cuentan como error de consola: la recuperación de la sesión hace un refresh que da `401` sin cookie, y las pruebas de fallo provocan `401`, `403` y `429`; lo que ve el usuario de ellos lo comprueba cada test.
+- **Trampa de las capturas.** En WebKit, `page.screenshot()` inyecta una hoja de estilo que la CSP bloquea («Refused to apply a stylesheet»). No es de la aplicación. Los tests no hacen capturas, así que su comprobación final es exacta; la galería, que sí, la desactiva (`strictDiagnostics: false`) y llama a `assertClean()` justo antes de cada captura, que es el único momento en que puede saberlo. Si una prueba nueva captura, tiene que hacer lo mismo.
+
+**Galería.** `npm run gallery` (fuera de CI) captura login, registro, `Check your email`, verificación (válida y no válida), reset, y el shell con datos, sin organizaciones y sin proyectos, en claro y en oscuro, en escritorio (1440×900) y en iPhone 15 (WebKit, tras el proxy). Salen en `e2e/gallery/<proyecto>/<página>-<tema>.png`, ignorado por git. Es la entrada de la revisión visual contra las maquetas de la dirección A.
+
+**Job `e2e` de CI** (`.github/workflows/ci.yml`, inspirado en `zap.yml`). No usa Compose para la aplicación, solo para PostgreSQL y Mailpit: un jar en el runner es lo mismo que sirve `java -jar`, y deja el `ng serve` y el proxy en la misma máquina.
+
+1. `dev-keys.sh` genera `.env` y `secrets/` con claves aleatorias de esa ejecución; nada del repositorio.
+2. `docker compose --profile mail up -d --wait postgres mailpit`.
+3. `./mvnw -B -DskipTests package`: el jar con la interfaz, que deja además las dependencias de `frontend/` para `ng serve`.
+4. `bash e2e/scripts/start-app.sh` en segundo plano y espera a `/actuator/health` (puerto de gestión 8081).
+5. `npm ci` y `npx playwright install --with-deps chromium webkit` en `e2e/`.
+6. `npm run test:all`: los tres proyectos. Si falla, sube `e2e/playwright-report` y `e2e/test-results` (con las trazas) y el log de la aplicación.
+
+El job es un check obligatorio de `main` desde OW-052 ([CI/CD](../devops/ci-cd.md)). Dependabot vigila `e2e/` (grupo `playwright`).
 
 ### Arquitectura
 

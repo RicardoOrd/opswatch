@@ -1,0 +1,58 @@
+import { Page, expect } from '@playwright/test';
+import { Account } from './api';
+
+/** The fragment of the current URL: the pages that read a token from it must leave it empty. */
+export function fragmentOf(page: Page): string {
+  return new URL(page.url()).hash;
+}
+
+/** Signs in through the login page. The caller waits for whatever it expects next. */
+export async function fillLogin(page: Page, account: Pick<Account, 'email' | 'password'>): Promise<void> {
+  await page.getByLabel('Email', { exact: true }).fill(account.email);
+  await page.getByLabel('Password', { exact: true }).fill(account.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+}
+
+export async function signIn(page: Page, account: Pick<Account, 'email' | 'password'>, returnUrl?: string) {
+  await page.goto(returnUrl === undefined ? '/login' : `/login?returnUrl=${encodeURIComponent(returnUrl)}`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible();
+  await fillLogin(page, account);
+}
+
+/** The shell with a session: the account menu is there. */
+export async function expectSignedIn(page: Page): Promise<void> {
+  await expect(page.getByRole('banner').getByRole('button', { name: /account menu$/i })).toBeVisible();
+}
+
+export async function openAccountMenu(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /account menu$/i }).click();
+}
+
+export async function signOut(page: Page): Promise<void> {
+  await openAccountMenu(page);
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible();
+}
+
+/** Everything the page keeps in the browser. Only `ow-theme` is allowed. */
+export async function browserStorage(page: Page): Promise<{ local: string[]; session: string[] }> {
+  return page.evaluate(() => ({
+    local: Object.keys(localStorage),
+    session: Object.keys(sessionStorage),
+  }));
+}
+
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * On a phone the navigation is folded under a "Navigation" button; on a desktop the button is not shown and the links
+ * are already there. Opens it when it is needed.
+ */
+export async function openNavigation(page: Page): Promise<void> {
+  const toggle = page.getByRole('button', { name: 'Navigation', exact: true });
+  if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+}

@@ -1,0 +1,31 @@
+<ow-account-layout>
+  @switch (state()) {
+    @case ('verifying') {
+      <h1 class="form-title">Verifying your email</h1>
+      <p class="form-lede" role="status">One moment.</p>
+    }
+    @case ('verified') {
+      <h1 class="form-title" owFocusOnRender>Email verified</h1>
+      <p class="form-lede">Your email address is confirmed. You can sign in now.</p>
+      <a class="btn btn-primary" routerLink="/login">Sign in</a>
+    }
+    @case ('invalid') {
+      <h1 class="form-title" owFocusOnRender>This link is not valid</h1>
+      <p class="form-lede">
+        It may have expired or been used already. Sign in to ask for a new verification email, or
+        reset your password.
+      </p>
+      <p class="form-actions">
+        <a class="btn btn-primary" routerLink="/login">Sign in</a>
+        <a class="link" routerLink="/forgot-password">Reset your password</a>
+      </p>
+    }
+    @case ('failed') {
+      <h1 class="form-title" owFocusOnRender>We could not verify your email</h1>
+      @if (problem(); as current) {
+        <ow-problem-alert [problem]="current" />
+      }
+      <p class="form-lede">Open the link in your email again to retry.</p>
+    }
+  }
+</ow-account-layout>

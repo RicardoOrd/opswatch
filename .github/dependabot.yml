@@ -39,6 +39,21 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
 
+  # Pruebas E2E (OW-052): Playwright y axe-core, en e2e/. Los navegadores los instala `playwright install` en el job
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Playwright y su integración con axe se suben juntos: la segunda declara a la primera como dependencia entre pares
+      playwright:
+        patterns:
+          - "@playwright/*"
+          - "@axe-core/playwright"
+
   # Imágenes base del Dockerfile, fijadas por digest
   - package-ecosystem: docker
     directory: /

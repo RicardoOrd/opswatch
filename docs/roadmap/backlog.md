@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, y OW-051 (la base del frontend) también; sigue OW-052 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend) y OW-052 (la sesión y la navegación) también; sigue OW-053 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1609,23 +1609,23 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** la tabla de [Amenaza → control](../../PLAN_FRONTEND_2026-12-18.md#amenaza--control) cubierta por pruebas en lo que toca a esta fase; `docker.md`, `environments.md` y `security-architecture.md` al día; el README mueve a Implemented la interfaz base; el registro de la F1 en el plan.
 
 ### OW-052 · Sesión, navegación y páginas de cuenta
-`feature` `security` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`feature` `security` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F2 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md). Con la base de OW-051, falta el cliente de la sesión y las páginas públicas de cuenta, que ya fija el backend en los enlaces de sus emails (`/verify-email#token=…` y `/reset-password#token=…`). El access token solo vive en memoria y el refresh va en una cookie: dos refresh simultáneos con la misma cookie cierran la sesión ([ADR-004](../adr/ADR-004-security-strategy.md)). También trae el job `e2e`, que probará las fases siguientes.
 - **Objective:** registrarse, verificar el email, iniciar sesión, recuperar la contraseña y navegar por un shell con organización, proyecto y tema, con la sesión segura y probada de punta a punta en un navegador real.
 - **Tasks:**
   - **Sesión:**
-    - [ ] Servicio de sesión: el access token solo en memoria (lo único que guarda el navegador es `ow-theme`) y recuperación de la sesión al cargar, con el refresh por cookie.
-    - [ ] Interceptor: ante un `401`, un solo refresh y un solo reintento, sin bucle si el refresh da `401`. Los refresh se serializan entre pestañas con `navigator.locks`.
-    - [ ] Guard de login con `returnUrl`: solo rutas internas relativas.
-    - [ ] Mapeo de Problem Details a mensajes por `code`, con el `requestId` a mano para soporte.
+    - [x] Servicio de sesión: el access token solo en memoria (lo único que guarda el navegador es `ow-theme`) y recuperación de la sesión al cargar, con el refresh por cookie.
+    - [x] Interceptor: ante un `401`, un solo refresh y un solo reintento, sin bucle si el refresh da `401`. Los refresh se serializan entre pestañas con `navigator.locks`.
+    - [x] Guard de login con `returnUrl`: solo rutas internas relativas.
+    - [x] Mapeo de Problem Details a mensajes por `code`, con el `requestId` a mano para soporte.
   - **Shell:** organización y proyecto activos, navegación, menú de usuario con el tema (System · Light · Dark) y estados vacíos y de carga.
   - **Páginas de cuenta:** login (con el `403 email-not-verified` y el reenvío de la verificación), registro (la respuesta es siempre `202`: el mensaje no revela si el email existía), `/verify-email` y reset de contraseña (petición y `/reset-password`). Las dos páginas con token lo leen del fragmento, limpian la URL y no lo guardan.
   - **E2E (`tester`):**
-    - [ ] Job `e2e` en `ci.yml` con PostgreSQL, Mailpit, el jar y Playwright 1.66.1, en Chromium y en WebKit (este último detrás de un proxy HTTPS de prueba, porque WebKit descarta las cookies `Secure` en `http`).
-    - [ ] Casos: registro, email en Mailpit, verificación, login y recarga que conserva la sesión; dos pestañas; cero violaciones de CSP; axe sin violaciones graves; los dos temas en las pantallas clave; el viewport del iPhone 15.
+    - [x] Job `e2e` en `ci.yml` con PostgreSQL, Mailpit, el jar y Playwright 1.66.1, en Chromium y en WebKit (este último detrás de un proxy HTTPS de prueba, porque WebKit descarta las cookies `Secure` en `http`).
+    - [x] Casos: registro, email en Mailpit, verificación, login y recarga que conserva la sesión; dos pestañas; cero violaciones de CSP; axe sin violaciones graves; los dos temas en las pantallas clave; el viewport del iPhone 15.
   - **Documentación:** `docs/testing/testing-strategy.md` (el job `e2e`) y `docs/security/threat-model.md` §1 (el frontend entra en el modelo).
-  - [ ] Galería de capturas (claro y oscuro, escritorio e iPhone) comparada con las maquetas de A, para que Ricardo la revise antes del merge.
+  - [x] Galería de capturas (claro y oscuro, escritorio e iPhone) comparada con las maquetas de A, para que Ricardo la revise antes del merge.
 - **Acceptance Criteria:**
   - `verify` y `e2e` en verde en Chromium y en WebKit;
   - el recorrido registro, verificación, login y cierre de sesión funciona contra la aplicación real, y recargar conserva la sesión;

@@ -50,7 +50,7 @@ java -jar target/opswatch.jar --spring.profiles.active=local   # con el JDK 25
 - Al terminar una issue, su entrada pasa a **Hecha** con las tareas marcadas, en el mismo PR. La documentación afectada se actualiza en ese PR.
 - Las issues de GitHub no se editan a mano: `node scripts/sync-issues.mjs` simula y `--run` aplica. De OW-001 a OW-044, número de issue = OW + 1; OW-046 es la #106 y OW-047 la #107; desde ellas ya no se cumple la regla.
 - Commits en Conventional Commits, en español, con el módulo como scope y la issue al final: `feat(identity): rechazo de contraseñas comunes (OW-039)`. El squash añade el número del PR. Mira `git log` para el resto de tipos (`docs:`, `chore(deps):`, `chore(release):`).
-- `main` exige los checks `build`, `secrets-scan` e `image`, y la rama al día con `main` ([CI/CD](docs/devops/ci-cd.md)). Merge por squash.
+- `main` exige los checks `build`, `e2e`, `secrets-scan`, `image`, `CodeQL` y `openapi-diff`, y la rama al día con `main` ([CI/CD](docs/devops/ci-cd.md)). Merge por squash.
 - Nada se describe como implementado si no está en `main`: el README separa Implemented y Planned.
 - Ninguna tecnología nueva entra sin un ADR con un disparador medible ([docs/adr/README.md](docs/adr/README.md)).
 - Las versiones (dependencias, releases) se preguntan antes de decidirlas.

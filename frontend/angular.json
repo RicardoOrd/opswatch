@@ -27,7 +27,8 @@
             "styles": [
               "src/styles/fonts.css",
               "src/styles/tokens.css",
-              "src/styles/base.css"
+              "src/styles/base.css",
+              "src/styles/ui.css"
             ]
           },
           "configurations": {
