@@ -220,7 +220,33 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - **CSRF.** CodeQL marcó `java/spring-disabled-csrf-protection` en la cadena de la interfaz. Ya no se desactiva: solo ve `GET` y `HEAD`, y no crea sesión ni cookie (lo comprueba `UiSecurityIT`).
   - **Limitación anotada:** una ruta de la interfaz con punto en su último segmento da `404`.
 - **Trampa para la F2:** en WebKit, `page.screenshot()` de Playwright inyecta un estilo que la CSP bloquea. Las violaciones se cuentan antes de capturar (anotado en `CLAUDE.md`).
-- **Para la F2:** la página provisional (`pages/placeholder-page`) se sustituye por el shell. `threat-model.md` §1 sigue diciendo que el frontend no existe: le toca a la F2.
+- **Para la F2:** la página provisional (`pages/placeholder-page`) se sustituye por el shell.
+
+### F2 · Sesión, shell y cuenta (OW-052, en curso al 2026-12-18)
+
+- **Rama `feat/ow-052-session-shell`**, PR en borrador. Dos ejecutores en paralelo, en worktrees separados: `frontend` en `frontend/` y `tester` en `e2e/`, con un contrato de nombres accesibles fijado de antemano.
+- **Decisiones (orquestador):**
+  - **Rutas con el alcance en la URL**, porque el navegador solo guarda `ow-theme`:
+    - públicas: `/login`, `/register`, `/forgot-password`, `/reset-password` y `/verify-email`;
+    - con sesión: `/orgs/:orgId/projects/:projectId/monitors` (F3), `/orgs/:orgId/incidents` y `/orgs/:orgId/channels` (F4), `/orgs/:orgId/members`, `/orgs/:orgId/audit-log` y `/account` (F5);
+    - `/` lleva a la primera organización y su primer proyecto, en el orden de la API.
+  - **Sesión:** el token solo en un signal; refresh al arrancar y ante un `401`, con una promesa compartida por pestaña y `navigator.locks` (`ow-refresh`) entre pestañas. Sin `Authorization` en `/api/v1/auth/**`.
+  - **E2E en `e2e/`** (raíz, `package.json` propio) con Playwright 1.66.1 y `@axe-core/playwright` 4.14.1, versión aprobada por Ricardo el 2026-12-18. Tres proyectos:
+    - `chromium`, por `http`;
+    - `webkit-iphone`, detrás de un proxy HTTPS de prueba con certificado generado por `openssl` al arrancar;
+    - `chromium-ng-serve`, para el CSRF desde el origen 4200.
+  - **Crear organizaciones y proyectos es de la F3.** Aquí solo están los estados vacíos.
+- **Hecho:**
+  - `verify` completo en verde: 1140 unitarias, 980 de integración y 11 suites de Vitest.
+  - `npm run test:all`: 85 de 89 E2E en verde. Los 4 rojos eran un defecto real de axe (`label-content-name-mismatch` en el menú de usuario), ya corregido: el nombre accesible es «<nombre>, account menu» y las iniciales salen por CSS. Tras el arreglo, `pages` y `shell` pasan 34 de 34 en los dos navegadores.
+  - El caso de dos pestañas pasa 8 de 8 en cada navegador.
+  - **Galería (48 capturas) revisada y aprobada por Ricardo el 2026-12-18**, en el artifact «Galería de la F2 de OpsWatch».
+- **Pendiente al cerrar la sesión (la PC se apagó):**
+  - repetir `npm run test:all` completo sobre `0d80d5d` (el arreglo de los menús);
+  - mirar el primer run del job `e2e` en CI del PR;
+  - `threat-model.md` y `testing-strategy.md` ya están en la rama, pero falta pasar OW-052 a **Hecha** en el backlog y mover el README a Implemented;
+  - que Ricardo añada `e2e` a los checks obligatorios de `main`;
+  - el merge. `threat-model.md` §1 sigue diciendo que el frontend no existe: le toca a la F2.
 
 ## Pendiente de decidir
 
