@@ -1,0 +1,129 @@
+import { HttpErrorResponse } from '@angular/common/http';
+
+/** One invalid field of a `validation-error` (`errors[]` of the Problem Details body). */
+export type FieldProblem = {
+  readonly field: string;
+  readonly code?: string;
+  readonly message?: string;
+};
+
+/** The parts of an RFC 9457 body (plus the API's `code`, `requestId` and `errors`) the UI uses. */
+export type Problem = {
+  readonly status: number;
+  readonly code: string;
+  readonly requestId?: string;
+  readonly errors: readonly FieldProblem[];
+};
+
+/** Codes whose message is enough on its own: no request ID block, as nobody needs support for them. */
+const QUIET_CODES: ReadonlySet<string> = new Set([
+  'invalid-credentials',
+  'email-not-verified',
+  'validation-error',
+  'invalid-token',
+  'rate-limited',
+  'unauthenticated',
+]);
+
+const MESSAGES: Readonly<Record<string, string>> = {
+  'validation-error': 'Some of the details are not valid. Check the fields and try again.',
+  'malformed-request': 'The request could not be understood.',
+  'invalid-parameter': 'One of the values in the request is not valid.',
+  'invalid-token': 'This link is not valid or has expired.',
+  unauthenticated: 'Your session has expired. Sign in again.',
+  'invalid-credentials': 'Incorrect email or password.',
+  'email-not-verified': 'Your email address is not verified yet.',
+  'access-denied': 'You do not have permission to do that.',
+  'resource-not-found': 'We could not find what you were looking for.',
+  'method-not-allowed': 'That action is not supported.',
+  'not-acceptable': 'The server could not answer in a format this page understands.',
+  conflict: 'That conflicts with something that already exists.',
+  'business-rule-violation': 'That action is not allowed in the current state.',
+  'concurrent-modification': 'Someone else changed this at the same time. Reload and try again.',
+  'precondition-failed': 'This changed since you loaded it. Reload and try again.',
+  'unsupported-media-type': 'The request was not sent in a format the server accepts.',
+  'target-not-allowed': 'That address is not allowed.',
+  'quota-exceeded': 'You reached a limit of your account or organization.',
+  'rate-limited': 'Too many attempts. Wait a few minutes and try again.',
+  'internal-error': 'Something went wrong on our side. Try again in a moment.',
+  'service-unavailable': 'The service is not available right now. Try again in a moment.',
+  'network-error': 'We could not reach the server. Check your connection and try again.',
+  unknown: 'Something went wrong. Try again in a moment.',
+};
+
+/** Messages for the `code` of one field error. Anything else falls back to the API's own message. */
+const FIELD_MESSAGES: Readonly<Record<string, string>> = {
+  'common-password': 'That password is too common. Choose a different one.',
+  'password-policy': 'The password must have at least 12 characters (and at most 72 bytes).',
+  'incorrect-password': 'That password is not correct.',
+};
+
+const GENERIC_FIELD_MESSAGE = 'This value is not valid.';
+
+/** Turns whatever a request threw into a `Problem`. Never throws. */
+export function toProblem(error: unknown): Problem {
+  if (!(error instanceof HttpErrorResponse)) {
+    return { status: 0, code: 'unknown', errors: [] };
+  }
+  if (error.status === 0) {
+    return { status: 0, code: 'network-error', errors: [] };
+  }
+  const body: unknown = error.error;
+  const record = isRecord(body) ? body : {};
+  const code = typeof record['code'] === 'string' ? record['code'] : fallbackCode(error.status);
+  const requestId = typeof record['requestId'] === 'string' ? record['requestId'] : undefined;
+  const rawErrors = Array.isArray(record['errors']) ? (record['errors'] as unknown[]) : [];
+  const errors = rawErrors.filter(isRecord).flatMap((item) =>
+    typeof item['field'] === 'string'
+      ? [
+          {
+            field: item['field'],
+            code: typeof item['code'] === 'string' ? item['code'] : undefined,
+            message: typeof item['message'] === 'string' ? item['message'] : undefined,
+          },
+        ]
+      : [],
+  );
+  return { status: error.status, code, requestId, errors };
+}
+
+/** The message the UI shows for a problem: by `code`, with a generic one when the code is unknown. */
+export function problemMessage(problem: Problem): string {
+  return MESSAGES[problem.code] ?? MESSAGES['unknown'] ?? '';
+}
+
+/** Whether the alert should also show the code and the request ID (for support). */
+export function showsReference(problem: Problem): boolean {
+  return problem.requestId !== undefined && !QUIET_CODES.has(problem.code);
+}
+
+/** The message for one field error: by its `code`, then the API's message, then a generic one. */
+export function fieldMessage(error: FieldProblem): string {
+  return (
+    (error.code !== undefined ? FIELD_MESSAGES[error.code] : undefined) ??
+    error.message ??
+    GENERIC_FIELD_MESSAGE
+  );
+}
+
+/** Field errors by field name (the first one of each field wins). */
+export function fieldMessages(problem: Problem): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const error of problem.errors) {
+    result[error.field] ??= fieldMessage(error);
+  }
+  return result;
+}
+
+function fallbackCode(status: number): string {
+  if (status === 401) return 'unauthenticated';
+  if (status === 403) return 'access-denied';
+  if (status === 404) return 'resource-not-found';
+  if (status === 429) return 'rate-limited';
+  if (status >= 500) return status === 503 ? 'service-unavailable' : 'internal-error';
+  return 'unknown';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

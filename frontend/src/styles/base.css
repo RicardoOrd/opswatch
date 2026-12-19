@@ -23,6 +23,19 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Side margin of the content: 32 px, 20 px up to 860 px wide, 16 px up to 760 px. */
+@media (max-width: 860px) {
+  :root {
+    --pad-x: 20px;
+  }
+}
+
+@media (max-width: 760px) {
+  :root {
+    --pad-x: 16px;
+  }
+}
+
 /* 16 px on phones: also avoids the iOS zoom on form fields. */
 @media (max-width: 760px) {
   body {

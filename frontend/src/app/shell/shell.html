@@ -1,0 +1,149 @@
+<a class="skip-link" href="#content" (click)="skipToContent($event)">Skip to content</a>
+
+<header class="topbar">
+  <div class="container">
+    <div class="bar">
+      <a class="brand" routerLink="/">OpsWatch</a>
+
+      <div class="scope">
+        @if (orgs().status === 'loading') {
+          <span class="skeleton scope-skeleton" aria-hidden="true"></span>
+        } @else if (activeOrg(); as org) {
+          <ow-menu menuLabel="Organizations">
+            <span menuTrigger class="scope-name">
+              <span class="visually-hidden">Organization: </span>{{ org.name }}
+            </span>
+            @for (item of orgs().items; track item.id) {
+              <button
+                type="button"
+                class="menu-item"
+                role="menuitemradio"
+                [attr.aria-checked]="item.id === org.id"
+                (click)="pickOrg(item.id)"
+              >
+                <span class="menu-item-check">
+                  @if (item.id === org.id) {
+                    <ow-icon name="check" />
+                  }
+                </span>
+                <span class="menu-item-text">{{ item.name }}</span>
+              </button>
+            }
+          </ow-menu>
+
+          @if (projectId() !== null) {
+            <span class="scope-sep" aria-hidden="true">/</span>
+            @if (projects().status === 'loading') {
+              <span class="skeleton scope-skeleton" aria-hidden="true"></span>
+            } @else if (activeProject(); as project) {
+              <ow-menu menuLabel="Projects">
+                <span menuTrigger class="scope-name">
+                  <span class="visually-hidden">Project: </span>{{ project.name }}
+                </span>
+                @for (item of projects().items; track item.id) {
+                  <button
+                    type="button"
+                    class="menu-item"
+                    role="menuitemradio"
+                    [attr.aria-checked]="item.id === project.id"
+                    (click)="pickProject(item.id)"
+                  >
+                    <span class="menu-item-check">
+                      @if (item.id === project.id) {
+                        <ow-icon name="check" />
+                      }
+                    </span>
+                    <span class="menu-item-text">{{ item.name }}</span>
+                  </button>
+                }
+              </ow-menu>
+            }
+          }
+        }
+      </div>
+
+      <ow-menu
+        class="user"
+        placement="end"
+        [ariaLabel]="displayName() + ', account menu'"
+        menuLabel="Account"
+      >
+        <span menuTrigger class="user-trigger">
+          <span class="avatar" aria-hidden="true" [attr.data-initials]="initials()"></span>
+          <span class="user-name">{{ displayName() }}</span>
+        </span>
+        <div menuHeader class="menu-heading">
+          <p class="menu-name">{{ displayName() }}</p>
+          @if (user(); as account) {
+            <p class="menu-sub">{{ account.email }}</p>
+          }
+        </div>
+        <div role="group" aria-labelledby="theme-group-label">
+          <p class="menu-group-label" id="theme-group-label">Theme</p>
+          @for (option of themeOptions; track option.value) {
+            <button
+              type="button"
+              class="menu-item"
+              role="menuitemradio"
+              [attr.aria-checked]="theme.choice() === option.value"
+              (click)="selectTheme(option.value)"
+            >
+              <span class="menu-item-check">
+                @if (theme.choice() === option.value) {
+                  <ow-icon name="check" />
+                }
+              </span>
+              <span class="menu-item-text">{{ option.label }}</span>
+            </button>
+          }
+        </div>
+        <hr class="menu-sep" role="separator" />
+        <button type="button" class="menu-item" role="menuitem" (click)="signOut()">
+          <span class="menu-item-check"><ow-icon name="sign-out" /></span>
+          <span class="menu-item-text">Sign out</span>
+        </button>
+      </ow-menu>
+
+      @if (nav().length > 0) {
+        <button
+          type="button"
+          class="nav-toggle"
+          aria-controls="main-nav"
+          [attr.aria-expanded]="navOpen()"
+          (click)="navOpen.set(!navOpen())"
+        >
+          <ow-icon [name]="navOpen() ? 'x' : 'list'" />
+          <span>Navigation</span>
+        </button>
+      }
+    </div>
+
+    @if (nav().length > 0) {
+      <nav id="main-nav" class="nav" aria-label="Main" [class.open]="navOpen()">
+        <ul class="nav-list">
+          @for (item of nav(); track item.label) {
+            <li>
+              <a
+                class="nav-link"
+                [routerLink]="item.link"
+                routerLinkActive="active"
+                ariaCurrentWhenActive="page"
+                >{{ item.label }}</a
+              >
+            </li>
+          }
+        </ul>
+      </nav>
+    }
+  </div>
+</header>
+
+<main id="content" tabindex="-1">
+  @if (orgMissing()) {
+    <ow-shell-not-found title="Organization not found" />
+  } @else if (projectMissing()) {
+    <ow-shell-not-found title="Project not found" />
+  } @else {
+    <router-outlet />
+  }
+</main>

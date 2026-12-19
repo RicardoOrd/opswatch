@@ -62,6 +62,77 @@ jobs:
             target/site/jacoco
             target/spring-modulith-docs
 
+  # Pruebas E2E de la interfaz (OW-052, docs/testing/testing-strategy.md#e2e-de-la-interfaz-ow-052): el jar real con el
+  # perfil local en un runner, contra una base desechable y Mailpit, con Playwright en Chromium y WebKit. Solo claves de
+  # desarrollo aleatorias de esta ejecución (scripts/dev-keys.sh): ningún secreto del repositorio
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      # El Node del sistema corre Playwright y `ng serve`; el del build del jar lo instala frontend-maven-plugin
+      # (frontend/.node-version y e2e/.node-version llevan el mismo número)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: e2e/.node-version
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+      - name: Claves de desarrollo
+        run: bash scripts/dev-keys.sh
+      - name: PostgreSQL y Mailpit
+        run: docker compose --profile mail up -d --wait postgres mailpit
+      # El jar lleva la interfaz: frontend-maven-plugin hace npm ci, lint y el build de Angular. También deja instaladas
+      # las dependencias de frontend/, que usa `ng serve`
+      - name: Jar con la interfaz
+        run: ./mvnw -B -DskipTests package
+      # Perfil local en el puerto 8080, con los orígenes de WebKit (el proxy HTTPS) y de ng serve en la lista de CORS
+      - name: Aplicación
+        run: |
+          nohup bash e2e/scripts/start-app.sh > app.log 2>&1 < /dev/null &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8081/actuator/health > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::La aplicación no arrancó en 2 minutos"
+          cat app.log
+          exit 1
+      - name: Dependencias de las pruebas
+        working-directory: e2e
+        run: npm ci
+      - name: Navegadores
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium webkit
+      # chromium (http directo), webkit-iphone (iPhone 15, detrás del proxy HTTPS de prueba) y chromium-ng-serve
+      - name: Pruebas E2E
+        working-directory: e2e
+        run: npm run test:all
+      - name: Informe de Playwright
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          if-no-files-found: warn
+      - name: Logs de la aplicación
+        if: failure()
+        run: cat app.log
+      - name: Apagar Compose
+        if: always()
+        run: docker compose --profile mail down -v
+
   secrets-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
