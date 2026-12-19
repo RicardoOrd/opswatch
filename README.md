@@ -57,10 +57,11 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | La especificación OpenAPI versionada en `docs/api/openapi.json`, que un test mantiene igual a la que sirve la aplicación, y su comparación con la rama base del PR: un cambio incompatible falla salvo con la etiqueta `breaking-change` (OW-042, v0.5.0 en curso) | **Implemented** |
 | Threat model revisado entero: las 43 amenazas de las fases 0 a 5, cada una con el test o la configuración que prueba su control (OW-042, v0.5.0 en curso) | **Implemented** |
 | Interfaz web base (OW-051): la aplicación sirve un Angular desde el propio jar, con el tema claro y oscuro, y una CSP con un nonce distinto en cada respuesta; la API conserva la suya. CodeQL sobre JavaScript y TypeScript, Dependabot `npm` y `npm audit` en CI | **Implemented** |
-| Pantallas de la interfaz: sesión, monitores, incidentes, canales, miembros y perfil (OW-052 a OW-055) | Planned |
+| Sesión y cuenta en la interfaz (OW-052): registro, verificación del email, login y reset de contraseña; el access token solo en memoria, con el refresh serializado entre pestañas, y un shell con organización, proyecto y tema. Pruebas E2E con Playwright en Chromium y en WebKit (iPhone 15) en cada PR | **Implemented** |
+| Pantallas de la interfaz: monitores, incidentes, canales, miembros y perfil (OW-053 a OW-055) | Planned |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** el frontend del milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7): la base ya está (OW-051) y siguen la sesión y la navegación (OW-052), antes del despliegue, el CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** el frontend del milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7): la base (OW-051) y la sesión con la navegación (OW-052) ya están, y siguen las pantallas de monitores, organizaciones y proyectos (OW-053), antes del despliegue, el CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
@@ -97,7 +98,8 @@ Cada monitor hace algo como `GET https://api.example.com/health` cada 60 segundo
 | Verificación de email, reset de contraseña, invitaciones, audit log y rate limiting de toda la API | **Implemented** | 5 |
 | CodeQL, escaneo de la API con ZAP y comparación del OpenAPI en CI | **Implemented** | 5 |
 | Interfaz web: base servida desde el jar, con CSP con nonce y tema claro y oscuro | **Implemented** | Frontend |
-| Interfaz web: pantallas de sesión, monitores, incidentes, canales, miembros y perfil | Planned | Frontend |
+| Interfaz web: sesión, páginas de cuenta y navegación, con pruebas E2E en Chromium y WebKit | **Implemented** | Frontend |
+| Interfaz web: pantallas de monitores, incidentes, canales, miembros y perfil | Planned | Frontend |
 | Despliegue público en un VPS con CI/CD | Planned | 6 |
 | Métricas en Prometheus, dashboards en Grafana y benchmarks reproducibles | Planned | 7 |
 | Actualizaciones en tiempo real y páginas de estado públicas | Planned | 8 |
@@ -165,10 +167,11 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 | Flyway | Migraciones versionadas | [Migraciones](docs/database/migrations.md) |
 | Apache HttpClient 5 | Cliente de los checks: controla la resolución DNS, que es lo que exige la protección contra SSRF | [ADR-007](docs/adr/ADR-007-http-client-and-concurrency.md) |
 | JUnit 5, Mockito, AssertJ, Testcontainers, WireMock | Pruebas contra PostgreSQL real y contra endpoints simulados | [Testing](docs/testing/testing-strategy.md) |
+| Vitest, Playwright, axe | Pruebas de la interfaz: unitarias, y E2E contra la aplicación real en Chromium y WebKit, con la accesibilidad comprobada en cada página | [Testing](docs/testing/testing-strategy.md#e2e-de-la-interfaz-ow-052) |
 | Docker, Docker Compose | Entorno local y despliegue | [Docker](docs/devops/docker.md) |
 | GitHub Actions | CI/CD | [CI/CD](docs/devops/ci-cd.md) |
 | springdoc-openapi | Documentación OpenAPI generada desde el código | [Guía de API](docs/api/api-guidelines.md) |
-| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. La base está implementada (OW-051); las pantallas, no | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
+| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. La base, la sesión y las páginas de cuenta están implementadas (OW-051 y OW-052); las pantallas de monitores, incidentes, canales y miembros, no | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
 
 ### Futuro, condicionado a evidencia (V2 a V5)
 

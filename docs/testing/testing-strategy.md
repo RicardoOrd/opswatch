@@ -230,7 +230,7 @@ Las amenazas que cubre cada una están en el [modelo de amenazas](../security/th
 5. `npm ci` y `npx playwright install --with-deps chromium webkit` en `e2e/`.
 6. `npm run test:all`: los tres proyectos. Si falla, sube `e2e/playwright-report` y `e2e/test-results` (con las trazas) y el log de la aplicación.
 
-El job pasa a ser un check obligatorio de `main` cuando Ricardo lo active en la protección de la rama (pendiente en el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md#pendiente-de-decidir)). Dependabot vigila `e2e/` (grupo `playwright`).
+El job es un check obligatorio de `main` desde OW-052 ([CI/CD](../devops/ci-cd.md)). Dependabot vigila `e2e/` (grupo `playwright`).
 
 ### Arquitectura
 

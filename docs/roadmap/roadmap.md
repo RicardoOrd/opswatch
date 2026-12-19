@@ -8,7 +8,7 @@ Sin fechas: es un proyecto personal y el ritmo es variable. El orden y los crite
 
 | | |
 |---|---|
-| **Ahora** | El [frontend](#frontend-antes-del-despliegue) de la v1.0.0, según el [plan](../../PLAN_FRONTEND_2026-12-18.md): la F0 (el diseño en `docs/design/`) y OW-051, la base de Angular en el jar, están hechas; sigue OW-052, la sesión y la navegación ([backlog](backlog.md#v100--v1-desplegada)) |
+| **Ahora** | El [frontend](#frontend-antes-del-despliegue) de la v1.0.0, según el [plan](../../PLAN_FRONTEND_2026-12-18.md): la F0 (el diseño en `docs/design/`), OW-051 (la base de Angular en el jar) y OW-052 (la sesión y la navegación) están hechas; sigue OW-053, las pantallas de monitores, organizaciones y proyectos ([backlog](backlog.md#v100--v1-desplegada)) |
 | **Hecho** | v0.5.0 — Endurecimiento de seguridad, publicada el 2026-12-17 (release #156). v0.4.0 — Incidentes y notificaciones, publicada el 2026-10-12 (release #102). v0.3.0 — Motor de monitoreo, publicada el 2026-10-05 (release #90). v0.2.0 — Proyectos y monitores, publicada el 2026-10-03 (release #79). v0.1.0 — Identity y organizaciones, publicada el 2026-09-29 (release #69). Sprint 0 cerrado el 2026-09-28 |
 | **Orden** | OW-051 a OW-055 (el frontend, en ese orden) y después el [despliegue](#fase-6-despliegue-y-cd--100-v1) (Fase 6), que ya lo incluye. El hosting y el proveedor de email se deciden antes de la Fase 6 |
 | **Fuera de foco** | Todo lo de V2 a V5 (Redis, broker, microservicios, tiempo real). Vive en este roadmap y en los ADR propuestos, no en issues |

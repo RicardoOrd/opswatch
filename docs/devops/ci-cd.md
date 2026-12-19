@@ -24,7 +24,7 @@ main  ●───●───●───●───●───●──  (si
 
 Configuración de GitHub, activa desde OW-010 (2026-09-28):
 
-- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010) y, desde OW-042, `CodeQL` y `openapi-diff`. Cada uno está ligado a la app que lo publica: GitHub Actions (`app_id` 15368) en todos menos `CodeQL`, que lo publica code scanning (GitHub Advanced Security, `app_id` 57789). Todos exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
+- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010); desde OW-042, `CodeQL` y `openapi-diff`, y desde OW-052, `e2e`. Cada uno está ligado a la app que lo publica: GitHub Actions (`app_id` 15368) en todos menos `CodeQL`, que lo publica code scanning (GitHub Advanced Security, `app_id` 57789). Todos exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
@@ -61,11 +61,12 @@ flowchart LR
 | E2E de la interfaz | Job `e2e` (OW-052): el jar con el perfil `local`, PostgreSQL y Mailpit, y Playwright en Chromium, WebKit (iPhone 15, tras un proxy HTTPS de prueba) y `ng serve` | Falla un caso, una violación de CSP, un error de consola o una violación `serious` o `critical` de axe. Detalle: [estrategia de testing](../testing/testing-strategy.md#e2e-de-la-interfaz-ow-052) |
 | Secretos | gitleaks | Aparece un secreto en el diff o el historial |
 
-El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene tres jobs, y cada uno es un check obligatorio de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)):
+El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene cuatro jobs, y cada uno es un check obligatorio de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)):
 
 | Job | Qué hace | Permisos |
 |---|---|---|
 | `build` | `spotless:check` primero, porque un fallo de formato no debe esperar a los tests. Después `npm audit --audit-level=high` sobre `frontend/` (falla con una vulnerabilidad alta o crítica conocida; `actions/setup-node` instala el Node de `frontend/.node-version` y cachea `~/.npm`, que reutiliza el `npm ci` del plugin de Maven) y `./mvnw verify`: compilación sin warnings, unitarios, integración con Testcontainers, `verify()` de Modulith y el frontend (`npm ci`, `api:check`, lint, build y Vitest, con el Node que instala `frontend-maven-plugin`). Sube los informes de tests si falla, y la cobertura y la documentación de módulos siempre | `contents: read` |
+| `e2e` | En paralelo con `build` (OW-052). Claves de desarrollo de la ejecución (`scripts/dev-keys.sh`), PostgreSQL y Mailpit con Compose, el jar con la interfaz y la aplicación con el perfil `local`; después Playwright en Chromium, WebKit y `ng serve` (`npm run test:all`). Si falla, sube el informe y las trazas, e imprime el log de la aplicación. Detalle: [estrategia de testing](../testing/testing-strategy.md#e2e-de-la-interfaz-ow-052) | `contents: read` |
 | `secrets-scan` | gitleaks sobre los commits del PR o del push | `contents: read`, `pull-requests: read` (la acción lista los commits del PR) |
 | `image` | Solo si `build` pasa. Construye la imagen con la cache de GitHub Actions, salvo la etapa de ejecución, que se construye siempre para que el `apk upgrade` corra en cada build ([docker](docker.md#dockerfile-multi-stage)), y la pasa por Trivy. Comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida). En los push a `main`, publica `ghcr.io/ricardoord/opswatch:sha-<7>` y `:main` | `contents: read`, `packages: write` (el único que puede publicar) |
 
