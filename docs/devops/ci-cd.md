@@ -28,7 +28,7 @@ Configuración de GitHub, activa desde OW-010 (2026-09-28):
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
-- `dependabot.yml` vigila Maven, npm (`frontend/`, con Angular agrupado), las imágenes del Dockerfile y de Compose, las de las herramientas de CI (`.github/tools/oasdiff` y `.github/tools/zap`) y GitHub Actions.
+- `dependabot.yml` vigila Maven, npm (`frontend/`, con Angular agrupado, y `e2e/`, con Playwright y axe agrupados), las imágenes del Dockerfile y de Compose, las de las herramientas de CI (`.github/tools/oasdiff` y `.github/tools/zap`) y GitHub Actions.
 
 ## Pipeline de integración (Sprint 0)
 
@@ -58,6 +58,7 @@ flowchart LR
 | Imagen | `docker/build-push-action` con cache de GitHub Actions | Falla el build |
 | Vulnerabilidades | Trivy (imagen, que incluye las dependencias Java y los secretos en las capas) | `CRITICAL` o `HIGH` con corrección disponible |
 | Usuario y tamaño | `docker run --entrypoint id` y `docker save \| gzip` | El UID no es 10001 o la imagen comprimida pesa 200 MB o más |
+| E2E de la interfaz | Job `e2e` (OW-052): el jar con el perfil `local`, PostgreSQL y Mailpit, y Playwright en Chromium, WebKit (iPhone 15, tras un proxy HTTPS de prueba) y `ng serve` | Falla un caso, una violación de CSP, un error de consola o una violación `serious` o `critical` de axe. Detalle: [estrategia de testing](../testing/testing-strategy.md#e2e-de-la-interfaz-ow-052) |
 | Secretos | gitleaks | Aparece un secreto en el diff o el historial |
 
 El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene tres jobs, y cada uno es un check obligatorio de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)):
