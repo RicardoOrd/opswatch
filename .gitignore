@@ -7,6 +7,12 @@ frontend/node/
 frontend/node_modules/
 frontend/.angular/
 
+# Pruebas E2E (e2e/): dependencias, resultados, informe de Playwright y la galería de capturas
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+e2e/gallery/
+
 # IDE
 .idea/
 *.iml
