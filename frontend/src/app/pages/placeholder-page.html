@@ -1,0 +1,36 @@
+<div class="page">
+  <header class="masthead">
+    <p class="brand">OpsWatch</p>
+    <div class="theme">
+      <span id="theme-label" class="theme-label">Theme</span>
+      <div class="segments" role="radiogroup" aria-labelledby="theme-label">
+        @for (option of options; track option.value) {
+          <label class="segment">
+            <input
+              class="segment-input"
+              type="radio"
+              name="theme"
+              [value]="option.value"
+              [checked]="theme.choice() === option.value"
+              (change)="select(option.value)"
+            />
+            <span class="segment-text">{{ option.label }}</span>
+          </label>
+        }
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="content">
+    <h1>The interface is under construction</h1>
+    <p class="lede">
+      Monitors, incidents and notification channels arrive in the next releases. This page only
+      checks that the styles, fonts and icons load.
+    </p>
+    <p class="sample">
+      <ow-icon class="sample-icon" name="check" />
+      <span class="sample-label">Sample</span>
+      <span class="mono">200 &middot; 142 ms &middot; https://example.com/health</span>
+    </p>
+  </main>
+</div>

@@ -1,0 +1,56 @@
+:root {
+  /* One set of tokens, two values: light-dark(light, dark). The theme comes from color-scheme:
+     the system by default, or html[data-theme] when the user picks Light or Dark. */
+  color-scheme: light dark;
+
+  /* paper tones: page, tonal panel, deeper tonal panel, lifted surface */
+  --paper: light-dark(#f5f0e6, #1b1915);
+  --paper-2: light-dark(#ece5d6, #24211c);
+  --paper-3: light-dark(#e2d9c6, #2f2b25);
+  --surface: light-dark(#fbf9f4, #2a2620);
+  /* ink */
+  --ink: light-dark(#1c1a16, #f0eadd);
+  --ink-2: light-dark(#4a463d, #c9c2b3);
+  --ink-3: light-dark(#645f53, #a39c8c);
+  --rule: light-dark(#d3cab6, #3b362f);
+  --edge: light-dark(#837d6b, #7f7969);
+  --disabled: light-dark(#7a756a, #7c7566);
+  --ink-hover: light-dark(#3a362d, #d8d1c2);
+  --ink-press: light-dark(#000000, #bdb6a6);
+  /* states: text color and its tone */
+  --up: light-dark(#1c6b3a, #7bd196);       --up-bg: light-dark(#dde9d8, #1f3426);
+  --deg: light-dark(#855000, #e3ae52);      --deg-bg: light-dark(#f0e0b8, #3a2d12);
+  --down: light-dark(#b0241a, #ff8f82);     --down-bg: light-dark(#f1d7cf, #3f201b);
+  --paused: light-dark(#58554c, #b9b3a5);   --paused-bg: light-dark(#e2ded3, #2f2d28);
+  --pending: light-dark(#40506e, #93a9d3);  --pending-bg: light-dark(#dce1ea, #232c3c);
+  --on-down: light-dark(#5b1710, #ffd9d3);
+  --down-strong: light-dark(#8f1c14, #ffb0a6);
+  /* elevation and overlays */
+  --sh: light-dark(rgb(28 26 22 / 0.18), rgb(0 0 0 / 0.55));
+  --sh-line: light-dark(rgb(28 26 22 / 0.2), rgb(0 0 0 / 0.7));
+  --scrim: light-dark(rgb(28 26 22 / 0.5), rgb(0 0 0 / 0.62));
+  --shimmer: light-dark(rgb(251 249 244 / 0.6), rgb(240 234 221 / 0.07));
+
+  --font-ui: "Schibsted Grotesk", "Segoe UI Variable Text", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --r-sm: 2px;
+  --r-md: 4px;
+
+  /* spacing scale */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 72px;
+
+  /* motion */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-page: 220ms;
+  --dur-draw: 900ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.45, 0, 0.2, 1);
+
+  --pad-x: 32px;
+  --maxw: 1200px;
+}
+
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
