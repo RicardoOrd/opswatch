@@ -56,3 +56,58 @@ export async function openNavigation(page: Page): Promise<void> {
     await toggle.click();
   }
 }
+
+/** The theme from the account menu (System, Light or Dark). Opens the menu only if the choice is not on screen. */
+export async function chooseTheme(page: Page, name: 'System' | 'Light' | 'Dark'): Promise<void> {
+  const item = page.getByRole('menuitemradio', { name, exact: true });
+  if (!(await item.isVisible())) {
+    await openAccountMenu(page);
+  }
+  await item.click();
+}
+
+/** The success toast of the shell: a `role="status"` live region (contract of the F3). */
+export function toast(page: Page, text: string) {
+  return page.getByRole('status').filter({ hasText: text });
+}
+
+/** The selector of the organization or of the project in the header, opened. */
+export async function openShellMenu(page: Page, selector: 'Organization' | 'Project'): Promise<void> {
+  await page
+    .getByRole('banner')
+    .getByRole('button', { name: new RegExp(`^${selector}:`) })
+    .click();
+}
+
+/**
+ * Fills a form control by its label, whatever it is: a text or number input is filled, a `<select>` is chosen by
+ * the text of its option.
+ */
+export async function fillField(page: Page, label: string, value: string): Promise<void> {
+  const control = page.getByLabel(label, { exact: true });
+  const tag = await control.evaluate((element) => element.tagName);
+  if (tag === 'SELECT') {
+    await control.selectOption({ label: value });
+  } else {
+    await control.fill(value);
+  }
+}
+
+/** The row of the table `aria-label="Monitors"` that has the monitor's name. */
+export function monitorRow(page: Page, name: string) {
+  return page.getByRole('table', { name: 'Monitors', exact: true }).getByRole('row').filter({ hasText: name });
+}
+
+/** The state badge of the detail of a monitor: the label of the status (`Up`, `Paused`...). */
+export function statusBadge(page: Page, label: string) {
+  return page.getByText(label, { exact: true }).first();
+}
+
+/** The page does not scroll sideways: nothing is wider than the viewport. */
+export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const overflow = await page.evaluate(() => ({
+    document: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    body: document.body.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(Math.max(overflow.document, overflow.body), 'horizontal overflow in pixels').toBeLessThanOrEqual(0);
+}
