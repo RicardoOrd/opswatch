@@ -248,6 +248,30 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - OW-052 a **Hecha**; README, roadmap, `ci-cd.md` (job `e2e` en la tabla y en los checks obligatorios), `testing-strategy.md` y `CLAUDE.md` al día.
   - **`e2e` como check obligatorio de `main`:** decidido (ya no está pendiente). Como con `CodeQL` y `openapi-diff` en OW-042, es un ajuste del repositorio y no un fichero: lo añade Ricardo en la protección de la rama, ligado a GitHub Actions (`app_id` 15368).
 
+### F3 · Monitores, organizaciones y proyectos (OW-053, en curso desde el 2026-12-19)
+
+- **Rama `feat/ow-053-monitor-pages`**, desde `bee67b8`. Dos ejecutores en paralelo, en worktrees separados:
+  - `frontend` en `.claude/worktrees/f3-frontend` (rama `ow-053-frontend-tmp`);
+  - `tester` en `.claude/worktrees/f3-e2e` (rama `ow-053-e2e-tmp`).
+- **Contrato** de rutas, permisos por rol, textos y nombres accesibles: `.claude/f3-contrato.md`, fuera de git. Los E2E se escriben contra él sin ver las páginas.
+- **Decisiones (orquestador):**
+  - Rutas nuevas: `/orgs`, `/orgs/new`, `/orgs/:orgId/settings`, `/orgs/:orgId/projects`, `…/projects/new` y `…/projects/:projectId/settings`. Los monitores cuelgan de `…/monitors`: `new`, `:monitorId` y `:monitorId/edit`.
+  - Sin dependencias npm nuevas: el gráfico es un SVG propio, con los cálculos en funciones puras.
+  - El aviso del incidente activo de las maquetas pasa a la F4: OW-054 ya resuelve en el cliente el incidente activo de un monitor.
+  - Un `PATCH` lleva solo los campos que cambiaron, con `If-Match`. Un `412` o un `409` ofrecen recargar.
+  - La lista y el detalle se recargan cada 30 s con la pestaña visible.
+  - Los filtros de la lista van en la query (`status` y `q`, a la API).
+  - El diálogo de confirmación es el `<dialog>` nativo, con un toast en el shell.
+  - El rol sale de `myRole`, con una copia de la matriz de `Role.java` en el cliente.
+  - Los E2E abren `127.0.0.0/8` en `start-app.sh` y vigilan un destino de prueba propio en `127.0.0.1`. El nombre `localhost` lo rechaza siempre la política SSRF.
+- **Interrumpida el 2026-12-19 porque Ricardo apagó la PC.** Los dos ejecutores se detuvieron a medias, y su avance quedó en un commit en cada rama temporal:
+  - `0ad7ad2`, frontend: `problem.ts`, `core/chart`, `core/format` y `core/permissions`;
+  - `f77f0b8`, E2E: `start-app.sh`, `target-server.mjs`, los helpers, las specs nuevas y la galería.
+- **Al retomar:**
+  - relanzar los dos encargos (los del transcript de la sesión, con el contrato) sobre esos commits;
+  - arrancar antes PostgreSQL y Mailpit;
+  - el frontend dejó ficheros con CRLF, que Git normaliza al hacer commit.
+
 ## Pendiente de decidir
 
 - Hosting y proveedor de email: antes de la Fase 6, no en este plan.
