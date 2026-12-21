@@ -1,17 +1,17 @@
 import { Router } from '@angular/router';
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppHarness, Role, page, startApp } from '../../testing/app-harness';
 import { button, byName, field, heading, link, text, type } from '../../testing/dom';
-import { acknowledgedIncident, incidentSummary, monitor, summary } from '../../testing/fixtures';
+import { NOW, acknowledgedIncident, incidentSummary, monitor, summary } from '../../testing/fixtures';
 
 const LIST = '/api/v1/projects/p1/monitors?size=100';
 const SUMMARY = '/api/v1/projects/p1/monitors/summary';
 
 const MONITORS = [
-  monitor({ id: 'm1', name: 'Donor portal', state: { status: 'UP', lastResponseTimeMs: 212, lastHttpStatus: 200, lastCheckedAt: new Date(Date.now() - 18_000).toISOString(), statusChangedAt: new Date(Date.now() - 4 * 86_400_000).toISOString() } }),
+  monitor({ id: 'm1', name: 'Donor portal', state: { status: 'UP', lastResponseTimeMs: 212, lastHttpStatus: 200, lastCheckedAt: new Date(NOW - 18_000).toISOString(), statusChangedAt: new Date(NOW - 4 * 86_400_000).toISOString() } }),
   monitor({ id: 'm2', name: 'Payments API' }),
-  monitor({ id: 'm3', name: 'Public status page', state: { status: 'PENDING', nextCheckAt: new Date(Date.now() + 41_000).toISOString(), statusChangedAt: new Date(Date.now() - 60_000).toISOString() } }),
+  monitor({ id: 'm3', name: 'Public status page', state: { status: 'PENDING', nextCheckAt: new Date(NOW + 41_000).toISOString(), statusChangedAt: new Date(NOW - 60_000).toISOString() } }),
 ];
 
 async function openList(role: Role, query = ''): Promise<AppHarness> {
@@ -29,6 +29,13 @@ async function answerList(app: AppHarness, items = MONITORS, byStatus = { UP: 1,
 }
 
 describe('MonitorsPage', () => {
+  // The relative times ("18 s ago", "Next check in 41 s") are read against the instant of the fixtures, not the wall clock.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('shows a loading state, then the summary tiles and the table', async () => {
     const app = await openList('OWNER');
     await app.settle();

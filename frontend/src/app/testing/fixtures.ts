@@ -1,6 +1,7 @@
 /** Bodies of the API as the pages receive them, for the component tests. */
 
-const NOW = Date.now();
+/** The instant the fixtures are dated from. A test that checks a relative time in seconds freezes `Date` on it. */
+export const NOW = Date.now();
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
 
 export const monitor = (changes: Record<string, unknown> = {}) => ({
