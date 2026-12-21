@@ -151,20 +151,21 @@ Las otras comprobaciones del frontend corren antes, en `generate-resources`: `np
 
 `EndpointAuthorizationMatrixIT` no cambia: la interfaz no es un endpoint de la API, y solo recorre lo registrado bajo `/api/`.
 
-### E2E de la interfaz (OW-052)
+### E2E de la interfaz
 
-Las pruebas de navegador (Playwright 1.66.1 y `@axe-core/playwright` 4.14.1, versiones exactas) viven en `e2e/`, un paquete aparte de `frontend/` para no compartir su lockfile. No arrancan la aplicación: se ejecutan contra el **jar real** con el perfil `local`, una base desechable y Mailpit. Cubren lo que ni Vitest ni los IT pueden ver: el navegador de verdad, la cookie de refresh, la CSP y el contraste.
+Las pruebas de navegador (Playwright 1.66.1 y `@axe-core/playwright` 4.14.1, versiones exactas) viven en `e2e/`, un paquete aparte de `frontend/` para no compartir su lockfile. No arrancan la aplicación: se ejecutan contra el **jar real** con el perfil `local`, una base desechable y Mailpit. Cubren lo que ni Vitest ni los IT pueden ver: el navegador de verdad, la cookie de refresh, la CSP y el contraste. Desde OW-053 también el motor de monitoreo real: los monitores de las pruebas vigilan un destino local y sus checks llegan a la página, sin simular nada.
 
 ```text
 e2e/
 ├── playwright.config.ts          los tres proyectos y el proxy
 ├── playwright.gallery.config.ts  la galería de capturas (fuera de CI)
 ├── scripts/
-│   ├── start-app.sh              arranca el jar con los orígenes, el base-url y los límites que piden las pruebas
-│   └── https-proxy.mjs           el proxy HTTPS de prueba
-├── support/                      env, Mailpit, API de la aplicación, fixtures (CSP y consola), axe y utilidades de UI
-├── tests/                        smoke, infraestructura, cuenta, sesión, shell, páginas y ng-serve
-└── capture/gallery.spec.ts       las capturas
+│   ├── start-app.sh              arranca el jar con los orígenes, el base-url, los límites y el egress que piden las pruebas
+│   ├── https-proxy.mjs           el proxy HTTPS de prueba
+│   └── target-server.mjs         el destino de prueba que vigilan los monitores
+├── support/                      env, Mailpit, API de la aplicación, fixtures (CSP y consola), axe, utilidades de UI y los datos de la galería
+├── tests/                        smoke, infraestructura, cuenta, sesión, shell, páginas, ng-serve, organizaciones y proyectos, calidad, monitores y permisos
+└── capture/                      las capturas: gallery.spec.ts (cuenta y shell) y workspace.spec.ts (organizaciones, proyectos y monitores)
 ```
 
 | Proyecto | Navegador | Origen | Qué corre |
@@ -180,6 +181,17 @@ e2e/
 - Playwright lo arranca como `webServer` y lo comprueba con `/__proxy_health`, que responde el propio proxy.
 
 **Orígenes de confianza.** `refresh` y `logout` solo aceptan el origen del emisor del JWT y la lista `opswatch.security.cors.allowed-origins` (`TrustedOrigins`). Cada origen desde el que se prueba tiene que estar en ella: el `http` directo (es el emisor), el `https` del proxy y `http://localhost:4200`. `e2e/scripts/start-app.sh` los pone, junto con `opswatch.web.base-url` (los enlaces de los emails) y los límites de frecuencia sin freno, porque todos los tests salen de `127.0.0.1`. Sin los límites, el registro (5 por hora) devolvería `429` en el primer minuto.
+
+**Destino de prueba de los monitores.** `scripts/target-server.mjs` es un servidor `node:http` en `127.0.0.1` que el motor de la aplicación vigila de verdad. Sus rutas:
+
+| Ruta | Respuesta |
+|---|---|
+| `/ok` | `200` al instante: el monitor que está `UP` |
+| `/slow` | `200` tras 1 200 ms (`?ms=N` lo cambia, hasta 10 000): por encima de un umbral de degradación de 500 ms, el monitor `DEGRADED` |
+| `/fail` | `500` al instante: el monitor `DOWN` |
+| `/__health`, `/__hits` | Para Playwright: que está arriba y cuántas peticiones recibieron las tres rutas anteriores |
+
+Escucha en `E2E_TARGET_PORT` (8099 por defecto; siempre 1024 o más, porque la política solo admite los puertos 80, 443 y 1024-65535). Playwright lo arranca como `webServer`, igual que el proxy, en las dos configuraciones (`support/servers.ts`): la de las pruebas y la de la galería. Para que la política SSRF deje al motor llegar a él, `start-app.sh` abre `opswatch.egress.allowed-private-cidrs=127.0.0.0/8` (`E2E_EGRESS_CIDRS` lo cambia), como en la verificación de la v0.5.0; `DeploymentGuardrails` lo prohíbe en `production`. Los monitores de las pruebas apuntan a `http://127.0.0.1:<puerto>`, no a `localhost`: la política rechaza siempre ese nombre, también con el loopback abierto.
 
 **Correrlo en local.** Hace falta Node 26.15.1 (`e2e/.node-version`), Docker y el jar. En Git Bash:
 
@@ -197,7 +209,9 @@ npm run test:all                               # los tres, como el job de CI
 npm run gallery                                # las capturas, en e2e/gallery/
 ```
 
-Si la aplicación corre en otro puerto (con otra en el 8080), `E2E_APP_URL`, `E2E_HTTPS_PORT` y `E2E_NG_SERVE_URL` apuntan las pruebas, y `start-app.sh` toma `E2E_APP_PORT`, `E2E_MGMT_PORT`, `E2E_HTTPS_PORT` y `E2E_NG_ORIGIN`. `E2E_MAILPIT_URL` cambia el Mailpit (`http://localhost:8025`). Antes de empezar, `support/global-setup.ts` comprueba que la aplicación y Mailpit responden y dice qué falta.
+Si la aplicación corre en otro puerto (con otra en el 8080), `E2E_APP_URL`, `E2E_HTTPS_PORT`, `E2E_NG_SERVE_URL` y `E2E_TARGET_PORT` apuntan las pruebas, y `start-app.sh` toma `E2E_APP_PORT`, `E2E_MGMT_PORT`, `E2E_HTTPS_PORT`, `E2E_NG_ORIGIN` y `E2E_EGRESS_CIDRS`. Sin `E2E_APP_URL`, `globalSetup` busca la aplicación en el 8080. `E2E_MAILPIT_URL` cambia el Mailpit (`http://localhost:8025`). Antes de empezar, `support/global-setup.ts` comprueba que la aplicación y Mailpit responden y dice qué falta.
+
+**Navegadores.** Tras subir la versión de Playwright o en una máquina nueva, `npx playwright install chromium webkit` en `e2e/`: cada versión trae sus propias revisiones y sin ellas el test no arranca.
 
 **Qué se prueba.**
 
@@ -207,6 +221,10 @@ Si la aplicación corre en otro puerto (con otra en el 8080), `E2E_APP_URL`, `E2
 - `session.spec.ts`: `localStorage` y `sessionStorage` solo con `ow-theme`, cookie `HttpOnly`, recarga que conserva la sesión, **dos pestañas que recargan a la vez** sin ningún refresh fallido, y cierre de sesión entre pestañas.
 - `shell.spec.ts`: `/` redirige a los monitores, selectores de organización y proyecto, navegación, estados vacíos, tema (System, Light y Dark se aplican y persisten) y el XSS: un nombre de organización `<img src=x onerror=alert(1)>` se ve literal y no ejecuta nada.
 - `pages.spec.ts`: cada página pública y el shell cargan sin violaciones; axe sin violaciones `serious` ni `critical`, en claro y en oscuro, en login, registro y shell.
+- `workspace.spec.ts` (OW-053): organizaciones y proyectos desde la interfaz. Alta de una organización y de su primer proyecto desde los estados vacíos; la lista con el nombre y el rol de cada organización; renombrar desde los ajustes, con el shell al día; borrar la organización, que pide su nombre y deja la cuenta sin ella; la lista de proyectos, el alta de otro y el cambio al nuevo; editar y borrar un proyecto con confirmación; y el XSS: los nombres con HTML se ven como texto. El estado que comprueba fuera de la página lo lee de la API, no del navegador.
+- `workspace-quality.spec.ts` (OW-053): las páginas de organizaciones, proyectos y monitores en conjunto. axe sin violaciones `serious` ni `critical` en cada una, en claro y en oscuro, y en los tres diálogos de borrado; el gráfico del detalle en los dos temas; y sin scroll lateral en el iPhone 15. Necesita un monitor con dos checks (el gráfico se dibuja con dos respuestas), así que espera al motor: el primero llega a los 30 s de crearlo y el segundo, un intervalo después.
+- `monitors.spec.ts` (OW-053): los monitores contra el destino de prueba y el motor real. El recorrido de alta, con los checks que llegan solos al detalle (la página se recarga cada 30 s) y el gráfico; una URL que la política SSRF rechaza (`target-not-allowed`), señalada en el campo de la URL con `aria-invalid`, sin crear nada; un timeout que el intervalo no admite, en su campo; el método `HEAD` y una cabecera, que la edición muestra solo por su nombre (el valor es de solo escritura); editar el nombre y el intervalo; pausar y reanudar, con la lista al día; borrar con confirmación; la lista con los cinco estados, los filtros por estado y por nombre, y que los filtros sobreviven a una recarga; que un monitor de otro proyecto o inexistente da «Monitor not found»; y el XSS en el nombre y en la URL. Lo que espera un check admite hasta 90 s.
+- `permissions.spec.ts` (OW-053): qué ve cada rol. Para `VIEWER`, `MEMBER` y `ADMIN`, las acciones que la API les negaría no se muestran (ni deshabilitadas) en las listas, el detalle del monitor, los ajustes y los menús del shell, y la API sigue dando `403` a lo que la interfaz no muestra; el `OWNER` las ve todas; y una organización ajena da «Organization not found» sin filtrar nada del dueño.
 
 Las amenazas que cubre cada una están en el [modelo de amenazas](../security/threat-model.md#1-alcance).
 
@@ -214,12 +232,17 @@ Las amenazas que cubre cada una están en el [modelo de amenazas](../security/th
 
 - Los emails son únicos por test (`e2e-<etiqueta>-<8 hex>@e2e.test`): la base y Mailpit son compartidos y no se limpia nada. `waitForEmail` filtra por destinatario y asunto exacto, y `alreadySeen` distingue un reenvío del primer email.
 - La preparación va por la API, directo al puerto `http` de la aplicación, sea cual sea el proyecto: una prueba que solo necesita una cuenta o una organización no pasa por el navegador para tenerla.
+- **Un miembro con rol** (`VIEWER`, `MEMBER` o `ADMIN`) también se crea por la API y por el flujo real: el dueño invita, el token se lee del email en Mailpit y la cuenta invitada lo acepta con su sesión (`addMember`).
+- **WebKit tras iniciar sesión.** `expectSignedIn` (`support/ui.ts`) espera a `networkidle`. Sin eso, un `page.goto` justo después del login cancelaba una carga en curso y WebKit registraba «Importing a module script failed», un error de consola que el fixture achacaba a la aplicación.
+- **Los tests de `tests/` van siempre contra la API real.** Nada de `page.route` ni de datos simulados.
 - Los nombres accesibles (`getByRole`, `getByLabel` con `exact: true`) son el contrato entre las páginas y las pruebas; `getByLabel('Password')` sin `exact` también casaría con un botón «Show password».
 - Sin esperas fijas: `expect` con reintento y `expect.poll`. Sin reintentos de tests (`retries: 0`).
 - **Violaciones de CSP y errores de consola.** El fixture `diagnostics` (automático) las cuenta en todas las páginas del contexto, incluidas las pestañas nuevas, y falla el test al terminar. Un `securitypolicyviolation` se recoge con un script de inicio, así que cubre también cada navegación. Los `Failed to load resource` de llamadas a `/api/` no cuentan como error de consola: la recuperación de la sesión hace un refresh que da `401` sin cookie, y las pruebas de fallo provocan `401`, `403` y `429`; lo que ve el usuario de ellos lo comprueba cada test.
 - **Trampa de las capturas.** En WebKit, `page.screenshot()` inyecta una hoja de estilo que la CSP bloquea («Refused to apply a stylesheet»). No es de la aplicación. Los tests no hacen capturas, así que su comprobación final es exacta; la galería, que sí, la desactiva (`strictDiagnostics: false`) y llama a `assertClean()` justo antes de cada captura, que es el único momento en que puede saberlo. Si una prueba nueva captura, tiene que hacer lo mismo.
 
-**Galería.** `npm run gallery` (fuera de CI) captura login, registro, `Check your email`, verificación (válida y no válida), reset, y el shell con datos, sin organizaciones y sin proyectos, en claro y en oscuro, en escritorio (1440×900) y en iPhone 15 (WebKit, tras el proxy). Salen en `e2e/gallery/<proyecto>/<página>-<tema>.png`, ignorado por git. Es la entrada de la revisión visual contra las maquetas de la dirección A.
+**Galería.** `npm run gallery` (fuera de CI) captura login, registro, `Check your email`, verificación (válida y no válida), reset, y el shell con datos, sin organizaciones y sin proyectos, y desde OW-053 las quince pantallas de `capture/workspace.spec.ts`: `organizations`, `organization-new`, `projects`, `project-new`, `organization-settings`, `organization-delete-dialog`, `project-settings`, `project-delete-dialog`, `monitors`, `monitors-filtered`, `monitor-detail`, `monitor-edit`, `monitor-new`, `monitor-new-rejected` y `monitors-empty`. Todas, en claro y en oscuro, en escritorio (1440×900) y en iPhone 15 (WebKit, tras el proxy). Salen en `e2e/gallery/<proyecto>/<página>-<tema>.png`, ignorado por git. Es la entrada de la revisión visual contra las maquetas de la dirección A.
+
+Solo la galería simula datos: la lista de monitores y el detalle y la edición de Payments API (CharityLink, en `support/demo.ts`) responden con `page.route` y datos de demostración, porque el motor real tardaría minutos en dar los cinco estados y 200 checks. Lo demás de la galería (sesión, organizaciones, proyectos, el formulario de alta con su `422`) va contra la API real.
 
 **Job `e2e` de CI** (`.github/workflows/ci.yml`, inspirado en `zap.yml`). No usa Compose para la aplicación, solo para PostgreSQL y Mailpit: un jar en el runner es lo mismo que sirve `java -jar`, y deja el `ng serve` y el proxy en la misma máquina.
 
@@ -228,7 +251,7 @@ Las amenazas que cubre cada una están en el [modelo de amenazas](../security/th
 3. `./mvnw -B -DskipTests package`: el jar con la interfaz, que deja además las dependencias de `frontend/` para `ng serve`.
 4. `bash e2e/scripts/start-app.sh` en segundo plano y espera a `/actuator/health` (puerto de gestión 8081).
 5. `npm ci` y `npx playwright install --with-deps chromium webkit` en `e2e/`.
-6. `npm run test:all`: los tres proyectos. Si falla, sube `e2e/playwright-report` y `e2e/test-results` (con las trazas) y el log de la aplicación.
+6. `npm run test:all`: los tres proyectos; Playwright arranca el proxy, el destino de prueba y `ng serve`. Si falla, sube `e2e/playwright-report` y `e2e/test-results` (con las trazas) y el log de la aplicación.
 
 El job es un check obligatorio de `main` desde OW-052 ([CI/CD](../devops/ci-cd.md)). Dependabot vigila `e2e/` (grupo `playwright`).
 

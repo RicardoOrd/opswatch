@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend) y OW-052 (la sesión y la navegación) también; sigue OW-053 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación) y OW-053 (las pantallas de organizaciones, proyectos y monitores) también; sigue OW-054 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1643,16 +1643,16 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** `testing-strategy.md` y `threat-model.md` §1 al día; la galería revisada por Ricardo. El job `e2e` pasa a ser un check obligatorio de `main` desde esta fase: añadirlo a la protección de la rama lo hace Ricardo (pendiente de confirmar en el plan). El README mueve a Implemented lo que ya está en `main`; el registro de la F2 en el plan.
 
 ### OW-053 · Pantallas de monitores, organizaciones y proyectos
-`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F3 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), la primera mitad del recorrido de la demo. Con la sesión y el shell de OW-052, faltan las pantallas de lo que se vigila. Los tipos salen de `docs/api/openapi.json`.
 - **Objective:** crear y gestionar organizaciones, proyectos y monitores desde la interfaz, y ver el estado y el historial de cada monitor.
 - **Tasks:**
-  - [ ] Organizaciones y proyectos: lista, alta, edición y borrado, y el cambio de organización y de proyecto activos del shell.
-  - [ ] Monitores: lista con su resumen de estado; detalle con el gráfico de los últimos 200 checks y las estadísticas; alta y edición, que muestran los errores de la API por campo (incluida la política SSRF); pausa, reanudación y borrado con confirmación.
-  - [ ] Estados vacíos, de carga y de error en cada pantalla, y los permisos por rol: un `VIEWER` no ve acciones que daría `403`.
-  - [ ] E2E de monitores (`tester`): un monitor contra un destino de prueba local, con `opswatch.egress.allowed-private-cidrs=127.0.0.0/8` como en la verificación de la v0.5.0.
-  - [ ] Galería de capturas comparada con las maquetas de A.
+  - [x] Organizaciones y proyectos: lista, alta, edición y borrado, y el cambio de organización y de proyecto activos del shell.
+  - [x] Monitores: lista con su resumen de estado; detalle con el gráfico de los últimos 200 checks y las estadísticas; alta y edición, que muestran los errores de la API por campo (incluida la política SSRF); pausa, reanudación y borrado con confirmación.
+  - [x] Estados vacíos, de carga y de error en cada pantalla, y los permisos por rol: un `VIEWER` no ve acciones que daría `403`.
+  - [x] E2E de monitores (`tester`): un monitor contra un destino de prueba local, con `opswatch.egress.allowed-private-cidrs=127.0.0.0/8` como en la verificación de la v0.5.0.
+  - [x] Galería de capturas comparada con las maquetas de A.
 - **Acceptance Criteria:**
   - desde la interfaz se crea una organización, un proyecto y un monitor que acaba con sus checks en el detalle;
   - una URL rechazada por la política SSRF muestra el error de la API en el campo;
