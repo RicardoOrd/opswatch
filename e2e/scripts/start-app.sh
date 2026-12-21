@@ -5,7 +5,9 @@
 #     del emisor del JWT y esa lista (TrustedOrigins). Son el http directo (el emisor), el https del proxy de WebKit
 #     y el de ng serve (http://localhost:4200);
 #   - opswatch.web.base-url, para que los emails de cuenta lleven enlace;
-#   - los limites de frecuencia sin freno: todos los tests salen de 127.0.0.1 (como compose.zap.yml);
+#   - los limites de frecuencia sin freno: todos los tests salen de 127.0.0.1 (como compose.zap.yml). Incluye los de las
+#     paginas publicas de destinatarios (confirmar y darse de baja, por IP), los presupuestos de peticiones de
+#     confirmacion (por organizacion y por usuario) y el de las pruebas de un canal (OW-054);
 #   - 127.0.0.0/8 en opswatch.egress.allowed-private-cidrs: el motor vigila el destino de prueba de los monitores
 #     (scripts/target-server.mjs, en 127.0.0.1), y la politica SSRF rechaza el loopback salvo que se abra. Es lo que
 #     hizo la verificacion de la v0.5.0. Solo para pruebas: DeploymentGuardrails lo prohibe en `production`.
@@ -42,6 +44,17 @@ done
 for limit in REGISTERPERIP RESENDVERIFICATIONPERIP RESENDVERIFICATIONPEREMAIL PASSWORDRESETPERIP PASSWORDRESETPEREMAIL; do
   export "OPSWATCH_SECURITY_RATELIMIT_${limit}=100000/1h"
 done
+
+# Confirmar, darse de baja y volver a suscribirse: las paginas publicas de destinatarios (10 por minuto por IP)
+for limit in CONFIRMPERIP UNSUBSCRIBEPERIP ONECLICKPERIP; do
+  export "OPSWATCH_NOTIFICATION_RECIPIENTS_${limit}=100000/1m"
+done
+# Peticiones de confirmacion: crear un canal de email, cambiar sus destinatarios y reenviar (20 por hora)
+for limit in RATELIMITPERORGANIZATION RATELIMITPERUSER; do
+  export "OPSWATCH_NOTIFICATION_RECIPIENTS_${limit}=100000/1h"
+done
+# `Send test` de un canal (5 por minuto por canal)
+export OPSWATCH_NOTIFICATION_TEST_RATELIMIT="100000/1m"
 
 exec "${JAVA:-java}" -jar target/opswatch.jar \
   --spring.profiles.active=local \
