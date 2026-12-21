@@ -107,11 +107,10 @@ type Data = { readonly summary: MonitorSummary; readonly monitors: readonly Moni
                 type="button"
                 class="tile"
                 [attr.aria-pressed]="activeStatus() === status"
-                [attr.aria-label]="count(loaded, status) + ' ' + label(status)"
                 (click)="toggleStatus(status)"
               >
-                <span class="tile-count mono">{{ count(loaded, status) }}</span>
-                <span class="tile-label st-{{ kind(status) }}">
+                <span class="tile-count mono">{{ count(loaded, status) }}</span
+                >&ngsp;<span class="tile-label st-{{ kind(status) }}">
                   <ow-status-glyph [kind]="kind(status)" />
                   <span>{{ label(status) }}</span>
                 </span>

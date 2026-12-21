@@ -112,6 +112,8 @@ describe('failureRuns', () => {
   it('labels a run by its reason', () => {
     expect(runLabel({ start: 0, end: 18, count: 19, reason: 'TIMEOUT' })).toBe('19 timeouts in a row');
     expect(runLabel({ start: 0, end: 3, count: 4, reason: null })).toBe('4 failed checks in a row');
+    expect(runLabel({ start: 2, end: 2, count: 1, reason: 'TIMEOUT' })).toBe('1 timeout');
+    expect(runLabel({ start: 2, end: 2, count: 1, reason: 'CONNECTION_FAILED' })).toBe('1 failed check');
   });
 });
 
@@ -170,10 +172,48 @@ describe('buildChart', () => {
     const model = buildChart(checks, options);
 
     expect(model.bands).toHaveLength(2);
-    expect(model.bands[0]?.label).toBeNull();
-    expect(model.bands[1]?.label).toBe('10 timeouts in a row');
+    expect(model.runLabel?.text).toBe('10 timeouts in a row');
     expect(model.failedChecks).toBe(12);
     expect(model.summary).toContain('12 failed');
+  });
+
+  it('labels the longest run however narrow its band is, ending where the run ends', () => {
+    const checks = [
+      ...Array.from({ length: 181 }, (_, i) => check(i, 'UP', 100)),
+      ...Array.from({ length: 19 }, (_, i) => check(181 + i, 'DOWN', null, 'TIMEOUT')),
+    ];
+    const model = buildChart(checks, options);
+    const band = model.bands[0];
+
+    expect(band && band.width < 110).toBe(true);
+    expect(model.runLabel?.text).toBe('19 timeouts in a row');
+    expect(model.runLabel?.anchor).toBe('end');
+    expect(model.runLabel?.x).toBeLessThanOrEqual(model.plot.right);
+  });
+
+  it('starts the label at the left edge when the run is too close to it to end there', () => {
+    const checks = [
+      ...Array.from({ length: 3 }, (_, i) => check(i, 'DOWN', null, 'TIMEOUT')),
+      ...Array.from({ length: 60 }, (_, i) => check(3 + i, 'UP', 100)),
+    ];
+    const model = buildChart(checks, options);
+
+    expect(model.runLabel?.anchor).toBe('start');
+    expect(model.runLabel?.x).toBeGreaterThanOrEqual(model.plot.left);
+  });
+
+  it('labels a single failure in the singular, with no band', () => {
+    const model = buildChart(
+      [check(0, 'UP', 100), check(1, 'DOWN', null, 'TIMEOUT'), check(2, 'UP', 100)],
+      options,
+    );
+
+    expect(model.bands).toEqual([]);
+    expect(model.runLabel?.text).toBe('1 timeout');
+  });
+
+  it('has no run label when nothing failed', () => {
+    expect(buildChart([check(0, 'UP', 1), check(1, 'UP', 2)], options).runLabel).toBeNull();
   });
 
   it('puts a triangle on every degraded check', () => {
@@ -195,6 +235,17 @@ describe('buildChart', () => {
     expect(model.threshold?.label).toBe('Degraded above 2,000 ms');
     expect(model.threshold?.y).toBeGreaterThanOrEqual(model.plot.top);
     expect(model.yTicks[model.yTicks.length - 1]?.value).toBeGreaterThanOrEqual(2000);
+  });
+
+  it('labels the time axis every 30 minutes when they fit', () => {
+    const model = buildChart(
+      Array.from({ length: 191 }, (_, i) => check(i, i % 2 ? 'UP' : 'UP', 100 + i)),
+      { ...options, width: 700, maxTimeTicks: 8, utcOffsetMs: 0 },
+    );
+
+    expect(model.xTicks.map((tick) => tick.label)).toEqual([
+      '06:00', '06:30', '07:00', '07:30', '08:00', '08:30', '09:00',
+    ]);
   });
 
   it('has no threshold unless the monitor has one', () => {

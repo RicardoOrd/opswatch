@@ -15,7 +15,9 @@ import { formatInt } from '../../core/format/format';
 const FALLBACK_WIDTH = 720;
 /** Under this width the chart is shorter and carries fewer labels on the time axis. */
 const NARROW = 520;
-const LABEL_SPACE = 92;
+const LABEL_SPACE = 76;
+const HEIGHT = 330;
+const HEIGHT_NARROW = 230;
 
 /**
  * The response-time chart of a monitor, drawn as an SVG from the numbers of `buildChart`: the line
@@ -44,16 +46,6 @@ const LABEL_SPACE = 92;
             [attr.width]="band.width"
             [attr.height]="chart.plot.bottom - chart.plot.top"
           />
-          @if (band.label) {
-            <text
-              class="band-label"
-              text-anchor="end"
-              [attr.x]="band.x + band.width - 6"
-              [attr.y]="chart.plot.top + 14"
-            >
-              {{ band.label }}
-            </text>
-          }
         }
         @for (tick of chart.yTicks; track tick.value) {
           <line
@@ -80,9 +72,6 @@ const LABEL_SPACE = 92;
             [attr.y1]="threshold.y"
             [attr.y2]="threshold.y"
           />
-          <text class="threshold-label" [attr.x]="chart.plot.left + 6" [attr.y]="threshold.y - 6">
-            {{ threshold.label }}
-          </text>
         }
         <path class="line" pathLength="1" [attr.d]="chart.line" />
         @for (dot of chart.dots; track $index) {
@@ -99,6 +88,22 @@ const LABEL_SPACE = 92;
             [attr.width]="mark.width"
             [attr.height]="mark.height"
           />
+        }
+        <!-- The labels come last so their halo sits over the line and the marks. -->
+        @if (chart.threshold; as threshold) {
+          <text class="threshold-label" [attr.x]="chart.plot.left + 6" [attr.y]="threshold.y - 6">
+            {{ threshold.label }}
+          </text>
+        }
+        @if (chart.runLabel; as run) {
+          <text
+            class="band-label"
+            [attr.text-anchor]="run.anchor"
+            [attr.x]="run.x"
+            [attr.y]="chart.plot.top + 14"
+          >
+            {{ run.text }}
+          </text>
         }
       </svg>
       <ul class="legend">
@@ -160,6 +165,10 @@ const LABEL_SPACE = 92;
     .threshold-label {
       fill: var(--ink-3);
       font: 12px var(--font-mono);
+      paint-order: stroke;
+      stroke: var(--paper);
+      stroke-width: 4px;
+      stroke-linejoin: round;
     }
     .line {
       fill: none;
@@ -183,6 +192,10 @@ const LABEL_SPACE = 92;
     .band-label {
       fill: var(--down);
       font: 600 12px var(--font-ui);
+      paint-order: stroke;
+      stroke: var(--down-bg);
+      stroke-width: 3px;
+      stroke-linejoin: round;
     }
     @keyframes draw {
       from {
@@ -255,7 +268,7 @@ export class ResponseChart {
     const width = this.width();
     return buildChart(checks, {
       width,
-      height: width < NARROW ? 200 : 260,
+      height: width < NARROW ? HEIGHT_NARROW : HEIGHT,
       thresholdMs: this.thresholdMs(),
       maxTimeTicks: Math.max(2, Math.floor(width / LABEL_SPACE)),
     });

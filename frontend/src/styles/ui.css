@@ -1301,3 +1301,26 @@
 .headers legend {
   margin-bottom: var(--s3);
 }
+
+/* Statistics: closer to the mockup, with tighter rows and small sub-headings without a rule */
+.stats-table th,
+.stats-table td,
+.stats-table tbody th {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.stats-table .group-row th {
+  padding-top: var(--s4);
+  padding-bottom: var(--s1);
+  border-bottom: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.stats-table .lead-row th,
+.stats-table .lead-row td {
+  padding-top: var(--s2);
+  padding-bottom: var(--s2);
+}

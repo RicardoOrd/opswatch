@@ -47,13 +47,17 @@ export type ChartModel = {
   readonly degraded: readonly { readonly path: string }[];
   /** One small mark at the foot of the chart for every failed check. */
   readonly failures: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number }[];
-  /** A tonal band behind every run of two or more failures; only the longest carries a label. */
+  /** A tonal band behind every run of two or more failures. */
   readonly bands: readonly {
     readonly x: number;
     readonly width: number;
     readonly count: number;
-    readonly label: string | null;
   }[];
+  /**
+   * The label of the longest run of failures, at the top of the chart and ending where the run
+   * ends. When it would leave the plot on the left it starts at the left edge instead.
+   */
+  readonly runLabel: { readonly text: string; readonly x: number; readonly anchor: 'start' | 'end' } | null;
   readonly threshold: { readonly y: number; readonly label: string } | null;
   readonly responses: number;
   readonly rangeLabel: string;
@@ -65,7 +69,9 @@ const MARGIN_TOP = 12;
 const MARGIN_RIGHT = 8;
 const MARGIN_BOTTOM = 26;
 const FAILURE_MARK_HEIGHT = 4;
-const MIN_BAND_LABEL_WIDTH = 110;
+/** Rough width of a character of the label (12 px, semibold), to keep it inside the plot. */
+const LABEL_CHAR_WIDTH = 6.6;
+const LABEL_PAD = 6;
 
 /** Smallest 1, 2, 5 or 10 times a power of ten that is near the raw step (the usual «nice number»). */
 export function niceStep(raw: number): number {
@@ -168,11 +174,16 @@ export function failureRuns(checks: readonly ChartCheck[]): FailureRun[] {
   return runs;
 }
 
-/** `19 timeouts in a row`, or `4 failed checks in a row` when the reasons differ. */
+/**
+ * `19 timeouts in a row`, or `4 failed checks in a row` when the reasons differ; a single failure
+ * is `1 timeout` or `1 failed check`.
+ */
 export function runLabel(run: FailureRun): string {
-  return run.reason === 'TIMEOUT'
-    ? `${run.count} timeouts in a row`
-    : `${run.count} failed checks in a row`;
+  const timeouts = run.reason === 'TIMEOUT';
+  if (run.count === 1) {
+    return timeouts ? '1 timeout' : '1 failed check';
+  }
+  return timeouts ? `${run.count} timeouts in a row` : `${run.count} failed checks in a row`;
 }
 
 function median(values: readonly number[]): number {
@@ -275,9 +286,17 @@ export function buildChart(checks: readonly ChartCheck[], options: ChartOptions)
         x: round(x0),
         width: round(Math.max(2, x1 - x0)),
         count: run.count,
-        label: run === longest && x1 - x0 >= MIN_BAND_LABEL_WIDTH ? runLabel(run) : null,
       };
     });
+  let placed: ChartModel['runLabel'] = null;
+  if (longest) {
+    const text = runLabel(longest);
+    const end = Math.min(plot.right, px(longest.end) + unit / 2);
+    const fits = end - LABEL_PAD - text.length * LABEL_CHAR_WIDTH >= plot.left;
+    placed = fits
+      ? { text, x: round(end - LABEL_PAD), anchor: 'end' }
+      : { text, x: round(plot.left + LABEL_PAD), anchor: 'start' };
+  }
 
   const ticks = timeTicks(first, last, options.maxTimeTicks ?? 6, options.utcOffsetMs);
   const multiDay = last - first > 36 * HOUR;
@@ -309,6 +328,7 @@ export function buildChart(checks: readonly ChartCheck[], options: ChartOptions)
     degraded,
     failures,
     bands,
+    runLabel: placed,
     threshold:
       threshold === null ? null : { y: round(y(threshold)), label: `Degraded above ${formatInt(threshold)} ms` },
     responses: responses.length,

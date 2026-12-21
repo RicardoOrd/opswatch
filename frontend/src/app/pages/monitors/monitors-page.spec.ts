@@ -39,7 +39,16 @@ describe('MonitorsPage', () => {
     expect(heading(app.root)).toBe('Monitors');
     const group = app.root.querySelector('[role="group"][aria-label="Filter by status"]') as HTMLElement;
     const tiles = Array.from(group.querySelectorAll('button'));
-    expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual([
+    // The name comes from the visible content (a space between the figure and the word), not from an aria-label.
+    expect(tiles.every((tile) => !tile.hasAttribute('aria-label'))).toBe(true);
+    expect(tiles.map((tile) => tile.textContent)).toEqual([
+      '1 Down',
+      '0 Degraded',
+      '1 Up',
+      '0 Paused',
+      '1 Pending',
+    ]);
+    expect(tiles.map((tile) => text(tile))).toEqual([
       '1 Down',
       '0 Degraded',
       '1 Up',
