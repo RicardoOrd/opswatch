@@ -94,8 +94,24 @@ export const test = base.extend<Fixtures>({
 
 export { expect };
 
-/** axe, with the `serious` and `critical` impacts as failures; the lesser ones are left to the design review. */
+/**
+ * axe, with the `serious` and `critical` impacts as failures; the lesser ones are left to the design review.
+ *
+ * axe reads the colours as they are painted: a page, a notice or a theme still fading in gives a false contrast
+ * failure (1.06 on a heading at the start of the page transition, in WebKit on the CI). So it waits for the requests
+ * that may still add content and for every finite animation; the infinite ones (the pulse of `Down`, the shimmer of
+ * the skeletons) never end and are left out.
+ */
 export async function expectNoSeriousViolations(page: Page): Promise<void> {
+  await page.waitForLoadState('networkidle');
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined)),
+    ),
+  );
   const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations
     .filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')
