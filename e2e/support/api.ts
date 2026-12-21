@@ -14,10 +14,10 @@ export interface Account {
 }
 
 /** A new account with a unique email (the base is shared) and a password that is not in the common-passwords list. */
-export function newAccount(label = 'user'): Account {
+export function newAccount(label = 'user', displayName?: string): Account {
   const id = randomUUID();
   return {
-    displayName: `E2E ${label}`,
+    displayName: displayName ?? `E2E ${label}`,
     email: `e2e-${label}-${id.slice(0, 8)}@e2e.test`.toLowerCase(),
     password: `e2e-${id}`,
   };
@@ -55,8 +55,12 @@ export async function login(api: APIRequestContext, account: Account): Promise<s
 }
 
 /** Registered and verified, ready to sign in. */
-export async function createVerifiedAccount(api: APIRequestContext, label = 'user'): Promise<Account> {
-  const account = newAccount(label);
+export async function createVerifiedAccount(
+  api: APIRequestContext,
+  label = 'user',
+  displayName?: string,
+): Promise<Account> {
+  const account = newAccount(label, displayName);
   await register(api, account);
   await verify(api, account);
   return account;
@@ -107,9 +111,9 @@ export async function createProject(
 /** A verified account with one organization and one project: what most shell tests start from. */
 export async function createWorkspace(
   api: APIRequestContext,
-  options: { label?: string; organizationName?: string; projectName?: string } = {},
+  options: { label?: string; displayName?: string; organizationName?: string; projectName?: string } = {},
 ): Promise<{ account: Account; organization: Created; project: Created }> {
-  const account = await createVerifiedAccount(api, options.label);
+  const account = await createVerifiedAccount(api, options.label, options.displayName);
   const accessToken = await login(api, account);
   const organization = await createOrganization(api, accessToken, options.organizationName ?? 'Acme Corp');
   const project = await createProject(api, accessToken, organization.id, options.projectName ?? 'Website');
@@ -131,8 +135,9 @@ export async function addMember(
   ownerAccessToken: string,
   organizationId: string,
   role: Exclude<Role, 'OWNER'>,
+  displayName?: string,
 ): Promise<Account> {
-  const member = await createVerifiedAccount(api, role.toLowerCase());
+  const member = await createVerifiedAccount(api, role.toLowerCase(), displayName);
   const invitation = await api.post(`/api/v1/organizations/${organizationId}/invitations`, {
     data: { email: member.email, role },
     headers: bearer(ownerAccessToken),
@@ -493,4 +498,174 @@ export async function waitForRecipientConfirmed(
       timeout: 15_000,
     })
     .toBe(true);
+}
+
+// --- Members, invitations, audit log and account (OW-055) ---
+
+export interface MemberView {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: Role;
+  joinedAt: string;
+  version: number;
+}
+
+export interface InvitationView {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: Role;
+  status: 'PENDING' | 'EXPIRED';
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface AuditEntryView {
+  id: string;
+  occurredAt: string;
+  action: string;
+  actor: { id: string; displayName: string | null } | null;
+  target: { type: string; id: string };
+  details: Record<string, unknown>;
+  requestId: string | null;
+}
+
+export async function listMembers(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+): Promise<MemberView[]> {
+  const response = await api.get(`/api/v1/organizations/${organizationId}/members?size=100`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list members').toBe(200);
+  return ((await response.json()) as { items: MemberView[] }).items;
+}
+
+/** The member of the organization with this account's email. */
+export async function memberOf(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  account: Pick<Account, 'email'>,
+): Promise<MemberView> {
+  const member = (await listMembers(api, accessToken, organizationId)).find((item) => item.email === account.email);
+  expect(member, `${account.email} is a member`).toBeDefined();
+  return member as MemberView;
+}
+
+/** Invites an address (it needs no account) and returns the invitation; the email goes out after the commit. */
+export async function inviteByApi(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  email: string,
+  role: Role,
+): Promise<InvitationView> {
+  const response = await api.post(`/api/v1/organizations/${organizationId}/invitations`, {
+    data: { email, role },
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), `invite ${email}: ${await response.text()}`).toBe(201);
+  return (await response.json()) as InvitationView;
+}
+
+export async function listInvitations(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+): Promise<InvitationView[]> {
+  const response = await api.get(`/api/v1/organizations/${organizationId}/invitations?size=100`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list invitations').toBe(200);
+  return ((await response.json()) as { items: InvitationView[] }).items;
+}
+
+/** The token of the newest invitation email to `address`, once there are more than `alreadySeen` of them. */
+export async function invitationToken(address: string, alreadySeen = 0): Promise<string> {
+  return tokenOf(await waitForEmail(address, INVITATION_SUBJECT, { alreadySeen }));
+}
+
+/** The status that the API gives to the acceptance of this token by this account (200 accepts it: use it last). */
+export async function acceptStatus(
+  api: APIRequestContext,
+  accessToken: string,
+  invitationTokenValue: string,
+): Promise<number> {
+  const response = await api.post('/api/v1/invitations/accept', {
+    data: { token: invitationTokenValue },
+    headers: bearer(accessToken),
+  });
+  return response.status();
+}
+
+export async function changeMemberRole(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  userId: string,
+  role: Role,
+): Promise<void> {
+  const response = await api.patch(`/api/v1/organizations/${organizationId}/members/${userId}`, {
+    data: { role },
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), `change role to ${role}: ${await response.text()}`).toBe(200);
+}
+
+export async function listAuditLog(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  query: Record<string, string> = {},
+): Promise<AuditEntryView[]> {
+  const params = new URLSearchParams({ limit: '200', ...query });
+  const response = await api.get(`/api/v1/organizations/${organizationId}/audit-log?${params}`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list audit log').toBe(200);
+  return ((await response.json()) as { items: AuditEntryView[] }).items;
+}
+
+/** The value of the refresh cookie that a `Set-Cookie` header carries. */
+function refreshCookieOf(setCookie: string | undefined): string {
+  const match = /opswatch_refresh=([^;]+)/.exec(setCookie ?? '');
+  expect(match, `an opswatch_refresh cookie in "${setCookie}"`).not.toBeNull();
+  return (match as RegExpExecArray)[1];
+}
+
+/** A login that also returns the refresh token, to ask the API for a refresh with it by hand. */
+export async function loginWithRefresh(
+  api: APIRequestContext,
+  account: Pick<Account, 'email' | 'password'>,
+): Promise<{ accessToken: string; refreshToken: string }> {
+  const response = await api.post('/api/v1/auth/login', { data: { email: account.email, password: account.password } });
+  expect(response.status(), 'login').toBe(200);
+  return {
+    accessToken: ((await response.json()) as { accessToken: string }).accessToken,
+    refreshToken: refreshCookieOf(response.headers()['set-cookie']),
+  };
+}
+
+/**
+ * Asks for a refresh with this token, as the browser does (cookie, allowed origin and JSON content type). The refresh
+ * rotates the token: on `200` the new one comes back.
+ */
+export async function refreshWith(refreshToken: string): Promise<{ status: number; refreshToken?: string }> {
+  // A context of its own: the cookie jar of the test's one would send its own refresh cookie as well
+  const api = await newApi();
+  try {
+    const response = await api.post('/api/v1/auth/refresh', {
+      headers: { Cookie: `opswatch_refresh=${refreshToken}`, Origin: APP_URL, 'Content-Type': 'application/json' },
+      data: {},
+    });
+    return response.status() === 200
+      ? { status: 200, refreshToken: refreshCookieOf(response.headers()['set-cookie']) }
+      : { status: response.status() };
+  } finally {
+    await api.dispose();
+  }
 }
