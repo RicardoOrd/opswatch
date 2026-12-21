@@ -113,6 +113,7 @@ describe('IncidentsPage', () => {
     expect(byName(app.root, 'button', 'Active')?.getAttribute('aria-pressed')).toBe('true');
     expect(app.root.querySelectorAll('table[aria-label="Incidents"] tbody tr')).toHaveLength(2);
     expect(button(app.root, 'Clear filters')).not.toBeNull();
+    expect(app.root.querySelectorAll('.filters button.btn')).toHaveLength(1);
 
     (byName(app.root, 'button', 'Resolved') as HTMLButtonElement).click();
     await app.answer(url('status=RESOLVED&page=0&size=25'), incidentsPage(INCIDENTS.slice(2)));
@@ -178,7 +179,11 @@ describe('IncidentsPage', () => {
 
     expect(text(app.root)).toContain('No incidents match these filters.');
     expect(app.root.querySelector('h2')).toBeNull();
-    expect(button(app.root, 'Clear filters')).not.toBeNull();
+    // One button, the one of the empty state; with results it is the one of the bar.
+    expect(
+      Array.from(app.root.querySelectorAll('button')).filter((b) => text(b) === 'Clear filters'),
+    ).toHaveLength(1);
+    expect(app.root.querySelector('.filters button.btn')).toBeNull();
   });
 
   it('shows 25 at a time and asks again for what is loaded when «Show 25 more» is pressed', async () => {
@@ -211,5 +216,48 @@ describe('IncidentsPage', () => {
     await app.answer(url('page=0&size=25'), incidentsPage(INCIDENTS));
     await app.settle();
     expect(app.root.querySelector('table[aria-label="Incidents"]')).not.toBeNull();
+  });
+
+  it('does not say «No incidents yet» while the answer to a cleared filter is on its way', async () => {
+    const app = await openList('MEMBER', '?status=resolved');
+    await app.answer(url('status=RESOLVED&page=0&size=25'), incidentsPage([]));
+    await app.settle();
+    expect(text(app.root)).toContain('No incidents match these filters.');
+
+    (button(app.root, 'Clear filters') as HTMLButtonElement).click();
+    await app.settle();
+
+    expect(text(app.root)).not.toContain('No incidents yet');
+    expect(text(app.root)).not.toContain('No incidents match these filters.');
+    expect(app.root.querySelector('[aria-busy="true"] .skeleton')).not.toBeNull();
+    await app.answer(url('page=0&size=25'), incidentsPage(INCIDENTS));
+    await app.settle();
+    expect(app.root.querySelector('table[aria-label="Incidents"]')).not.toBeNull();
+  });
+
+  it('shows the alert and keeps what was loaded when «Show 25 more» fails, then tries the same page again', async () => {
+    const many = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        incidentSummary({ id: `i${from + i}`, monitorName: `Monitor ${from + i}` }),
+      );
+    const app = await openList('MEMBER');
+    await app.answer(url('page=0&size=25'), incidentsPage(many(0, 25), 30));
+    await app.settle();
+    const rows = () => app.root.querySelectorAll('table[aria-label="Incidents"] tbody tr').length;
+
+    (button(app.root, 'Show 25 more') as HTMLButtonElement).click();
+    await app.answer(url('page=0&size=25'), incidentsPage(many(0, 25), 30));
+    await app.answer(url('page=1&size=25'), { code: 'internal-error', requestId: 'req-4' }, { status: 500 });
+    await app.settle();
+
+    expect(rows()).toBe(25);
+    expect(app.root.querySelector('[role="alert"]')).not.toBeNull();
+
+    (button(app.root, 'Show 25 more') as HTMLButtonElement).click();
+    await app.answer(url('page=0&size=25'), incidentsPage(many(0, 25), 30));
+    await app.answer(url('page=1&size=25'), incidentsPage(many(25, 5), 30));
+    await app.settle();
+    expect(rows()).toBe(30);
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
   });
 });

@@ -114,6 +114,22 @@ describe('ChannelFormPage (new)', () => {
     ]);
   });
 
+  it('ignores a second click on Create channel while the first is on its way', async () => {
+    const app = await openNew();
+    type(field(app.root, 'Name'), 'On call');
+    type(field(app.root, 'Recipient 1'), 'ana@example.com');
+    const submit = button(app.root, 'Create channel') as HTMLButtonElement;
+
+    submit.click();
+    submit.click();
+    const request = await app.next(POST); // expectOne: a second POST would fail here
+
+    request.flush(emailChannel({ id: 'c9' }), created);
+    await app.settle();
+    expect(TestBed.inject(ToastService).toasts()).toHaveLength(1);
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('marks the empty and the repeated rows before sending anything', async () => {
     const app = await openNew();
     type(field(app.root, 'Name'), 'On call');
@@ -378,6 +394,31 @@ describe('ChannelFormPage (edit)', () => {
     });
     await app.settle();
     expect(field(app.root, 'Name')?.value).toBe('Other');
+  });
+
+  it('does not even read the channel for a member, who only gets the «can\'t change» page', async () => {
+    const app = await startApp();
+    const navigation = app.harness.navigateByUrl('/orgs/o1/channels/c1/edit');
+    await app.answerDirectory('MEMBER');
+    await navigation;
+    await app.settle();
+
+    expect(text(app.root.querySelector('main'))).toContain("You can't change notification channels.");
+    app.http.expectNone((request) => request.url.includes('notification-channels'));
+  });
+
+  it('ignores a second click on Save changes while the first is on its way', async () => {
+    const app = await openEdit(emailChannel());
+    type(field(app.root, 'Name'), 'Pager');
+    const submit = button(app.root, 'Save changes') as HTMLButtonElement;
+
+    submit.click();
+    submit.click();
+    const request = await app.next(PATCH('c1'));
+
+    request.flush(emailChannel({ name: 'Pager' }), { headers: { ETag: '"3"' } });
+    await app.settle();
+    expect(TestBed.inject(ToastService).toasts()).toHaveLength(1);
   });
 
   it('says «Channel not found» for a channel of another organization', async () => {
