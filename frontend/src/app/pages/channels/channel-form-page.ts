@@ -387,7 +387,8 @@ export class ChannelFormPage {
     if (this.mode === 'edit') {
       // The channel is read once the role says the user may see it.
       effect(() => {
-        const granted = this.access.state() === 'granted';
+        // A member can read channels but not edit them: the page says so and asks for nothing.
+        const granted = this.access.state() === 'granted' && this.canWrite();
         untracked(() => {
           if (granted && this.loaded() === null && !this.notFound()) void this.load();
         });
@@ -508,6 +509,8 @@ export class ChannelFormPage {
   }
 
   protected async submit(): Promise<void> {
+    // Zoneless: `[disabled]` arrives with the next render, so a quick second click gets here.
+    if (this.busy()) return;
     this.submitted.set(true);
     const value = this.value();
     const replacing = {

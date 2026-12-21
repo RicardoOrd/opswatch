@@ -155,6 +155,34 @@ describe('ChannelDetailPage (email)', () => {
     expect(app.root.querySelectorAll('table[aria-label="Deliveries"] tbody tr')).toHaveLength(2);
   });
 
+  it('queues one test, not two, when Send test is clicked twice at once', async () => {
+    const app = await openDetail('OWNER');
+    const send = button(app.root, 'Send test') as HTMLButtonElement;
+
+    send.click();
+    send.click();
+    const request = await app.next(POST('c1', 'test')); // expectOne: a second POST would fail here
+
+    request.flush(delivery({ eventType: 'TEST', status: 'PENDING' }), { status: 202, statusText: 'Accepted' });
+    await app.answer(deliveriesUrl('c1'), deliveryPage([delivery()]));
+    await app.settle();
+    expect(toasts()).toEqual(['Test notification queued']);
+  });
+
+  it('sends one PATCH, with the ETag it has, when Disable is clicked twice at once', async () => {
+    const app = await openDetail('OWNER');
+    const disable = button(app.root, 'Disable') as HTMLButtonElement;
+
+    disable.click();
+    disable.click();
+    const request = await app.next(PATCH('c1'));
+
+    request.flush(emailChannel({ enabled: false }), { headers: { ETag: '"3"' } });
+    await app.settle();
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+    expect(toasts()).toEqual(['Channel disabled']);
+  });
+
   it('tells when to try again after a 429 from the test', async () => {
     const app = await openDetail('OWNER');
 
@@ -275,6 +303,24 @@ describe('ChannelDetailPage (webhook)', () => {
     expect(JSON.stringify({ ...sessionStorage })).not.toContain(SECRET);
   });
 
+  it('rotates once when Rotate secret is confirmed twice at once', async () => {
+    const app = await openDetail('OWNER', { id: 'c2', body: webhookChannel() });
+    (button(section(app, 'Signing secret'), 'Rotate secret') as HTMLButtonElement).click();
+    await app.settle();
+    const confirm = button(app.root.querySelector('dialog') as HTMLElement, 'Rotate secret') as HTMLButtonElement;
+
+    confirm.click();
+    confirm.click();
+    const request = await app.next(POST('c2', 'rotate-secret'));
+
+    request.flush(
+      webhookChannel({ webhook: { url: 'https://hooks.example.com/…', signingSecret: 'whsec_' + '2'.repeat(43) } }),
+      { headers: { ETag: '"1"' } },
+    );
+    await app.settle();
+    expect(toasts()).toEqual(['Signing secret rotated']);
+  });
+
   it('keeps the old secret when the dialog is cancelled', async () => {
     const app = await openDetail('OWNER', { id: 'c2', body: webhookChannel() });
     (button(section(app, 'Signing secret'), 'Rotate secret') as HTMLButtonElement).click();
@@ -348,6 +394,28 @@ describe('the deliveries of a channel', () => {
 
     expect(rows()).toBe(30);
     expect(byName(app.root, 'button', /^Show/)).toBeNull();
+  });
+
+  it('shows the alert and keeps the rows when «Show 25 more» fails', async () => {
+    const many = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => delivery({ id: `d${from + i}` }));
+    const app = await openDetail('OWNER', { deliveries: deliveryPage(many(0, 25), 30) });
+    const rows = () => app.root.querySelectorAll('table[aria-label="Deliveries"] tbody tr').length;
+
+    (button(app.root, 'Show 25 more') as HTMLButtonElement).click();
+    await app.answer(deliveriesUrl('c1'), deliveryPage(many(0, 25), 30));
+    await app.answer(deliveriesUrl('c1', 1), { code: 'internal-error', requestId: 'req-6' }, { status: 500 });
+    await app.settle();
+
+    expect(rows()).toBe(25);
+    expect(text(section(app, 'Deliveries')).includes('Show 25 more')).toBe(true);
+    expect(section(app, 'Deliveries').querySelector('[role="alert"]')).not.toBeNull();
+
+    (button(app.root, 'Show 25 more') as HTMLButtonElement).click();
+    await app.answer(deliveriesUrl('c1'), deliveryPage(many(0, 25), 30));
+    await app.answer(deliveriesUrl('c1', 1), deliveryPage(many(25, 5), 30));
+    await app.settle();
+    expect(rows()).toBe(30);
   });
 
   /** Moves the clock `seconds` forward and lets the tab «come back»: what the timers would do. */

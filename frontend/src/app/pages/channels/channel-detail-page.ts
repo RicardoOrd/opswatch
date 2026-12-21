@@ -257,6 +257,9 @@ const DELIVERY_LABEL: Readonly<Record<string, string>> = {
                       Show {{ pageSize }} more
                     </button>
                   }
+                  @if (moreProblem(); as failure) {
+                    <ow-problem-alert [problem]="failure" />
+                  }
                 }
               } @else if (deliveriesProblem(); as failure) {
                 <ow-problem-alert [problem]="failure">
@@ -357,6 +360,7 @@ export class ChannelDetailPage {
   protected readonly deliveries = signal<DeliveryData | null>(null);
   protected readonly deliveriesProblem = signal<Problem | null>(null);
   protected readonly loadingMore = signal(false);
+  protected readonly moreProblem = signal<Problem | null>(null);
   private readonly pages = signal(1);
 
   /** The secret of a rotation, held here until the user leaves the page. */
@@ -437,7 +441,7 @@ export class ChannelDetailPage {
     this.etag = loaded.etag;
   }
 
-  private async loadDeliveries(mode: 'initial' | 'refresh'): Promise<void> {
+  private async loadDeliveries(mode: 'initial' | 'refresh' | 'more'): Promise<void> {
     const generation = ++this.deliveryGeneration;
     try {
       const pages = await Promise.all(
@@ -451,9 +455,14 @@ export class ChannelDetailPage {
         total: pages[pages.length - 1]?.total ?? 0,
       });
       this.deliveriesProblem.set(null);
+      this.moreProblem.set(null);
     } catch (error) {
       if (generation !== this.deliveryGeneration) return;
-      if (mode === 'initial' || this.deliveries() === null) {
+      if (mode === 'more') {
+        // The page that was asked for did not arrive: say so, and go back to what is on screen.
+        this.pages.update((pages) => pages - 1);
+        this.moreProblem.set(toProblem(error));
+      } else if (mode === 'initial' || this.deliveries() === null) {
         this.deliveriesProblem.set(toProblem(error));
       }
     } finally {
@@ -481,9 +490,11 @@ export class ChannelDetailPage {
   }
 
   protected showMore(): void {
+    if (this.loadingMore()) return;
     this.loadingMore.set(true);
+    this.moreProblem.set(null);
     this.pages.update((pages) => pages + 1);
-    void this.loadDeliveries('refresh');
+    void this.loadDeliveries('more');
   }
 
   // Actions
@@ -513,6 +524,8 @@ export class ChannelDetailPage {
   }
 
   private async act(work: () => Promise<void>): Promise<void> {
+    // Zoneless: `[disabled]` arrives with the next render, so a quick second click gets here.
+    if (this.acting()) return;
     this.acting.set(true);
     this.actionProblem.set(null);
     try {
@@ -531,6 +544,7 @@ export class ChannelDetailPage {
   }
 
   protected async remove(): Promise<void> {
+    if (this.dialogBusy()) return;
     this.dialogBusy.set(true);
     this.dialogProblem.set(null);
     try {
@@ -545,6 +559,7 @@ export class ChannelDetailPage {
   }
 
   protected async rotate(): Promise<void> {
+    if (this.dialogBusy()) return;
     this.dialogBusy.set(true);
     this.dialogProblem.set(null);
     try {

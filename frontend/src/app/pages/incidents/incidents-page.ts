@@ -64,7 +64,7 @@ type Data = { readonly items: readonly IncidentSummary[]; readonly total: number
           </button>
         </ow-problem-alert>
       } @else if (data(); as loaded) {
-        @if (loaded.items.length === 0 && !filtered()) {
+        @if (loaded.items.length === 0 && !filtered() && !filterLoading()) {
           <section class="empty">
             <h2 class="empty-title">No incidents yet</h2>
             <p class="empty-text">
@@ -101,7 +101,8 @@ type Data = { readonly items: readonly IncidentSummary[]; readonly total: number
                 }
               </select>
             </div>
-            @if (filtered()) {
+            <!-- With no results, the empty state below has its own «Clear filters»: only one is shown. -->
+            @if (filtered() && (loaded.items.length > 0 || filterLoading())) {
               <button type="button" class="btn btn-secondary" (click)="clearFilters()">
                 Clear filters
               </button>
@@ -112,7 +113,12 @@ type Data = { readonly items: readonly IncidentSummary[]; readonly total: number
             <p class="filter-note">{{ monitorNote(loaded) }}</p>
           }
 
-          @if (loaded.items.length === 0) {
+          @if (loaded.items.length === 0 && filterLoading()) {
+            <div aria-busy="true">
+              <p class="visually-hidden" role="status">Loading</p>
+              <span class="skeleton row-skeleton" aria-hidden="true"></span>
+            </div>
+          } @else if (loaded.items.length === 0) {
             <section class="empty">
               <p class="empty-text">No incidents match these filters.</p>
               <button type="button" class="btn btn-secondary" (click)="clearFilters()">
@@ -168,6 +174,9 @@ type Data = { readonly items: readonly IncidentSummary[]; readonly total: number
                 Show {{ pageSize }} more
               </button>
             }
+            @if (moreProblem(); as failure) {
+              <ow-problem-alert [problem]="failure" />
+            }
           }
         }
       } @else {
@@ -212,6 +221,9 @@ export class IncidentsPage {
   protected readonly data = signal<Data | null>(null);
   protected readonly problem = signal<Problem | null>(null);
   protected readonly loadingMore = signal(false);
+  protected readonly moreProblem = signal<Problem | null>(null);
+  /** A new filter is on its way: what is on screen is the answer to the old one. */
+  protected readonly filterLoading = signal(false);
   private readonly pages = signal(1);
   private generation = 0;
   private lastScope: string | null = null;
@@ -237,8 +249,9 @@ export class IncidentsPage {
     inject(DestroyRef).onDestroy(() => this.generation++);
   }
 
-  private async load(mode: 'initial' | 'filter' | 'refresh'): Promise<void> {
+  private async load(mode: 'initial' | 'filter' | 'refresh' | 'more'): Promise<void> {
     const generation = ++this.generation;
+    if (mode === 'filter') this.filterLoading.set(true);
     if (mode === 'initial') {
       this.data.set(null);
       this.problem.set(null);
@@ -265,14 +278,22 @@ export class IncidentsPage {
         total: pages[pages.length - 1]?.total ?? 0,
       });
       this.problem.set(null);
+      this.moreProblem.set(null);
     } catch (error) {
       if (generation !== this.generation) return;
-      // A refresh that fails leaves what is on screen; the next one tries again.
-      if (mode !== 'refresh' || this.data() === null) {
+      if (mode === 'more') {
+        // The page that was asked for did not arrive: say so, and go back to what is on screen.
+        this.pages.update((pages) => pages - 1);
+        this.moreProblem.set(toProblem(error));
+      } else if (mode !== 'refresh' || this.data() === null) {
+        // A refresh that fails leaves what is on screen; the next one tries again.
         this.problem.set(toProblem(error));
       }
     } finally {
-      if (generation === this.generation) this.loadingMore.set(false);
+      if (generation === this.generation) {
+        this.loadingMore.set(false);
+        this.filterLoading.set(false);
+      }
     }
   }
 
@@ -283,9 +304,11 @@ export class IncidentsPage {
   }
 
   protected showMore(): void {
+    if (this.loadingMore()) return;
     this.loadingMore.set(true);
+    this.moreProblem.set(null);
     this.pages.update((pages) => pages + 1);
-    void this.load('refresh');
+    void this.load('more');
   }
 
   protected setStatus(filter: StatusFilter): void {

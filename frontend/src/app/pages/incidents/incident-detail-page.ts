@@ -269,7 +269,7 @@ export class IncidentDetailPage {
   });
   private readonly noteLength = toSignal(this.ackForm.valueChanges, { initialValue: '' });
   protected readonly noteHint = computed(
-    () => `${[...this.noteLength()].length} / ${NOTE_MAX}, optional, one line`,
+    () => `${this.noteLength().length} / ${NOTE_MAX}, optional, one line`,
   );
   protected readonly submitted = signal(false);
   protected readonly acting = signal(false);
@@ -348,6 +348,8 @@ export class IncidentDetailPage {
   }
 
   protected async acknowledge(): Promise<void> {
+    // The app is zoneless: `[disabled]` only arrives with the next render, so a quick second click gets here.
+    if (this.acting()) return;
     this.submitted.set(true);
     if (this.ackForm.invalid) {
       focusFirstInvalid(this.host, this.injector);

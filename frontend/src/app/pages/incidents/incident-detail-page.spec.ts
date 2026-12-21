@@ -302,4 +302,30 @@ describe('IncidentDetailPage', () => {
     const tab = link(app.root.querySelector('nav[aria-label="Main"]') as HTMLElement, 'Incidents');
     expect(tab?.getAttribute('aria-current')).toBe('page');
   });
+
+  it('ignores a second click while the acknowledge is on its way: one request, no alert', async () => {
+    const app = await openDetail('MEMBER');
+    const submit = button(app.root, 'Acknowledge incident') as HTMLButtonElement;
+
+    submit.click();
+    submit.click();
+    const request = await app.next(ACKNOWLEDGE); // expectOne: a second POST would fail here
+    request.flush(acknowledgedIncident());
+    await app.settle();
+    await app.answer(MONITOR, monitor(), { headers: { ETag: '"3"' } });
+    await app.settle();
+
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+    expect(text(app.root.querySelector('.meta'))).toContain('Acknowledged');
+    expect(TestBed.inject(ToastService).toasts()).toHaveLength(1);
+  });
+
+  it('counts the note in the same units as maxlength (UTF-16), not in code points', async () => {
+    const app = await openDetail('MEMBER');
+
+    type(field(app.root, 'Note'), 'a😀');
+    await app.settle();
+
+    expect(text(app.root)).toContain('3 / 500');
+  });
 });
