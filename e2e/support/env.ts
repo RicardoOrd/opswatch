@@ -12,3 +12,10 @@ export const PROXY_URL = `https://localhost:${HTTPS_PORT}`;
 export const NG_SERVE_URL = process.env.E2E_NG_SERVE_URL ?? 'http://localhost:4200';
 
 export const MAILPIT_URL = process.env.E2E_MAILPIT_URL ?? 'http://localhost:8025';
+
+/**
+ * The target the monitors of the tests watch (scripts/target-server.mjs): loopback and a port >= 1024, which is what the
+ * SSRF policy allows once start-app.sh opens 127.0.0.0/8. The name `localhost` is always rejected: it goes by the IP.
+ */
+export const TARGET_PORT = Number(process.env.E2E_TARGET_PORT ?? 8099);
+export const TARGET_URL = `http://127.0.0.1:${TARGET_PORT}`;
