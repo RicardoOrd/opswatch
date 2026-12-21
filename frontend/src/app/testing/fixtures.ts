@@ -65,3 +65,91 @@ export const stats = (window: string, overrides: Record<string, unknown> = {}) =
   failuresByReason: { TIMEOUT: 19 },
   ...overrides,
 });
+
+/** An incident as the list gives it (no timeline, no name of whoever acknowledged). */
+export const incidentSummary = (changes: Record<string, unknown> = {}) => ({
+  id: 'i1',
+  organizationId: 'o1',
+  projectId: 'p1',
+  monitorId: 'm1',
+  monitorName: 'Payments API',
+  status: 'OPEN',
+  cause: 'TIMEOUT',
+  openedAt: ago(16 * 60),
+  version: 0,
+  ...changes,
+});
+
+/** An incident as its own endpoint gives it, with the timeline. Open unless the changes say otherwise. */
+export const incident = (changes: Record<string, unknown> = {}) => ({
+  ...incidentSummary(),
+  timeline: [{ type: 'OPENED', occurredAt: ago(16 * 60), actor: null, note: null }],
+  ...changes,
+});
+
+/** The same incident, acknowledged by Ana Ruiz three minutes after it opened. */
+export const acknowledgedIncident = (changes: Record<string, unknown> = {}) =>
+  incident({
+    status: 'ACKNOWLEDGED',
+    acknowledgedAt: ago(13 * 60),
+    acknowledgedBy: { id: 'u1', displayName: 'Ana Ruiz' },
+    timeline: [
+      { type: 'OPENED', occurredAt: ago(16 * 60), actor: null, note: null },
+      {
+        type: 'ACKNOWLEDGED',
+        occurredAt: ago(13 * 60),
+        actor: { id: 'u1', displayName: 'Ana Ruiz' },
+        note: 'Investigating with the payment provider',
+      },
+    ],
+    ...changes,
+  });
+
+export const emailChannel = (changes: Record<string, unknown> = {}) => ({
+  id: 'c1',
+  organizationId: 'o1',
+  projectId: null,
+  name: 'On call',
+  type: 'EMAIL',
+  enabled: true,
+  email: {
+    recipients: [
+      { address: 'a***@example.com', confirmed: true, optedOut: false },
+      { address: 'b***@example.com', confirmed: false, optedOut: false },
+      { address: 'c***@example.com', confirmed: false, optedOut: true },
+    ],
+  },
+  webhook: null,
+  createdAt: '2026-11-02T10:00:00Z',
+  updatedAt: '2026-12-01T10:00:00Z',
+  version: 2,
+  ...changes,
+});
+
+export const webhookChannel = (changes: Record<string, unknown> = {}) => ({
+  id: 'c2',
+  organizationId: 'o1',
+  projectId: 'p1',
+  name: 'Slack bridge',
+  type: 'WEBHOOK',
+  enabled: true,
+  email: null,
+  webhook: { url: 'https://hooks.example.com/…' },
+  createdAt: '2026-11-02T10:00:00Z',
+  updatedAt: '2026-12-01T10:00:00Z',
+  version: 0,
+  ...changes,
+});
+
+export const delivery = (changes: Record<string, unknown> = {}) => ({
+  id: 'd1',
+  channelId: 'c1',
+  incidentId: null,
+  eventType: 'INCIDENT_OPENED',
+  status: 'SENT',
+  attempts: 1,
+  lastError: null,
+  createdAt: ago(300),
+  sentAt: ago(298),
+  ...changes,
+});

@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { describe, expect, it } from 'vitest';
 import { AppHarness, Role, page, startApp } from '../../testing/app-harness';
 import { button, byName, field, heading, link, text, type } from '../../testing/dom';
-import { monitor, summary } from '../../testing/fixtures';
+import { acknowledgedIncident, incidentSummary, monitor, summary } from '../../testing/fixtures';
 
 const LIST = '/api/v1/projects/p1/monitors?size=100';
 const SUMMARY = '/api/v1/projects/p1/monitors/summary';
@@ -244,5 +244,75 @@ describe('MonitorsPage', () => {
     await answerList(app);
     expect(app.root.querySelector('table[aria-label="Monitors"]')).not.toBeNull();
     expect(app.root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  describe('the notices of the active incidents', () => {
+    const NOTICES = '/api/v1/organizations/o1/incidents?status=OPEN,ACKNOWLEDGED&projectId=p1&page=0&size=3';
+    const incidentsPage = (items: unknown[], total = items.length) => ({
+      items,
+      page: { number: 0, size: 3, totalElements: total, totalPages: 1 },
+    });
+
+    it('shows an open incident above the tiles, with how long ago it opened and a link to it', async () => {
+      const app = await openList('MEMBER');
+      await answerList(app);
+      await app.answer(NOTICES, incidentsPage([incidentSummary({})]));
+      await app.settle();
+
+      const notice = app.root.querySelector('.incident-notice') as HTMLElement;
+      expect(text(notice.querySelector('.notice-title'))).toBe('Payments API is down.');
+      expect(text(notice.querySelector('.notice-text'))).toMatch(
+        /^Incident open since \d\d:\d\d, 16 min ago\.$/,
+      );
+      expect(link(notice, 'View incident')?.getAttribute('href')).toBe('/orgs/o1/incidents/i1');
+      expect(notice.querySelector('[role="status"]')).toBeNull();
+      expect(notice.compareDocumentPosition(app.root.querySelector('.tiles') as Node)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(app.root.querySelector('.notice-more')).toBeNull();
+    });
+
+    it('says who acknowledged it, reading the name from the incident', async () => {
+      const app = await openList('MEMBER');
+      await answerList(app);
+      await app.answer(NOTICES, incidentsPage([incidentSummary({ status: 'ACKNOWLEDGED', acknowledgedAt: new Date(Date.now() - 780_000).toISOString() })]));
+      await app.answer('/api/v1/incidents/i1', acknowledgedIncident());
+      await app.settle();
+
+      expect(text(app.root.querySelector('.incident-notice .notice-text'))).toMatch(
+        /^Incident acknowledged by Ana Ruiz at \d\d:\d\d, opened \d\d:\d\d, 16 min ago\.$/,
+      );
+    });
+
+    it('shows three at most and a link to all of them when there are more', async () => {
+      const app = await openList('MEMBER');
+      await answerList(app);
+      const four = ['a', 'b', 'c'].map((id) => incidentSummary({ id, monitorName: `Monitor ${id}` }));
+      await app.answer(NOTICES, incidentsPage(four, 4));
+      await app.settle();
+
+      expect(app.root.querySelectorAll('.incident-notice')).toHaveLength(3);
+      expect(link(app.root, 'View all active incidents')?.getAttribute('href')).toBe(
+        '/orgs/o1/incidents?status=active&projectId=p1',
+      );
+    });
+
+    it('shows no notice when the project has no active incident, or when they cannot be read', async () => {
+      const none = await openList('MEMBER');
+      await answerList(none);
+      await none.answer(NOTICES, incidentsPage([]));
+      await none.settle();
+      expect(none.root.querySelector('.incident-notice')).toBeNull();
+      expect(none.root.querySelector('.tiles')).not.toBeNull();
+
+      TestBed.resetTestingModule();
+      const failing = await openList('MEMBER');
+      await answerList(failing);
+      await failing.answer(NOTICES, { code: 'internal-error' }, { status: 500 });
+      await failing.settle();
+      expect(failing.root.querySelector('.incident-notice')).toBeNull();
+      expect(failing.root.querySelector('[role="alert"]')).toBeNull();
+      expect(failing.root.querySelector('table[aria-label="Monitors"]')).not.toBeNull();
+    });
   });
 });

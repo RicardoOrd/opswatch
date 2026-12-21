@@ -40,6 +40,21 @@ export const routes: Routes = [
     title: 'Verify your email',
   },
 
+  // Public: the two links of the emails that go to the recipients of a channel. They open with or
+  // without a session, and read their token from the fragment of the address.
+  {
+    path: 'notification-recipients/confirm',
+    loadComponent: () =>
+      import('./pages/recipients/confirm-recipient-page').then((m) => m.ConfirmRecipientPage),
+    title: 'Confirm your email address',
+  },
+  {
+    path: 'notification-recipients/unsubscribe',
+    loadComponent: () =>
+      import('./pages/recipients/unsubscribe-page').then((m) => m.UnsubscribePage),
+    title: 'Unsubscribe from notices',
+  },
+
   // With a session: everything inside the shell.
   {
     path: '',
@@ -126,8 +141,48 @@ export const routes: Routes = [
         data: { mode: 'edit' },
         title: 'Edit monitor',
       },
-      { path: 'orgs/:orgId/incidents', ...section('Incidents') },
-      { path: 'orgs/:orgId/channels', ...section('Notification channels') },
+      {
+        path: 'orgs/:orgId/incidents',
+        pathMatch: 'full',
+        loadComponent: () =>
+          import('./pages/incidents/incidents-page').then((m) => m.IncidentsPage),
+        title: 'Incidents',
+      },
+      {
+        path: 'orgs/:orgId/incidents/:incidentId',
+        pathMatch: 'full',
+        loadComponent: () =>
+          import('./pages/incidents/incident-detail-page').then((m) => m.IncidentDetailPage),
+        title: 'Incident',
+      },
+      {
+        path: 'orgs/:orgId/channels',
+        pathMatch: 'full',
+        loadComponent: () => import('./pages/channels/channels-page').then((m) => m.ChannelsPage),
+        title: 'Notification channels',
+      },
+      // `channels/new` goes before `channels/:channelId`, or `new` would be read as a channel.
+      {
+        path: 'orgs/:orgId/channels/new',
+        loadComponent: () =>
+          import('./pages/channels/channel-form-page').then((m) => m.ChannelFormPage),
+        data: { mode: 'create' },
+        title: 'New channel',
+      },
+      {
+        path: 'orgs/:orgId/channels/:channelId',
+        pathMatch: 'full',
+        loadComponent: () =>
+          import('./pages/channels/channel-detail-page').then((m) => m.ChannelDetailPage),
+        title: 'Notification channel',
+      },
+      {
+        path: 'orgs/:orgId/channels/:channelId/edit',
+        loadComponent: () =>
+          import('./pages/channels/channel-form-page').then((m) => m.ChannelFormPage),
+        data: { mode: 'edit' },
+        title: 'Edit channel',
+      },
       { path: 'orgs/:orgId/members', ...section('Members') },
       { path: 'orgs/:orgId/audit-log', ...section('Audit log') },
       { path: 'account', ...section('Account') },

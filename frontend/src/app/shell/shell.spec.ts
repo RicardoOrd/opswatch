@@ -70,6 +70,10 @@ describe('Shell', () => {
       byStatus: {},
     });
     (await vi.waitFor(() => http.expectOne(listOf('/api/v1/projects/p1/monitors')))).flush(page([]));
+    // The notices of the active incidents of the project.
+    (await vi.waitFor(() => http.expectOne(listOf('/api/v1/organizations/o1/incidents')))).flush(
+      page([]),
+    );
   }
 
   async function openMonitors(): Promise<void> {
@@ -108,15 +112,30 @@ describe('Shell', () => {
     expect(text(root.querySelector('.skip-link'))).toBe('Skip to content');
   });
 
+  it('leaves the Notification channels tab out for a viewer', async () => {
+    const navigation = harness.navigateByUrl('/orgs/o1/members');
+    await answerLists([{ ...ORG, myRole: 'VIEWER' }], [PROJECT]);
+    await navigation;
+    await settle(harness.fixture);
+
+    const nav = root.querySelector('nav[aria-label="Main"]') as HTMLElement;
+    expect(Array.from(nav.querySelectorAll('a')).map((a) => text(a))).toEqual([
+      'Monitors',
+      'Incidents',
+      'Members',
+      'Audit log',
+    ]);
+  });
+
   it('has no project selector outside the project pages', async () => {
-    const navigation = harness.navigateByUrl('/orgs/o1/incidents');
+    const navigation = harness.navigateByUrl('/orgs/o1/members');
     await answerLists([ORG], [PROJECT]);
     await navigation;
     await settle(harness.fixture);
 
     expect(byName(root, 'button', 'Organization: CharityLink')).not.toBeNull();
     expect(byName(root, 'button', /^Project:/)).toBeNull();
-    expect(heading(root)).toBe('Incidents');
+    expect(heading(root)).toBe('Members');
   });
 
   it('opens the user menu with name, email, the theme group and Sign out; Esc closes it and returns the focus', async () => {
@@ -183,7 +202,7 @@ describe('Shell', () => {
   });
 
   it('switches organization from the menu, staying in the same section', async () => {
-    const navigation = harness.navigateByUrl('/orgs/o1/incidents');
+    const navigation = harness.navigateByUrl('/orgs/o1/members');
     await answerLists([ORG, { id: 'o2', name: 'Acme', myRole: 'ADMIN' }], [PROJECT]);
     await navigation;
     await settle(harness.fixture);
@@ -196,7 +215,7 @@ describe('Shell', () => {
     );
     await settle(harness.fixture);
 
-    expect(TestBed.inject(Router).url).toBe('/orgs/o2/incidents');
+    expect(TestBed.inject(Router).url).toBe('/orgs/o2/members');
   });
 
   it('signs out: POST logout, no session and the login page', async () => {
@@ -270,7 +289,7 @@ describe('Shell', () => {
   });
 
   it('shows "Organization not found" for an organization the user does not belong to', async () => {
-    const navigation = harness.navigateByUrl('/orgs/other/incidents');
+    const navigation = harness.navigateByUrl('/orgs/other/members');
     await answerLists([ORG], null);
     await navigation;
     await settle(harness.fixture);

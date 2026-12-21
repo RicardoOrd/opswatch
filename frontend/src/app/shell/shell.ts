@@ -106,13 +106,17 @@ export class Shell implements OnDestroy {
       return [];
     }
     const projectId = this.projectId() ?? this.projects().items[0]?.id;
+    // The channels are for members and up: a viewer does not get the tab (the page says why if it is opened).
+    const channels: readonly NavItem[] = can(this.activeOrg()?.myRole, 'CHANNEL_READ')
+      ? [{ label: 'Notification channels', link: ['/orgs', orgId, 'channels'] }]
+      : [];
     return [
       {
         label: 'Monitors',
         link: projectId ? ['/orgs', orgId, 'projects', projectId, 'monitors'] : ['/orgs', orgId],
       },
       { label: 'Incidents', link: ['/orgs', orgId, 'incidents'] },
-      { label: 'Notification channels', link: ['/orgs', orgId, 'channels'] },
+      ...channels,
       { label: 'Members', link: ['/orgs', orgId, 'members'] },
       { label: 'Audit log', link: ['/orgs', orgId, 'audit-log'] },
     ];

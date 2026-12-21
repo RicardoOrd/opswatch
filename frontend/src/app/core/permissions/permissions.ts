@@ -10,13 +10,19 @@ export type Permission =
   | 'ORGANIZATION_UPDATE'
   | 'ORGANIZATION_DELETE'
   | 'PROJECT_WRITE'
-  | 'MONITOR_WRITE';
+  | 'MONITOR_WRITE'
+  | 'INCIDENT_ACKNOWLEDGE'
+  | 'CHANNEL_READ'
+  | 'CHANNEL_WRITE';
 
 const GRANTS: Readonly<Record<Permission, readonly Role[]>> = {
   ORGANIZATION_UPDATE: ['OWNER', 'ADMIN'],
   ORGANIZATION_DELETE: ['OWNER'],
   PROJECT_WRITE: ['OWNER', 'ADMIN'],
   MONITOR_WRITE: ['OWNER', 'ADMIN', 'MEMBER'],
+  INCIDENT_ACKNOWLEDGE: ['OWNER', 'ADMIN', 'MEMBER'],
+  CHANNEL_READ: ['OWNER', 'ADMIN', 'MEMBER'],
+  CHANNEL_WRITE: ['OWNER', 'ADMIN'],
 };
 
 export function isRole(value: unknown): value is Role {
