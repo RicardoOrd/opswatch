@@ -305,7 +305,8 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
     - `chromium-ng-serve`: 2 de 2.
   - Galería: 48 de 48.
   - `verify` completo con los IT: lo corre el CI del PR. El código Java no cambia en esta fase.
-- **Galería** en el artifact «Galería de la F3 de OpsWatch»: 15 pantallas, en claro y oscuro y en escritorio y iPhone, junto a las maquetas `overview`, `monitor` y `new-monitor`.
+- **CodeQL en el PR #177** marcó `js/resource-exhaustion` (alta) en `e2e/scripts/target-server.mjs`: `/slow?ms=N` fijaba la duración de un `setTimeout` desde la petición. El tope con `Math.min` no le basta a CodeQL. La ruta tiene ahora un retraso fijo de 1 200 ms, el único valor que usaban las specs.
+- **Galería** en el artifact «Galería de la F3 de OpsWatch»: 15 pantallas, en claro y oscuro y en escritorio y iPhone, junto a las maquetas `overview`, `monitor` y `new-monitor`. Aprobada por Ricardo el 2026-12-21.
 - **Trampas para las fases siguientes:**
   - Playwright 1.66.1 pide chromium 1260 y webkit 2413. En esta máquina no estaban: `npx playwright install chromium webkit` en `e2e/`.
   - Para correr los E2E en otros puertos, además de `E2E_APP_PORT`, hace falta `E2E_APP_URL`. Sin ella, `globalSetup` busca el 8080.
