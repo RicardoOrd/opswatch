@@ -68,6 +68,13 @@ describe('ChannelDetailPage (email)', () => {
       'c***@example.comUnsubscribed',
     ]);
     expect(text(section(app, 'Recipients'))).toContain('only go to the addresses that are confirmed');
+    // Each state has its shape and color: up circle, pending dashes, paused bars.
+    expect(
+      Array.from(table.querySelectorAll('tbody .state')).map(
+        (state) => ['st-up', 'st-pending', 'st-paused'].find((name) => state.classList.contains(name)),
+      ),
+    ).toEqual(['st-up', 'st-pending', 'st-paused']);
+    expect(table.querySelectorAll('tbody .state svg')).toHaveLength(3);
     const tab = link(app.root.querySelector('nav[aria-label="Main"]') as HTMLElement, 'Notification channels');
     expect(tab?.getAttribute('aria-current')).toBe('page');
   });

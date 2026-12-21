@@ -68,6 +68,22 @@ describe('ChannelFormPage (new)', () => {
     expect(button(app.root, 'Create channel')).not.toBeNull();
   });
 
+  it('says what the channel receives according to the project chosen', async () => {
+    const app = await openNew();
+    const hint = () => text(app.root.querySelector('#channel-project')?.parentElement?.querySelector('.field-help'));
+    const select = app.root.querySelector('select') as HTMLSelectElement;
+
+    expect(hint()).toBe('The channel receives the incidents of every project.');
+    select.value = 'p1';
+    select.dispatchEvent(new Event('change'));
+    await app.settle();
+    expect(hint()).toBe('The channel receives the incidents of this project only.');
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+    await app.settle();
+    expect(hint()).toBe('The channel receives the incidents of every project.');
+  });
+
   it('takes from 1 to 10 recipient rows', async () => {
     const app = await openNew();
     const rows = () => app.root.querySelectorAll('.recipient-row').length;

@@ -18,6 +18,7 @@ import {
   deliveryRefreshMs,
   eventLabel,
   hasPendingRecipients,
+  recipientKind,
   recipientStatus,
 } from '../../core/notification/channel-form';
 import { can } from '../../core/permissions/permissions';
@@ -166,7 +167,12 @@ const DELIVERY_LABEL: Readonly<Record<string, string>> = {
                       @for (recipient of recipients(); track $index) {
                         <tr>
                           <td class="mono">{{ recipient.address }}</td>
-                          <td>{{ status(recipient) }}</td>
+                          <td>
+                            <span class="state st-{{ kind(recipient) }}">
+                              <ow-status-glyph [kind]="kind(recipient)" />
+                              <span>{{ status(recipient) }}</span>
+                            </span>
+                          </td>
                         </tr>
                       }
                     </tbody>
@@ -580,6 +586,8 @@ export class ChannelDetailPage {
   protected readonly iso = (at: string | undefined) => (at ? isoOf(at) : null);
   protected readonly title = (at: string | undefined) => (at ? formatDateTime(at) : null);
   protected readonly status = recipientStatus;
+  protected readonly kind = (recipient: { confirmed?: boolean; optedOut?: boolean }) =>
+    recipientKind(recipientStatus(recipient));
   protected readonly isStale = (problem: Problem) => isStaleWrite(problem) || problem.status === 409;
   protected readonly retryText = retryMessage;
 

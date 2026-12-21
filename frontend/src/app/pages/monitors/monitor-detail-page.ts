@@ -161,7 +161,9 @@ type Mode = 'initial' | 'refresh';
               <div class="panel-head">
                 <h2 class="section-title" id="chart-heading">Response time</h2>
                 @if (checks(); as recorded) {
-                  <span class="panel-meta">last {{ count(recorded.length) }} checks</span>
+                  <span class="panel-meta"
+                    >last {{ count(recorded.length) }} {{ recorded.length === 1 ? 'check' : 'checks' }}</span
+                  >
                 }
               </div>
               @if (checks(); as recorded) {

@@ -177,11 +177,11 @@ type Loaded = { readonly channel: Channel; readonly etag: string | null };
                   <option [value]="project.id">{{ project.name }}</option>
                 }
               </select>
-              <p class="field-help">The channel receives the incidents of this project only.</p>
+              <p class="field-help">{{ projectHint() }}</p>
             </div>
 
             @if (type() === 'EMAIL') {
-              <fieldset class="group headers">
+              <fieldset class="group headers recipients">
                 <legend class="section-title">Recipients</legend>
                 @if (keepingRecipients()) {
                   <p class="field-help">
@@ -342,6 +342,13 @@ export class ChannelFormPage {
   });
   protected readonly rows = signal<readonly FormControl<string>[]>([]);
   protected readonly type = signal<ChannelType>('EMAIL');
+  /** The project chosen, for the hint under the selector; empty means every project. */
+  protected readonly projectId = signal('');
+  protected readonly projectHint = computed(() =>
+    this.projectId() === ''
+      ? 'The channel receives the incidents of every project.'
+      : 'The channel receives the incidents of this project only.',
+  );
   protected readonly projects = computed(() => this.directory.projectsOf(this.orgId));
 
   protected readonly loaded = signal<Loaded | null>(null);
@@ -381,6 +388,9 @@ export class ChannelFormPage {
     void this.directory.loadProjects(this.orgId);
     this.addRow('');
     this.form.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => this.errors.set({}));
+    this.form.controls.projectId.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe((projectId) => this.projectId.set(projectId));
     this.form.controls.type.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe((type) => this.type.set(type));
@@ -430,6 +440,7 @@ export class ChannelFormPage {
         { name: initial.name, type: initial.type, projectId: initial.projectId, url: '' },
         { emitEvent: false },
       );
+      this.projectId.set(initial.projectId);
       this.setRows(['']);
       this.submitted.set(false);
       this.errors.set({});

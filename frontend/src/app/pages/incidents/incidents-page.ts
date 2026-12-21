@@ -17,7 +17,6 @@ import {
   StatusFilter,
   apiStatusOf,
   incidentElapsed,
-  isActiveStatus,
   parseStatusFilter,
   projectNameOf,
 } from '../../core/incidents/incident-view';
@@ -156,7 +155,7 @@ type Data = { readonly items: readonly IncidentSummary[]; readonly total: number
                     <td role="cell" class="c-opened mono" [attr.title]="openedTitle(incident)">
                       {{ opened(incident) }}
                     </td>
-                    <td role="cell" class="c-duration" [class.mono]="!active(incident)">
+                    <td role="cell" class="c-duration mono">
                       {{ elapsed(incident) }}
                     </td>
                   </tr>
@@ -357,8 +356,6 @@ export class IncidentsPage {
       ? projectNameOf(incident.projectId, projects.items)
       : EMPTY_VALUE;
   }
-
-  protected active = (incident: IncidentSummary) => isActiveStatus(incident.status);
 
   protected opened(incident: IncidentSummary): string {
     return incident.openedAt ? formatCheckTime(incident.openedAt, this.now()) : EMPTY_VALUE;

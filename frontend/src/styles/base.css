@@ -82,3 +82,9 @@ html.theming *::after {
     scroll-behavior: auto !important;
   }
 }
+
+/* A heading or region focused by code (tabindex="-1") is for screen readers: it is not interactive, so no ring. */
+[tabindex='-1']:focus,
+[tabindex='-1']:focus-visible {
+  outline: none;
+}
