@@ -83,6 +83,9 @@ flow.describe('permissions by role', () => {
       await page.goto(`${organizationPath}/projects`);
       await expect(heading(page, 'Projects')).toBeVisible();
       await visibility(page.getByRole('link', { name: 'New project', exact: true }), allowed.projectWrite);
+      // The selector of the project is there when the page has an active project (here, the monitors of one)
+      await page.goto(`${projectPath}/monitors`);
+      await expect(heading(page, 'Monitors')).toBeVisible();
       await openShellMenu(page, 'Project');
       await expect(page.getByRole('menuitem', { name: 'All projects', exact: true })).toBeVisible();
       await visibility(page.getByRole('menuitem', { name: 'New project', exact: true }), allowed.projectWrite);
