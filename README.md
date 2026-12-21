@@ -60,10 +60,10 @@ Es un proyecto de portafolio de backend con **Java y Spring Boot**. La arquitect
 | Sesión y cuenta en la interfaz (OW-052): registro, verificación del email, login y reset de contraseña; el access token solo en memoria, con el refresh serializado entre pestañas, y un shell con organización, proyecto y tema. Pruebas E2E con Playwright en Chromium y en WebKit (iPhone 15) en cada PR | **Implemented** |
 | Pantallas de organizaciones, proyectos y monitores (OW-053): las organizaciones y los proyectos, con alta, edición y borrado y el cambio de los activos desde el shell; los monitores, con la lista filtrable por estado y nombre, el detalle con el gráfico de los últimos 200 checks y las estadísticas, el alta y la edición con los errores de la API por campo (la política SSRF incluida), y pausa, reanudación y borrado con confirmación. Un `VIEWER` no ve las acciones que la API le negaría. Pruebas E2E contra el motor real, en Chromium y en WebKit (iPhone 15) | **Implemented** |
 | Pantallas de incidentes y canales (OW-054): los incidentes, con la lista filtrable por estado, proyecto y monitor, el detalle con su timeline y el acknowledge con nota, y el aviso del incidente activo en las páginas de monitores; los canales de email y de webhook, con alta, edición, borrado, activación, prueba, entregas, destinatarios con su estado y el reenvío de las confirmaciones, y el secreto del webhook mostrado una sola vez y rotable; y las páginas públicas para que un destinatario confirme su dirección o se dé de baja desde el enlace del email. Pruebas E2E del recorrido de la demo de punta a punta, en Chromium y en WebKit (iPhone 15) | **Implemented** |
-| Pantallas de miembros e invitaciones, audit log y perfil (OW-055) | Planned |
+| Pantallas de miembros, audit log y cuenta (OW-055): los miembros con su rol, el cambio de rol, la baja y la salida, con las reglas de la API (el último `OWNER` no se va); las invitaciones, con alta, reenvío y revocación, y la página para aceptarlas desde el email, que pide iniciar sesión con la cuenta invitada y guarda el token solo en memoria; el audit log, con filtros por acción, actor y fechas; y la cuenta, con el nombre y el cambio de contraseña, que cierra todas las sesiones. Un `MEMBER` no invita ni lee el audit log, y un `ADMIN` solo gestiona `MEMBER` y `VIEWER`. Pruebas E2E con dos cuentas reales, en Chromium y en WebKit (iPhone 15) | **Implemented** |
 | Resto de funcionalidades de producto | Planned |
 
-**Qué se hace ahora:** el frontend del milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7): la base (OW-051), la sesión con la navegación (OW-052) y las pantallas de organizaciones, proyectos y monitores (OW-053) y las de incidentes y canales (OW-054) ya están, y sigue la segunda entrega: miembros e invitaciones, audit log y perfil (OW-055), antes del despliegue, el CD y la V1 pública. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
+**Qué se hace ahora:** el milestone [v1.0.0 — V1 desplegada](https://github.com/RicardoOrd/opswatch/milestone/7). La interfaz web está completa (OW-051 a OW-055); sigue el despliegue con CD y la V1 pública (Fase 6), después de decidir el hosting y el proveedor de email. Siguientes pasos en el [roadmap](docs/roadmap/roadmap.md#foco-actual).
 
 ---
 
@@ -174,7 +174,7 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 | Docker, Docker Compose | Entorno local y despliegue | [Docker](docs/devops/docker.md) |
 | GitHub Actions | CI/CD | [CI/CD](docs/devops/ci-cd.md) |
 | springdoc-openapi | Documentación OpenAPI generada desde el código | [Guía de API](docs/api/api-guidelines.md) |
-| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. La base, la sesión, las páginas de cuenta y las pantallas de organizaciones, proyectos, monitores, incidentes y canales están implementadas (OW-051 a OW-054); las de miembros, audit log y perfil, no | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
+| Angular 22 | Interfaz web, servida por la propia aplicación desde el jar. Implementada entera: la base, la sesión, las páginas de cuenta y las pantallas de organizaciones, proyectos, monitores, incidentes, canales, miembros, audit log y cuenta (OW-051 a OW-055) | [ADR-014](docs/adr/ADR-014-frontend-angular.md) |
 
 ### Futuro, condicionado a evidencia (V2 a V5)
 

@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores) y OW-054 (las de incidentes y canales) también; sigue OW-055 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. Sigue la Fase 6 (despliegue y CD), cuyas issues se crean al refinarla ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1691,17 +1691,17 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** el README mueve a Implemented lo que ya está en `main`; el registro de la F4 en el plan; la galería revisada por Ricardo.
 
 ### OW-055 · Segunda entrega: miembros e invitaciones, audit log y perfil
-`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F5 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md): la segunda entrega, también antes de la 1.0.0. Sus pantallas no llevan maquetas propias: se arman con las piezas de la dirección A y se enseñan en una galería de capturas antes del merge. Cubre la API de OW-038 (invitaciones), OW-040 (audit log) y OW-045 (perfil).
 - **Objective:** gestionar el equipo de una organización, leer su audit log y editar el perfil desde la interfaz, y dejar la interfaz completa para el despliegue.
 - **Tasks:**
-  - [ ] Miembros e invitaciones: lista de miembros, cambio de rol y baja; invitar, reenviar y revocar; los permisos por rol.
-  - [ ] `/invitations/accept`, que lee el token del fragmento, limpia la URL y pide iniciar sesión con la cuenta invitada (la única de las cinco páginas de los emails que no es pública).
-  - [ ] Audit log: lista con cursor y los filtros de la API (`action`, `actorId`, `from` y `to`), visible solo para `OWNER` y `ADMIN`.
-  - [ ] Perfil: nombre y cambio de contraseña. Como el cambio revoca todas las sesiones, la interfaz lleva al login.
-  - [ ] E2E (`tester`): invitar y aceptar con una segunda cuenta, cambio de rol, audit log y cambio de contraseña.
-  - [ ] Galería de capturas, con las piezas de A y sin maquetas propias.
+  - [x] Miembros e invitaciones: lista de miembros, cambio de rol y baja; invitar, reenviar y revocar; los permisos por rol.
+  - [x] `/invitations/accept`, que lee el token del fragmento, limpia la URL y pide iniciar sesión con la cuenta invitada (la única de las cinco páginas de los emails que no es pública).
+  - [x] Audit log: lista con cursor y los filtros de la API (`action`, `actorId`, `from` y `to`), visible solo para `OWNER` y `ADMIN`.
+  - [x] Perfil: nombre y cambio de contraseña. Como el cambio revoca todas las sesiones, la interfaz lleva al login.
+  - [x] E2E (`tester`): invitar y aceptar con una segunda cuenta, cambio de rol, audit log y cambio de contraseña.
+  - [x] Galería de capturas, con las piezas de A y sin maquetas propias.
 - **Acceptance Criteria:**
   - una invitación llega por email, se acepta con la cuenta invitada y la persona entra con el rol de la invitación;
   - un cambio de rol aparece en el audit log con quien lo hizo y los dos roles;

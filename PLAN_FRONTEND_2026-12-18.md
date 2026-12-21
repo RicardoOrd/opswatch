@@ -356,6 +356,34 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
 - **Coste en la CI:** el job `e2e` pasa de unos 9,5 min a unos 10,5; los incidentes se abren en segundos con `failureThreshold: 1`.
 - **Tras el merge** (`fd6552c`), el job `e2e` de `main` falló una vez en una prueba de la F3 (`workspace-quality.spec.ts:115`, `webkit-iphone`). axe midió un contraste de 1,06 en un texto a mitad de la animación de entrada de la página: se lanzaba al navegar, sin esperar a las animaciones. Desde el #179, `expectNoSeriousViolations` espera a `networkidle` y a las animaciones finitas antes de analizar, en todas las pruebas de axe.
 
+### F5 · Miembros, invitaciones, audit log y cuenta (OW-055, 2026-12-21)
+
+- **Rama `feat/ow-055-members-audit-account`**, desde `703074e`. Dos ejecutores en paralelo, en worktrees separados con `node_modules` enlazado:
+  - `frontend` en `.claude/worktrees/f5-frontend` (rama `ow-055-frontend-tmp`);
+  - `tester` en `.claude/worktrees/f5-e2e` (rama `ow-055-e2e-tmp`), con los E2E escritos contra el contrato, sin ver las páginas, y corridos después sobre la rama unida.
+- **Contrato** de rutas, permisos, textos y nombres accesibles: `.claude/f5-contrato.md`, fuera de git. Sin maquetas: las pantallas salen de las piezas de la dirección A.
+- **Decisiones (orquestador):**
+  - Rutas nuevas: `/orgs/:orgId/members`, `members/invite`, `/orgs/:orgId/audit-log` y `/account` (sustituyen a las páginas vacías de la F2), y la pública `/invitations/accept`.
+  - Las acciones de cada miembro son botones en la fila (`Change role`, `Remove`, `Leave`), no un menú. Irse de la organización está en la fila propia.
+  - Las reglas de rol de la API, como funciones puras: lo privilegiado (`OWNER`, `ADMIN`) solo lo toca un `OWNER`; el propio rol solo se baja; un `ADMIN` invita solo a `Member` y `Viewer`. El `409` del último `OWNER` no se adivina: sale en el diálogo.
+  - Al invitar, `Viewer` va marcado por defecto (el menor privilegio).
+  - `/invitations/accept` es pública y espera el clic, para que se vea con qué cuenta se acepta. Sin sesión, el token se guarda **solo en memoria** y sobrevive al paso por el login; una recarga lo pierde. Un `400 invalid-token` lo conserva (la API no lo gasta: puede valer para otra cuenta, con `Use another account`).
+  - Audit log: una acción por filtro, el actor entre los miembros actuales, `From` y `To` en hora local con el día de `To` incluido, páginas de 50 con cursor y sin recarga periódica. Etiqueta y detalle de cada acción del catálogo, como funciones puras.
+  - Cambiar la contraseña olvida la sesión local (el servidor ya las revocó todas) y lleva a `/login?reason=password-changed`, que lo avisa.
+- **Decisiones del `frontend` fuera del contrato**, aceptadas:
+  - en `Change role` ningún radio viene marcado y el botón se activa al elegir uno;
+  - el audit log no pinta la tabla hasta tener los miembros, para no mostrar `A former member` por una carrera; una acción, un actor o un día inválidos en la query se ignoran;
+  - textos de apoyo en las denegaciones (`Only an owner or an admin can read it.`);
+  - `Account settings` va sin icono en el menú de usuario (no hay uno en `icon-paths.ts`);
+  - `SessionService` gana `whenKnown()`, `endLocal()`, `setProfile()` y `logout(to)`, y `ConfirmDialog`, un aviso de Problem Details dentro del diálogo. `shell/section-page.ts` se borró: ya no la usa ninguna ruta.
+- **Revisión (`revisor`)**, una pasada. Un defecto confirmado: el `Router` conserva el fragmento de la navegación inicial aunque `takeFragmentToken` limpie la barra, así que un `401` al aceptar (con el refresh también en `401`) llevaba `#token=…` al `returnUrl` del login. Corregido en tres sitios, con su prueba: `expire()` y el guard de sesión recortan el fragmento, y la página de aceptar deja también el estado del router sin él. Las otras cuatro páginas con token tienen el fragmento en `router.url`, pero nada suyo lo copia. Mejoras, también corregidas: `Sign out` y `expire()` olvidan el token de la invitación; el esqueleto del audit log no se queda junto al error de los miembros; un `To` del año 9999 ya no da `400`; el error de `Role` se borra al elegir otro; y los campos de fecha ya no se vacían ni lanzan peticiones a mitad de escribir el año (Chrome dispara `change` con `0002`, `0020`…).
+- **E2E sobre la rama unida:** sin defectos de la interfaz. Dos ajustes de las pruebas: un actor sin entradas de verdad (`member.joined` también lo cuenta como actor) y `fillDay`, porque en WebKit un `<input type="date">` solo dispara `change` al perder el foco.
+- **Fuera de las pruebas y de la galería:** las invitaciones caducadas (habría que mover el reloj del servidor) y `Show 50 more` del audit log, que sí cubre Vitest.
+- **Verificación final:**
+  - Vitest: 746 pruebas en 40 ficheros; `lint`, `build` y `api:check` en verde.
+  - E2E locales contra el jar de la rama: `members`, `audit-log`, `profile` y `members-quality` en `chromium` y `webkit-iphone` (28 de 28, unos 2 min con 2 workers), y `shell`, `account`, `session`, `permissions` y `workspace-quality` en `chromium` (31 de 31).
+  - Galería: 23 pantallas, en claro y oscuro y en escritorio y iPhone, en el artifact «Galería de la F5 de OpsWatch» (fuente en `.claude/galeria-f5/`, fuera de git).
+
 ## Pendiente de decidir
 
 - Hosting y proveedor de email: antes de la Fase 6, no en este plan.
