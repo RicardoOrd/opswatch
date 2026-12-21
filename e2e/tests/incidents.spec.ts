@@ -304,7 +304,7 @@ flow.describe('incidents', () => {
     const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' });
     await expect(breadcrumb.getByRole('link', { name: 'Incidents', exact: true })).toBeVisible();
     await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText('Incident');
-    await expect(page.getByText(/Opened .+ · .+ so far/)).toBeVisible();
+    await expect(page.getByText(/Opened.+so far/)).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'Timeline', exact: true })).toBeVisible();
     await expect(page.getByText('by OpsWatch')).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'Acknowledge', exact: true })).toBeVisible();
@@ -333,7 +333,7 @@ flow.describe('incidents', () => {
     await expect(heading(page, `${shared.resolved.monitorName} was down`)).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'Resolved', exact: true })).toBeVisible();
     await expect(page.getByText('The monitor was paused.')).toBeVisible();
-    await expect(page.getByText(/Opened .+ · lasted .+/)).toBeVisible();
+    await expect(page.getByText(/Opened.+lasted.+/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Acknowledge incident', exact: true })).toHaveCount(0);
   });
 

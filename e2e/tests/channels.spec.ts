@@ -262,13 +262,28 @@ flow.describe('notification channels', () => {
     await chooseType(page, 'Webhook');
     await expect(page.getByText('Must start with https://.')).toBeVisible();
 
-    // http:// is not allowed: the URL field says why and nothing is created
+    // http:// is refused by the form itself: it says why and no request leaves the page
     const url = page.getByLabel('URL', { exact: true });
+    const creations: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().includes('/notification-channels')) {
+        creations.push(request.url());
+      }
+    });
     await url.fill('http://example.com/hook');
     await page.getByRole('button', { name: 'Create channel', exact: true }).click();
     await expect(url).toHaveAttribute('aria-invalid', 'true');
-    await expect(page.getByText('Only https URLs are allowed.').first()).toBeVisible();
+    await expect(page.getByText('Use an address that starts with https://.')).toBeVisible();
+    expect(creations, 'no POST for an address that is not https').toEqual([]);
+    await expect(toast(page, 'Channel created')).toHaveCount(0);
+
+    // An https address that the policy of the server rejects (`localhost` always is): 422 target-not-allowed on the field
+    await url.fill('https://localhost:8443/hook');
+    await page.getByRole('button', { name: 'Create channel', exact: true }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'target-not-allowed' })).toBeVisible();
+    await expect(url).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByText('The host is not allowed.').first()).toBeVisible();
+    expect(creations, 'the server was asked once').toHaveLength(1);
     await expect(toast(page, 'Channel created')).toHaveCount(0);
 
     // With an https URL the form is replaced by the panel of the secret, on the same page
