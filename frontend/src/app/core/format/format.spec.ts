@@ -3,6 +3,7 @@ import {
   formatAgo,
   formatCheckTime,
   formatClock,
+  formatDate,
   formatDateTime,
   formatDay,
   formatDuration,
@@ -11,6 +12,7 @@ import {
   formatNextCheck,
   formatPercent,
   formatSince,
+  splitUrl,
 } from './format';
 
 const at = (h: number, m: number, s: number, day = 18) => new Date(2026, 11, day, h, m, s);
@@ -87,5 +89,24 @@ describe('clock times', () => {
   it('shows the day only for a check that is not from today', () => {
     expect(formatCheckTime(at(9, 30, 0), at(12, 0, 0))).toBe('09:30:00');
     expect(formatCheckTime(at(9, 30, 0, 17), at(12, 0, 0))).toBe('Dec 17 09:30:00');
+  });
+});
+
+describe('formatDate', () => {
+  it('writes the month, the day and the year', () => {
+    expect(formatDate(at(9, 30, 0))).toBe('Dec 18, 2026');
+  });
+});
+
+describe('splitUrl', () => {
+  it('breaks after a slash or a dot and keeps every character', () => {
+    const pieces = splitUrl('https://api.example.org/pay/health');
+
+    expect(pieces).toEqual(['https:/', '/', 'api.', 'example.', 'org/', 'pay/', 'health']);
+    expect(pieces.join('')).toBe('https://api.example.org/pay/health');
+  });
+
+  it('returns nothing for an empty address', () => {
+    expect(splitUrl('')).toEqual([]);
   });
 });

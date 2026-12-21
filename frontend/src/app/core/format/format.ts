@@ -106,6 +106,16 @@ export function formatDay(value: Instant): string {
   return DAY.format(toDate(value));
 }
 
+/** The URL in pieces that may break after a `/` or a `.`, so a long one wraps without cutting words. */
+export function splitUrl(url: string): string[] {
+  return url.split(/(?<=[/.])/).filter((piece) => piece.length > 0);
+}
+
+/** `Dec 18, 2026` */
+export function formatDate(value: Instant): string {
+  return DAY_YEAR.format(toDate(value));
+}
+
 /** The full time for a `title`: `Dec 18, 2026, 09:30:00`. */
 export function formatDateTime(value: Instant): string {
   return `${DAY_YEAR.format(toDate(value))}, ${formatClock(value)}`;

@@ -140,3 +140,8 @@ function fallbackCode(status: number): string {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+/** A stale write: someone else changed the resource, so the page offers to reload it. */
+export function isStaleWrite(problem: Problem): boolean {
+  return problem.status === 412 || problem.code === 'concurrent-modification';
+}

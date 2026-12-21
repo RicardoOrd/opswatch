@@ -1,6 +1,13 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { describe, expect, it } from 'vitest';
-import { fieldMessage, fieldMessages, problemMessage, showsReference, toProblem } from './problem';
+import {
+  fieldMessage,
+  fieldMessages,
+  isStaleWrite,
+  problemMessage,
+  showsReference,
+  toProblem,
+} from './problem';
 
 function failure(status: number, body: unknown): HttpErrorResponse {
   return new HttpErrorResponse({ status, error: body });
@@ -94,5 +101,55 @@ describe('field messages', () => {
     });
 
     expect(messages).toEqual({ email: 'first', displayName: 'name' });
+  });
+});
+
+describe('detail and the monitor codes', () => {
+  it('keeps the detail of the body (the rule a target breaks)', () => {
+    const problem = toProblem(
+      failure(422, { code: 'target-not-allowed', detail: 'The host is not allowed.' }),
+    );
+
+    expect(problem.detail).toBe('The host is not allowed.');
+    expect(toProblem(failure(500, { code: 'internal-error' })).detail).toBeUndefined();
+  });
+
+  it('ignores a detail that is not text', () => {
+    expect(toProblem(failure(400, { code: 'x', detail: 4 })).detail).toBeUndefined();
+  });
+
+  it.each([
+    ['not-below-interval', 'The timeout must be less than the interval.'],
+    ['above-timeout', 'This must not be greater than the timeout.'],
+    ['min-above-max', 'The first status must not be greater than the last.'],
+    ['duplicate', 'This header name is already in the list.'],
+    ['forbidden', 'OpsWatch does not send this header.'],
+    ['too-long', 'This is too long.'],
+    ['too-many', 'Use at most 10 headers.'],
+  ])('has its own text for %s', (code, text) => {
+    expect(fieldMessage({ field: 'f', code, message: 'from the API' })).toBe(text);
+  });
+
+  it('explains invalid-name and invalid-value', () => {
+    expect(fieldMessage({ field: 'headers[0].name', code: 'invalid-name' })).toContain('letters');
+    expect(fieldMessage({ field: 'headers[0].value', code: 'invalid-value' })).toContain('ASCII');
+  });
+
+  it('has messages for a stale write and a quota', () => {
+    expect(problemMessage({ status: 412, code: 'precondition-failed', errors: [] })).toContain(
+      'Reload',
+    );
+    expect(problemMessage({ status: 409, code: 'concurrent-modification', errors: [] })).toContain(
+      'Reload',
+    );
+    expect(problemMessage({ status: 422, code: 'quota-exceeded', errors: [] })).toContain('limit');
+  });
+});
+
+describe('isStaleWrite', () => {
+  it('is true for a 412 and for a concurrent modification, not for other conflicts', () => {
+    expect(isStaleWrite({ status: 412, code: 'precondition-failed', errors: [] })).toBe(true);
+    expect(isStaleWrite({ status: 409, code: 'concurrent-modification', errors: [] })).toBe(true);
+    expect(isStaleWrite({ status: 409, code: 'conflict', errors: [] })).toBe(false);
   });
 });
