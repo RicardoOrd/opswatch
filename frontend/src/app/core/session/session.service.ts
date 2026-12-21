@@ -3,6 +3,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { Router, UrlTree } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type { components } from '../../api/schema';
+import { InvitationToken } from '../invitations/invitation-token';
 import { withRefreshLock } from './refresh-lock';
 
 type AccessTokenResponse = components['schemas']['AccessTokenResponse'];
@@ -26,6 +27,7 @@ export type Recovery = 'retry' | 'expired' | 'failed';
 export class SessionService {
   private readonly http = inject(HttpClient);
   private readonly router = inject(Router);
+  private readonly invitation = inject(InvitationToken);
   private readonly token = signal<string | null>(null);
   private readonly profile = signal<UserProfile | null>(null);
   private inflight: Promise<boolean> | null = null;
@@ -79,8 +81,13 @@ export class SessionService {
   /**
    * Closes the session on the server (best effort), forgets it here and goes to the login page
    * (or to `to`, for a page that wants the user back after signing in with another account).
+   * The token of an invitation link held in memory goes with the session, unless the caller keeps it.
    */
-  async logout(to: string | UrlTree = '/login'): Promise<void> {
+  async logout(
+    to: string | UrlTree = '/login',
+    options: { keepInvitationToken?: boolean } = {},
+  ): Promise<void> {
+    if (!options.keepInvitationToken) this.invitation.forget();
     try {
       await firstValueFrom(this.http.post<void>('/api/v1/auth/logout', {}));
     } catch {
@@ -92,6 +99,7 @@ export class SessionService {
 
   /** The server already ended the session (a password change revokes it): only forget it here and go to `to`. */
   async endLocal(to: string | UrlTree): Promise<void> {
+    this.invitation.forget();
     this.clearLocal();
     await this.router.navigateByUrl(to);
   }
@@ -143,7 +151,9 @@ export class SessionService {
     if (this.token() === null) {
       return;
     }
-    const here = this.router.url;
+    // Never the fragment: it may hold a token (`/invitations/accept#token=…`) that must not reach the address.
+    const here = this.router.url.split('#')[0];
+    this.invitation.forget();
     this.clearLocal();
     void this.router.navigate(['/login'], {
       queryParams: here && here !== '/' ? { returnUrl: here } : {},

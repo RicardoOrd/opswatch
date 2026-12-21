@@ -239,6 +239,8 @@ function parseDay(value: string): Date | null {
   const match = DAY.exec(value);
   if (!match) return null;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  // Years under 1000 are a date still being typed (`0002`), and `new Date(2, …)` would read 1902.
+  if (year < 1000) return null;
   const date = new Date(year, month - 1, day);
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
     ? date
@@ -277,5 +279,7 @@ export function dayStartInstant(day: string): string | undefined {
 export function nextDayStartInstant(day: string): string | undefined {
   const date = parseDay(day);
   if (!date) return undefined;
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).toISOString();
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  // After 9999-12-31 there is nothing to exclude, and the API refuses years past 9999.
+  return next.getFullYear() > 9999 ? undefined : next.toISOString();
 }

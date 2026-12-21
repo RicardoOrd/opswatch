@@ -167,6 +167,25 @@ describe('InvitePage', () => {
     );
   });
 
+  it('drops the error of the role when another role is chosen', async () => {
+    const app = await open('OWNER');
+    type(field(app.root, 'Email'), 'nora@example.com');
+    (button(app.root, 'Send invitation') as HTMLButtonElement).click();
+    await app.answer(
+      isPost,
+      { code: 'validation-error', status: 400, errors: [{ field: 'role', code: 'invalid', message: 'Not a role.' }] },
+      { status: 400 },
+    );
+    await app.settle();
+    expect(app.root.querySelector('fieldset')?.getAttribute('aria-invalid')).toBe('true');
+
+    field(app.root, 'Member')?.click();
+    await app.settle();
+
+    expect(app.root.querySelector('fieldset')?.getAttribute('aria-invalid')).toBeNull();
+    expect(text(app.root.querySelector('fieldset'))).not.toContain('Not a role.');
+  });
+
   it('marks Email with the detail of a 409', async () => {
     const app = await open('OWNER');
     type(field(app.root, 'Email'), 'nora@example.com');

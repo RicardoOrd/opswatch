@@ -21,7 +21,8 @@ afterEach(() => {
 async function openLink(signedIn: boolean, hash = `#token=${TOKEN}`): Promise<AppHarness> {
   const app = await startApp({ signedIn });
   visit(`/invitations/accept${hash}`);
-  await app.harness.navigateByUrl('/invitations/accept');
+  // The real navigation of the link: the router receives the fragment too.
+  await app.harness.navigateByUrl(`/invitations/accept${hash}`);
   await app.settle();
   return app;
 }
@@ -211,5 +212,54 @@ describe('AcceptInvitationPage', () => {
     await app.settle();
 
     expect(heading(app.root)).toBe('Accept your invitation');
+  });
+
+  describe('the fragment in the router', () => {
+    it('is gone from router.url once the token is taken, without recreating the page', async () => {
+      const app = await startApp({ signedIn: true });
+      visit(`/invitations/accept#token=${TOKEN}`);
+      await app.harness.navigateByUrl(`/invitations/accept#token=${TOKEN}`);
+      const page = app.root.querySelector('ow-accept-invitation-page');
+      await app.settle();
+      await app.settle();
+
+      expect(TestBed.inject(Router).url).toBe('/invitations/accept');
+      expect(app.root.querySelector('ow-accept-invitation-page')).toBe(page);
+      expect(heading(app.root)).toBe('Accept your invitation');
+      expect(TestBed.inject(InvitationToken).token).toBe(TOKEN);
+    });
+
+    it('does not reach the returnUrl when the session ends while accepting', async () => {
+      const app = await startApp({ signedIn: true });
+      visit(`/invitations/accept#token=${TOKEN}`);
+      await app.harness.navigateByUrl(`/invitations/accept#token=${TOKEN}`);
+      await app.settle();
+
+      (button(app.root, 'Accept invitation') as HTMLButtonElement).click();
+      await app.answer(ACCEPT, { code: 'unauthenticated', status: 401 }, { status: 401 });
+      await app.answer('/api/v1/auth/refresh', { code: 'unauthenticated', status: 401 }, { status: 401 });
+      await app.settle();
+
+      const url = TestBed.inject(Router).url;
+      expect(url).toBe('/login?returnUrl=%2Finvitations%2Faccept');
+      expect(url).not.toContain(TOKEN);
+      expect(decodeURIComponent(url)).not.toContain('token');
+      expect(location.href).not.toContain(TOKEN);
+      // The session is over: the token goes with it.
+      expect(TestBed.inject(InvitationToken).token).toBeNull();
+      noStorage();
+    });
+  });
+
+  it('forgets the token on Sign out of the shell and on Sign out of the session, but keeps it for Use another account', async () => {
+    const app = await openLink(true);
+    const store = TestBed.inject(InvitationToken);
+    expect(store.token).toBe(TOKEN);
+
+    const logout = TestBed.inject(SessionService).logout();
+    await app.answer('/api/v1/auth/logout', null, { status: 204 });
+    await logout;
+
+    expect(store.token).toBeNull();
   });
 });

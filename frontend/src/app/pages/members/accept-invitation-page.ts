@@ -1,6 +1,8 @@
 import { DOCUMENT } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterLink } from '@angular/router';
+import { filter, take } from 'rxjs';
 import { DirectoryService } from '../../core/directory/directory.service';
 import { InvitationToken } from '../../core/invitations/invitation-token';
 import { AcceptedInvitation, MemberApi } from '../../core/members/member-api';
@@ -168,7 +170,33 @@ export class AcceptInvitationPage {
     const fresh = takeFragmentToken(inject(DOCUMENT));
     if (fresh !== null) this.store.keep(fresh);
     this.token = this.store.token;
+    this.dropFragmentFromRouter();
     void this.session.whenKnown().then(() => this.known.set(true));
+  }
+
+  /**
+   * `takeFragmentToken` cleans the address bar, but the router keeps the fragment of the navigation
+   * that opened the page (`router.url`), and anything that copies it (a `returnUrl`) would carry the
+   * token. Navigate to the same route without it, replacing the entry: the page is reused.
+   */
+  private dropFragmentFromRouter(): void {
+    const strip = () => {
+      const url = this.router.url;
+      if (url.includes('#')) {
+        void this.router.navigateByUrl(url.split('#')[0] ?? RETURN_URL, { replaceUrl: true });
+      }
+    };
+    if (this.router.getCurrentNavigation() !== null) {
+      this.router.events
+        .pipe(
+          filter((event) => event instanceof NavigationEnd),
+          take(1),
+          takeUntilDestroyed(),
+        )
+        .subscribe(strip);
+    } else {
+      strip();
+    }
   }
 
   protected async accept(): Promise<void> {
@@ -202,6 +230,7 @@ export class AcceptInvitationPage {
   protected async useAnotherAccount(): Promise<void> {
     await this.session.logout(
       this.router.createUrlTree(['/login'], { queryParams: this.returnParams }),
+      { keepInvitationToken: true },
     );
   }
 

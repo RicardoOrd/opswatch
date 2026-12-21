@@ -352,4 +352,69 @@ describe('AuditLogPage', () => {
     expect(app.root.querySelector('[role="alert"]')).toBeNull();
     expect(rows(app)).toHaveLength(1);
   });
+
+  describe('what is typed in a date field', () => {
+    const change = (input: HTMLInputElement, value: string, badInput = false) => {
+      input.value = value;
+      Object.defineProperty(input, 'validity', { value: { badInput }, configurable: true });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    it('does not empty the field, change the address or ask while the year is still being typed', async () => {
+      const app = await open('OWNER', [auditEntry()], '?from=2026-12-01');
+      const from = app.root.querySelector('#audit-from') as HTMLInputElement;
+      expect(from.value).toBe('2026-12-01');
+
+      for (const typing of ['0002-12-01', '0020-12-01', '0202-12-01']) {
+        change(from, typing);
+        await app.settle();
+        expect(from.value).toBe(typing);
+        expect(url()).toBe('/orgs/o1/audit-log?from=2026-12-01');
+      }
+      // An incomplete date reads as empty, with badInput set: that is not «clear the filter» either.
+      change(from, '', true);
+      await app.settle();
+      expect(url()).toBe('/orgs/o1/audit-log?from=2026-12-01');
+      app.http.expectNone(isAudit);
+
+      change(from, '2025-12-01');
+      (await app.next(withParams({ from: new Date(2025, 11, 1).toISOString() }))).flush(cursorPage([]));
+      await app.settle();
+      expect(url()).toBe('/orgs/o1/audit-log?from=2025-12-01');
+    });
+
+    it('clears the filter when the field is emptied on purpose', async () => {
+      const app = await open('OWNER', [auditEntry()], '?from=2026-12-01');
+
+      change(app.root.querySelector('#audit-from') as HTMLInputElement, '', false);
+      (await app.next((r) => isAudit(r) && r.params.keys().join() === 'limit')).flush(cursorPage([auditEntry()]));
+      await app.settle();
+
+      expect(url()).toBe('/orgs/o1/audit-log');
+    });
+
+    it('sends no `to` for the last day the API accepts', async () => {
+      const app = await open('OWNER');
+
+      change(app.root.querySelector('#audit-to') as HTMLInputElement, '9999-12-31');
+      const request = await app.next((r) => isAudit(r) && r.params.get('from') === null);
+      expect(request.request.params.has('to')).toBe(false);
+      request.flush(cursorPage([]));
+    });
+  });
+
+  it('shows the error of the members and the entries, with no skeleton under it', async () => {
+    const app = await startApp();
+    const navigation = app.harness.navigateByUrl('/orgs/o1/audit-log');
+    await app.answerDirectory('OWNER');
+    await navigation;
+    await app.answer(MEMBERS_URL, { code: 'internal-error', requestId: 'r2', status: 500 }, { status: 500 });
+    await app.answer(isAudit, cursorPage([auditEntry()]));
+    await app.settle();
+
+    expect(app.root.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button(app.root, 'Try again')).not.toBeNull();
+    expect(app.root.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(text(app.root.querySelector('main'))).not.toContain('Loading');
+  });
 });

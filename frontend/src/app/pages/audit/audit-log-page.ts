@@ -111,7 +111,7 @@ import { ProblemAlert } from '../../shared/ui/problem-alert';
                 class="input"
                 type="date"
                 [value]="filters().from"
-                (change)="setFilter('from', $any($event.target).value)"
+                (change)="setDay('from', $event)"
               />
             </div>
             <div class="filter-select filter-day">
@@ -123,7 +123,7 @@ import { ProblemAlert } from '../../shared/ui/problem-alert';
                 [value]="filters().to"
                 [attr.aria-invalid]="backwards() ? 'true' : null"
                 [attr.aria-describedby]="backwards() ? 'audit-to-error' : null"
-                (change)="setFilter('to', $any($event.target).value)"
+                (change)="setDay('to', $event)"
               />
               @if (backwards()) {
                 <p class="field-error" id="audit-to-error">
@@ -144,10 +144,12 @@ import { ProblemAlert } from '../../shared/ui/problem-alert';
             <!-- Nothing to ask the API for: the error under To says why. -->
           } @else if (entries(); as loaded) {
             @if (members() === null) {
-              <div aria-busy="true">
-                <p class="visually-hidden" role="status">Loading</p>
-                <span class="skeleton row-skeleton" aria-hidden="true"></span>
-              </div>
+              @if (!membersProblem()) {
+                <div aria-busy="true">
+                  <p class="visually-hidden" role="status">Loading</p>
+                  <span class="skeleton row-skeleton" aria-hidden="true"></span>
+                </div>
+              }
             } @else if (loaded.length === 0) {
               @if (filtered()) {
                 <section class="empty">
@@ -406,6 +408,18 @@ export class AuditLogPage {
       },
       queryParamsHandling: 'merge',
     });
+  }
+
+  /**
+   * A date field fires `change` while the year is typed (`0002-12-01`, `0020-…`) and with an empty
+   * value while the date is incomplete. Only a real day, or an emptied field, changes the filter:
+   * anything else leaves the address, the request and what the person is typing alone.
+   */
+  protected setDay(name: 'from' | 'to', event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const value = input.value;
+    const typing = value === '' ? input.validity.badInput : dayStartInstant(value) === undefined;
+    if (!typing) this.setFilter(name, value);
   }
 
   protected clearFilters(): void {
