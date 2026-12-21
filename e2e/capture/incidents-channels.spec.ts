@@ -164,12 +164,42 @@ test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
 });
 
+/** What a theme change repaints first: the ink of the title (or of the body) and the background of the page. */
+async function paintOf(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const ink = getComputedStyle(document.querySelector('h1') ?? document.body).color;
+    return `${ink} on ${getComputedStyle(document.body).backgroundColor}`;
+  });
+}
+
+/**
+ * Changes the color scheme of the page that is already on screen and waits until it is painted. WebKit applies the
+ * new colors to the computed styles but repaints part of the page later (the title, the labels and the icons keep the
+ * ink of the other theme in a capture taken at once), so: wait for the computed colors to change, force a full repaint
+ * by hiding and showing the root (the `hidden` attribute is not inline style, so the CSP lets it be), and wait for two
+ * frames.
+ */
+async function switchTheme(page: Page, theme: (typeof themes)[number]): Promise<void> {
+  const before = await paintOf(page);
+  await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+  // The first theme of a test is the one the page already has: only a change has to be waited for
+  await expect.poll(() => paintOf(page), { message: `the colors of the ${theme} theme`, timeout: 5_000 }).not.toBe(before).catch(() => undefined);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const root = document.documentElement;
+        root.hidden = true;
+        void root.offsetHeight;
+        root.hidden = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
 /** The screen as it is now, in light and in dark. */
 async function shot(page: Page, diagnostics: Diagnostics, testInfo: TestInfo, name: string): Promise<void> {
   for (const theme of themes) {
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    // Two frames, so that the page has applied the colors of the scheme before the capture
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await switchTheme(page, theme);
     await capture(page, diagnostics, testInfo.project.name, name, theme);
   }
 }
