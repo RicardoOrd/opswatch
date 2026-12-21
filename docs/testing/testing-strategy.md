@@ -187,7 +187,7 @@ e2e/
 | Ruta | Respuesta |
 |---|---|
 | `/ok` | `200` al instante: el monitor que está `UP` |
-| `/slow` | `200` tras 1 200 ms (`?ms=N` lo cambia, hasta 10 000): por encima de un umbral de degradación de 500 ms, el monitor `DEGRADED` |
+| `/slow` | `200` tras 1 200 ms, un retraso fijo: por encima de un umbral de degradación de 500 ms, el monitor `DEGRADED` |
 | `/fail` | `500` al instante: el monitor `DOWN` |
 | `/__health`, `/__hits` | Para Playwright: que está arriba y cuántas peticiones recibieron las tres rutas anteriores |
 

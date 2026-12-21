@@ -269,7 +269,7 @@ flow.describe('monitors', () => {
     });
     const degraded = await createMonitor(api, accessToken, project.id, {
       name: names.degraded,
-      url: `${TARGET_URL}/slow?ms=1200`,
+      url: `${TARGET_URL}/slow`,
       degradedThresholdMs: 500,
       recoveryThreshold: 1,
     });

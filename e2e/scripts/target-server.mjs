@@ -6,15 +6,15 @@
 //
 // Routes:
 //   /ok              200 right away
-//   /slow            200 after 1200 ms (`?ms=N` changes it, up to 10000): above a degraded threshold of 500 ms
+//   /slow            200 after 1200 ms, a fixed delay: above a degraded threshold of 500 ms
 //   /fail            500 right away
 //   /__health        200, for Playwright to know it is up
 //   /__hits          the number of requests the monitors routes have received, as text
 import http from 'node:http';
 
 const port = Number(process.env.E2E_TARGET_PORT ?? 8099);
-const DEFAULT_SLOW_MS = 1200;
-const MAX_SLOW_MS = 10_000;
+// Fixed: a delay taken from the request would let it pick how long a timer runs (CodeQL js/resource-exhaustion).
+const SLOW_MS = 1200;
 
 let hits = 0;
 
@@ -38,9 +38,7 @@ const server = http.createServer((request, response) => {
       return reply(500, 'fail');
     case '/slow': {
       hits += 1;
-      const requested = Number(url.searchParams.get('ms') ?? DEFAULT_SLOW_MS);
-      const delay = Number.isFinite(requested) ? Math.min(Math.max(requested, 0), MAX_SLOW_MS) : DEFAULT_SLOW_MS;
-      setTimeout(() => reply(200, 'slow'), delay);
+      setTimeout(() => reply(200, 'slow'), SLOW_MS);
       return;
     }
     default:
