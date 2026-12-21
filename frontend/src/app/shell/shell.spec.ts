@@ -63,10 +63,20 @@ describe('Shell', () => {
     await settle(harness.fixture);
   }
 
+  /** Answers the two requests of the list of monitors with an empty project. */
+  async function answerMonitors(): Promise<void> {
+    (await vi.waitFor(() => http.expectOne(listOf('/api/v1/projects/p1/monitors/summary')))).flush({
+      total: 0,
+      byStatus: {},
+    });
+    (await vi.waitFor(() => http.expectOne(listOf('/api/v1/projects/p1/monitors')))).flush(page([]));
+  }
+
   async function openMonitors(): Promise<void> {
     const navigation = harness.navigateByUrl('/orgs/o1/projects/p1/monitors');
     await answerLists([ORG], [PROJECT]);
     await navigation;
+    await answerMonitors();
     await settle(harness.fixture);
   }
 
@@ -210,6 +220,7 @@ describe('Shell', () => {
     const navigation = harness.navigateByUrl('/');
     await answerLists([ORG], [PROJECT]);
     await navigation;
+    await answerMonitors();
     await settle(harness.fixture);
 
     expect(TestBed.inject(Router).url).toBe('/orgs/o1/projects/p1/monitors');
@@ -279,5 +290,124 @@ describe('Shell', () => {
 
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(nav.classList.contains('open')).toBe(true);
+  });
+
+  it('adds the links of the organizations to its menu, after the list', async () => {
+    await openMonitors();
+
+    (byName(root, 'button', 'Organization: CharityLink') as HTMLButtonElement).click();
+    await settle(harness.fixture);
+    const menu = root.querySelector('[role="menu"]') as HTMLElement;
+    const items = Array.from(menu.querySelectorAll('[role^="menuitem"]'));
+
+    expect(items.map((item) => text(item))).toEqual([
+      'CharityLink',
+      'All organizations',
+      'New organization',
+      'Organization settings',
+    ]);
+    expect(link(menu, 'All organizations')?.getAttribute('href')).toBe('/orgs');
+    expect(link(menu, 'New organization')?.getAttribute('href')).toBe('/orgs/new');
+    expect(link(menu, 'Organization settings')?.getAttribute('href')).toBe('/orgs/o1/settings');
+  });
+
+  it('adds the links of the projects to its menu, with New project for an owner', async () => {
+    await openMonitors();
+
+    (byName(root, 'button', 'Project: Donations platform') as HTMLButtonElement).click();
+    await settle(harness.fixture);
+    const menu = root.querySelector('[role="menu"]') as HTMLElement;
+
+    expect(Array.from(menu.querySelectorAll('[role^="menuitem"]')).map((item) => text(item))).toEqual([
+      'Donations platform',
+      'All projects',
+      'New project',
+      'Project settings',
+    ]);
+    expect(link(menu, 'All projects')?.getAttribute('href')).toBe('/orgs/o1/projects');
+    expect(link(menu, 'New project')?.getAttribute('href')).toBe('/orgs/o1/projects/new');
+    expect(link(menu, 'Project settings')?.getAttribute('href')).toBe('/orgs/o1/projects/p1/settings');
+  });
+
+  it('leaves New project out of the menu for a member', async () => {
+    const navigation = harness.navigateByUrl('/orgs/o1/projects/p1/monitors');
+    await answerLists([{ ...ORG, myRole: 'MEMBER' }], [PROJECT]);
+    await navigation;
+    await answerMonitors();
+    await settle(harness.fixture);
+
+    (byName(root, 'button', 'Project: Donations platform') as HTMLButtonElement).click();
+    await settle(harness.fixture);
+    const menu = root.querySelector('[role="menu"]') as HTMLElement;
+
+    expect(link(menu, 'All projects')).not.toBeNull();
+    expect(link(menu, 'New project')).toBeNull();
+  });
+
+  it('keeps the Monitors tab active on the new, detail and edit pages', async () => {
+    await openMonitors();
+    const router = TestBed.inject(Router);
+    const active = () => link(root.querySelector('nav[aria-label="Main"]') as HTMLElement, 'Monitors');
+
+    for (const url of ['monitors/new', 'monitors/m1', 'monitors/m1/edit']) {
+      void router.navigateByUrl(`/orgs/o1/projects/p1/${url}`);
+      await vi.waitFor(() => expect(router.url).toBe(`/orgs/o1/projects/p1/${url}`));
+      await settle(harness.fixture);
+      expect(active()?.getAttribute('aria-current')).toBe('page');
+      // Whatever the page asks for is not what this test is about.
+      http.match(() => true);
+    }
+  });
+
+  it('has a toast region in the shell that announces politely', async () => {
+    await openMonitors();
+
+    const region = root.querySelector('[role="status"][aria-live="polite"]');
+    expect(region).not.toBeNull();
+  });
+
+  it('offers a link to create the first organization when there is none', async () => {
+    const navigation = harness.navigateByUrl('/');
+    await answerLists([], null);
+    await navigation;
+    await settle(harness.fixture);
+
+    expect(link(root, 'New organization')?.getAttribute('href')).toBe('/orgs/new');
+  });
+
+  it('offers New project to an owner on «No projects yet»', async () => {
+    const navigation = harness.navigateByUrl('/');
+    await answerLists([ORG], []);
+    await navigation;
+    await settle(harness.fixture);
+    expect(link(root.querySelector('main') as HTMLElement, 'New project')?.getAttribute('href')).toBe(
+      '/orgs/o1/projects/new',
+    );
+  });
+
+  it('tells a member that an owner or an admin creates the first project', async () => {
+    const navigation = harness.navigateByUrl('/');
+    await answerLists([{ ...ORG, myRole: 'MEMBER' }], []);
+    await navigation;
+    await settle(harness.fixture);
+
+    expect(link(root.querySelector('main') as HTMLElement, 'New project')).toBeNull();
+    expect(text(root.querySelector('main'))).toContain('Only an owner or an admin can create a project.');
+  });
+
+  it('does not keep the section when switching organization from a page that belongs to one project', async () => {
+    const navigation = harness.navigateByUrl('/orgs/o1/projects/p1/settings');
+    await answerLists([ORG, { id: 'o2', name: 'Acme', myRole: 'ADMIN' }], [PROJECT]);
+    await navigation;
+    http.match(() => true);
+    await settle(harness.fixture);
+
+    (byName(root, 'button', 'Organization: CharityLink') as HTMLButtonElement).click();
+    await settle(harness.fixture);
+    byName(root, '[role="menuitemradio"]', 'Acme')?.click();
+    await settle(harness.fixture);
+
+    expect(TestBed.inject(Router).url).toBe('/orgs/o2');
+    http.match(() => true);
   });
 });

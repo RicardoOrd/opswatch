@@ -16,11 +16,26 @@ let nextId = 0;
   imports: [ReactiveFormsModule, Icon, ErrorGlyph],
   template: `
     <div class="field">
-      <label class="field-label" [for]="id">{{ label() }}</label>
+      <label class="field-label" [class.visually-hidden]="hideLabel()" [for]="id">{{
+        label()
+      }}</label>
       <div class="field-control">
+        @if (multiline()) {
+          <textarea
+            class="input textarea"
+            rows="3"
+            [id]="id"
+            [formControl]="control()"
+            [attr.aria-invalid]="error() ? 'true' : null"
+            [attr.aria-describedby]="describedBy()"
+          ></textarea>
+        } @else {
         <input
           class="input"
+          [class.mono]="mono()"
           [class.input-with-action]="password()"
+          [class.input-with-unit]="!!unit()"
+          [attr.inputmode]="inputmode() ?? (type() === 'email' ? 'email' : null)"
           [id]="id"
           [formControl]="control()"
           [type]="password() && revealed() ? 'text' : type()"
@@ -28,10 +43,13 @@ let nextId = 0;
           [attr.placeholder]="placeholder() || null"
           [attr.aria-invalid]="error() ? 'true' : null"
           [attr.aria-describedby]="describedBy()"
-          [attr.inputmode]="type() === 'email' ? 'email' : null"
-          [attr.spellcheck]="type() === 'text' ? null : 'false'"
+          [attr.spellcheck]="type() === 'text' && !mono() ? null : 'false'"
           autocapitalize="off"
         />
+        }
+        @if (unit(); as suffix) {
+          <span class="field-unit mono" aria-hidden="true">{{ suffix }}</span>
+        }
         @if (password()) {
           <span class="field-action">
             <button
@@ -71,6 +89,14 @@ export class Field {
   readonly autocomplete = input<string>();
   readonly placeholder = input<string>();
   readonly hint = input<string>();
+  /** The label stays for assistive technology but is not drawn (the page has its own heading). */
+  readonly hideLabel = input(false);
+  /** A unit drawn inside the box, after the value (`s`, `ms`, `checks`). */
+  readonly unit = input<string>();
+  readonly inputmode = input<string>();
+  /** Data (a URL, a number) is set in the monospace face. */
+  readonly mono = input(false);
+  readonly multiline = input(false);
   /** Message by validator key (`required`, `email`, `minlength`…). */
   readonly messages = input<Readonly<Record<string, string>>>({});
   /** True once the form was submitted: errors show even in an untouched field. */

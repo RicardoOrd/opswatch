@@ -29,6 +29,19 @@
                 <span class="menu-item-text">{{ item.name }}</span>
               </button>
             }
+            <hr class="menu-sep" role="separator" />
+            <a class="menu-item" role="menuitem" routerLink="/orgs">
+              <span class="menu-item-check"></span>
+              <span class="menu-item-text">All organizations</span>
+            </a>
+            <a class="menu-item" role="menuitem" routerLink="/orgs/new">
+              <span class="menu-item-check"></span>
+              <span class="menu-item-text">New organization</span>
+            </a>
+            <a class="menu-item" role="menuitem" [routerLink]="['/orgs', org.id, 'settings']">
+              <span class="menu-item-check"></span>
+              <span class="menu-item-text">Organization settings</span>
+            </a>
           </ow-menu>
 
           @if (projectId() !== null) {
@@ -56,6 +69,33 @@
                     <span class="menu-item-text">{{ item.name }}</span>
                   </button>
                 }
+                <hr class="menu-sep" role="separator" />
+                <a
+                  class="menu-item"
+                  role="menuitem"
+                  [routerLink]="['/orgs', org.id, 'projects']"
+                >
+                  <span class="menu-item-check"></span>
+                  <span class="menu-item-text">All projects</span>
+                </a>
+                @if (canWriteProjects()) {
+                  <a
+                    class="menu-item"
+                    role="menuitem"
+                    [routerLink]="['/orgs', org.id, 'projects', 'new']"
+                  >
+                    <span class="menu-item-check"></span>
+                    <span class="menu-item-text">New project</span>
+                  </a>
+                }
+                <a
+                  class="menu-item"
+                  role="menuitem"
+                  [routerLink]="['/orgs', org.id, 'projects', project.id, 'settings']"
+                >
+                  <span class="menu-item-check"></span>
+                  <span class="menu-item-text">Project settings</span>
+                </a>
               </ow-menu>
             }
           }
@@ -147,3 +187,5 @@
     <router-outlet />
   }
 </main>
+
+<ow-toast-host />

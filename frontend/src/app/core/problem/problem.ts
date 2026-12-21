@@ -11,6 +11,8 @@ export type FieldProblem = {
 export type Problem = {
   readonly status: number;
   readonly code: string;
+  /** The `detail` of the body: for `target-not-allowed` it says which rule the address breaks. */
+  readonly detail?: string;
   readonly requestId?: string;
   readonly errors: readonly FieldProblem[];
 };
@@ -56,6 +58,16 @@ const FIELD_MESSAGES: Readonly<Record<string, string>> = {
   'common-password': 'That password is too common. Choose a different one.',
   'password-policy': 'The password must have at least 12 characters (and at most 72 bytes).',
   'incorrect-password': 'That password is not correct.',
+  // Monitor settings (invariants between two fields) and request headers.
+  'not-below-interval': 'The timeout must be less than the interval.',
+  'above-timeout': 'This must not be greater than the timeout.',
+  'min-above-max': 'The first status must not be greater than the last.',
+  duplicate: 'This header name is already in the list.',
+  forbidden: 'OpsWatch does not send this header.',
+  'invalid-name': 'Use only letters, digits and these characters: !#$%&\'*+-.^_`|~',
+  'invalid-value': 'Use only printable ASCII characters, without line breaks.',
+  'too-long': 'This is too long.',
+  'too-many': 'Use at most 10 headers.',
 };
 
 const GENERIC_FIELD_MESSAGE = 'This value is not valid.';
@@ -72,6 +84,7 @@ export function toProblem(error: unknown): Problem {
   const record = isRecord(body) ? body : {};
   const code = typeof record['code'] === 'string' ? record['code'] : fallbackCode(error.status);
   const requestId = typeof record['requestId'] === 'string' ? record['requestId'] : undefined;
+  const detail = typeof record['detail'] === 'string' ? record['detail'] : undefined;
   const rawErrors = Array.isArray(record['errors']) ? (record['errors'] as unknown[]) : [];
   const errors = rawErrors.filter(isRecord).flatMap((item) =>
     typeof item['field'] === 'string'
@@ -84,7 +97,7 @@ export function toProblem(error: unknown): Problem {
         ]
       : [],
   );
-  return { status: error.status, code, requestId, errors };
+  return { status: error.status, code, detail, requestId, errors };
 }
 
 /** The message the UI shows for a problem: by `code`, with a generic one when the code is unknown. */
@@ -126,4 +139,9 @@ function fallbackCode(status: number): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A stale write: someone else changed the resource, so the page offers to reload it. */
+export function isStaleWrite(problem: Problem): boolean {
+  return problem.status === 412 || problem.code === 'concurrent-modification';
 }
