@@ -354,6 +354,7 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - CI del PR #178: `build` (con los IT), `e2e` (la suite completa, en 10 min 24 s), `image`, CodeQL y `openapi-diff` en verde. El código Java no cambia.
   - Galería: 21 pantallas, en claro y oscuro y en escritorio y iPhone, en el artifact «Galería de la F4 de OpsWatch».
 - **Coste en la CI:** el job `e2e` pasa de unos 9,5 min a unos 10,5; los incidentes se abren en segundos con `failureThreshold: 1`.
+- **Tras el merge** (`fd6552c`), el job `e2e` de `main` falló una vez en una prueba de la F3 (`workspace-quality.spec.ts:115`, `webkit-iphone`). axe midió un contraste de 1,06 en un texto a mitad de la animación de entrada de la página: se lanzaba al navegar, sin esperar a las animaciones. Desde el #179, `expectNoSeriousViolations` espera a `networkidle` y a las animaciones finitas antes de analizar, en todas las pruebas de axe.
 
 ## Pendiente de decidir
 
