@@ -16,6 +16,8 @@ import { ConfirmDialog } from './confirm-dialog';
         requireLabel="Organization name"
         [requireText]="required()"
         [busy]="busy()"
+        [tone]="tone()"
+        [confirmDisabled]="hold()"
         (confirmed)="confirmed = confirmed + 1"
         (dismissed)="open.set(false)"
       >
@@ -28,6 +30,8 @@ class DialogHost {
   readonly open = signal(false);
   readonly busy = signal(false);
   readonly required = signal<string | undefined>('CharityLink');
+  readonly tone = signal<'danger' | 'primary'>('danger');
+  readonly hold = signal(false);
   confirmed = 0;
 }
 
@@ -114,5 +118,34 @@ describe('ConfirmDialog', () => {
     const cancel = new Event('cancel', { cancelable: true });
     (root.querySelector('dialog') as HTMLDialogElement).dispatchEvent(cancel);
     expect(cancel.defaultPrevented).toBe(true);
+  });
+
+  it('is a danger button by default and a primary one for a choice', async () => {
+    const { fixture, root } = await openDialog();
+    fixture.componentInstance.required.set(undefined);
+    await settle(fixture);
+    const confirm = button(root, 'Delete organization') as HTMLButtonElement;
+    expect(confirm.classList.contains('btn-danger')).toBe(true);
+
+    fixture.componentInstance.tone.set('primary');
+    await settle(fixture);
+    expect(confirm.classList.contains('btn-primary')).toBe(true);
+    expect(confirm.classList.contains('btn-danger')).toBe(false);
+  });
+
+  it('holds the button back while the parent says the choice is not made', async () => {
+    const { fixture, root } = await openDialog();
+    fixture.componentInstance.required.set(undefined);
+    fixture.componentInstance.hold.set(true);
+    await settle(fixture);
+    const confirm = button(root, 'Delete organization') as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    confirm.click();
+    expect(fixture.componentInstance.confirmed).toBe(0);
+    fixture.componentInstance.hold.set(false);
+    await settle(fixture);
+    confirm.click();
+    expect(fixture.componentInstance.confirmed).toBe(1);
   });
 });

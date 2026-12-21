@@ -37,7 +37,12 @@ describe('Shell', () => {
     await signIn();
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    // The pages of members and of the audit log load their lists as soon as they open. These tests
+    // are about the shell, not about those lists (`members-page.spec.ts` and `audit-log-page.spec.ts` are).
+    http.match((request) => /\/(members|invitations|audit-log)(\?|$)/.test(request.urlWithParams));
+    http.verify();
+  });
 
   async function signIn(): Promise<void> {
     const login = TestBed.inject(SessionService).login('ana@example.com', 'a long enough password');
@@ -123,8 +128,47 @@ describe('Shell', () => {
       'Monitors',
       'Incidents',
       'Members',
-      'Audit log',
     ]);
+  });
+
+  it('leaves the Audit log tab out for a member, who keeps the channels', async () => {
+    const navigation = harness.navigateByUrl('/orgs/o1/members');
+    await answerLists([{ ...ORG, myRole: 'MEMBER' }], [PROJECT]);
+    await navigation;
+    await settle(harness.fixture);
+
+    const nav = root.querySelector('nav[aria-label="Main"]') as HTMLElement;
+    expect(Array.from(nav.querySelectorAll('a')).map((a) => text(a))).toEqual([
+      'Monitors',
+      'Incidents',
+      'Notification channels',
+      'Members',
+    ]);
+  });
+
+  it('keeps the Audit log tab for an admin', async () => {
+    const navigation = harness.navigateByUrl('/orgs/o1/members');
+    await answerLists([{ ...ORG, myRole: 'ADMIN' }], [PROJECT]);
+    await navigation;
+    await settle(harness.fixture);
+
+    const nav = root.querySelector('nav[aria-label="Main"]') as HTMLElement;
+    expect(link(nav, 'Audit log')?.getAttribute('href')).toBe('/orgs/o1/audit-log');
+    expect(link(nav, 'Members')?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('puts Account settings in the user menu, before Sign out', async () => {
+    await openMonitors();
+    (button(root, /account menu$/i) as HTMLButtonElement).click();
+    await settle(harness.fixture);
+
+    const items = Array.from(root.querySelectorAll('[role="menu"] [role="menuitem"]')).map((item) =>
+      text(item),
+    );
+    expect(items.slice(-2)).toEqual(['Account settings', 'Sign out']);
+    expect(byName(root, '[role="menuitem"]', 'Account settings')?.getAttribute('href')).toBe(
+      '/account',
+    );
   });
 
   it('has no project selector outside the project pages', async () => {

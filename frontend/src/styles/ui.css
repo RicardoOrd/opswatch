@@ -1862,3 +1862,253 @@
 .channel-sections .guides {
   max-width: 520px;
 }
+
+/* ---------------------------------------------------------------------------------------------
+   F5: members and invitations, audit log and account
+   --------------------------------------------------------------------------------------------- */
+
+.you {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.data-table .c-actions {
+  text-align: right;
+}
+
+.data-table .c-actions .row-actions {
+  justify-content: flex-end;
+}
+
+.invitations,
+.account-section {
+  margin-top: var(--s7);
+}
+
+.email-help {
+  margin: 0 0 var(--s5);
+}
+
+.member-table .c-email,
+.invite-table .c-email {
+  overflow-wrap: anywhere;
+}
+
+.member-table .c-joined,
+.invite-table .c-expires {
+  white-space: nowrap;
+}
+
+/* Audit log: the filters (a row that wraps), the code of each action in mono and the request ID */
+.audit-filters .filter-day {
+  width: min(180px, 100%);
+}
+
+.audit-table .c-when {
+  white-space: nowrap;
+}
+
+.audit-table .c-actor,
+.audit-table .c-details {
+  overflow-wrap: anywhere;
+}
+
+.audit-table .action-label,
+.audit-table .action-code,
+.audit-table .detail-text,
+.audit-table .request-id {
+  display: block;
+}
+
+.audit-table .action-label {
+  font-weight: 600;
+}
+
+.audit-table .action-code,
+.audit-table .request-id {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.audit-table .c-details .link {
+  display: inline-block;
+}
+
+@media (max-width: 760px) {
+  .member-table,
+  .member-table tbody,
+  .invite-table,
+  .invite-table tbody,
+  .audit-table,
+  .audit-table tbody {
+    display: block;
+  }
+
+  .member-table thead,
+  .invite-table thead,
+  .audit-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .member-table tr,
+  .invite-table tr,
+  .audit-table tr {
+    display: grid;
+    justify-content: stretch;
+    gap: var(--s1) var(--s3);
+    padding: var(--s3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .member-table td,
+  .invite-table td,
+  .audit-table td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .member-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name role'
+      'email email'
+      'joined joined'
+      'actions actions';
+  }
+
+  .member-table .c-name {
+    grid-area: name;
+    font-size: 16px;
+  }
+
+  .member-table .c-role {
+    grid-area: role;
+    font-weight: 600;
+    text-align: right;
+  }
+
+  .member-table .c-email {
+    grid-area: email;
+    color: var(--ink-2);
+  }
+
+  .member-table .c-joined {
+    grid-area: joined;
+    color: var(--ink-3);
+  }
+
+  .member-table .c-joined::before {
+    content: 'Joined ';
+  }
+
+  .invite-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'email status'
+      'role role'
+      'by by'
+      'expires expires'
+      'actions actions';
+  }
+
+  .invite-table .c-email {
+    grid-area: email;
+    font-size: 16px;
+  }
+
+  .invite-table .c-status {
+    grid-area: status;
+    text-align: right;
+  }
+
+  .invite-table .c-role {
+    grid-area: role;
+    font-weight: 600;
+  }
+
+  .invite-table .c-by {
+    grid-area: by;
+    color: var(--ink-2);
+  }
+
+  .invite-table .c-by::before {
+    content: 'Invited by ';
+  }
+
+  .invite-table .c-expires {
+    grid-area: expires;
+    color: var(--ink-3);
+  }
+
+  .invite-table .c-expires::before {
+    content: 'Expires ';
+  }
+
+  .member-table .c-actions,
+  .invite-table .c-actions {
+    grid-area: actions;
+    text-align: left;
+  }
+
+  .member-table .c-actions:empty,
+  .invite-table .c-actions:empty {
+    display: none;
+  }
+
+  .member-table .c-actions .row-actions,
+  .invite-table .c-actions .row-actions {
+    justify-content: flex-start;
+  }
+
+  .member-table .c-actions .btn,
+  .invite-table .c-actions .btn {
+    min-height: 44px;
+  }
+
+  .audit-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'when actor'
+      'action action'
+      'details details';
+  }
+
+  .audit-table .c-when {
+    grid-area: when;
+    color: var(--ink-3);
+  }
+
+  .audit-table .c-actor {
+    grid-area: actor;
+    text-align: right;
+  }
+
+  .audit-table .c-action {
+    grid-area: action;
+  }
+
+  .audit-table .c-details {
+    grid-area: details;
+    color: var(--ink-2);
+  }
+
+  .audit-table .c-details:empty {
+    display: none;
+  }
+
+  .audit-filters .filter-day {
+    width: 100%;
+  }
+}

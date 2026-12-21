@@ -1,12 +1,6 @@
 import { Routes } from '@angular/router';
 import { authGuard, guestGuard } from './core/session/auth.guard';
 
-const section = (heading: string) => ({
-  loadComponent: () => import('./shell/section-page').then((m) => m.SectionPage),
-  title: heading,
-  data: { heading },
-});
-
 export const routes: Routes = [
   // Public: account pages. The two with a token read it from the fragment of the address.
   {
@@ -53,6 +47,15 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./pages/recipients/unsubscribe-page').then((m) => m.UnsubscribePage),
     title: 'Unsubscribe from notices',
+  },
+
+  // Public: the link of the invitation email. It opens with or without a session (a person who has
+  // none signs in or registers first and comes back), and reads its token from the fragment.
+  {
+    path: 'invitations/accept',
+    loadComponent: () =>
+      import('./pages/members/accept-invitation-page').then((m) => m.AcceptInvitationPage),
+    title: 'Accept your invitation',
   },
 
   // With a session: everything inside the shell.
@@ -183,9 +186,28 @@ export const routes: Routes = [
         data: { mode: 'edit' },
         title: 'Edit channel',
       },
-      { path: 'orgs/:orgId/members', ...section('Members') },
-      { path: 'orgs/:orgId/audit-log', ...section('Audit log') },
-      { path: 'account', ...section('Account') },
+      {
+        path: 'orgs/:orgId/members',
+        pathMatch: 'full',
+        loadComponent: () => import('./pages/members/members-page').then((m) => m.MembersPage),
+        title: 'Members',
+      },
+      // `members/invite` goes before any route with a parameter under `members`.
+      {
+        path: 'orgs/:orgId/members/invite',
+        loadComponent: () => import('./pages/members/invite-page').then((m) => m.InvitePage),
+        title: 'Invite someone',
+      },
+      {
+        path: 'orgs/:orgId/audit-log',
+        loadComponent: () => import('./pages/audit/audit-log-page').then((m) => m.AuditLogPage),
+        title: 'Audit log',
+      },
+      {
+        path: 'account',
+        loadComponent: () => import('./pages/account/account-page').then((m) => m.AccountPage),
+        title: 'Account',
+      },
       {
         path: '**',
         loadComponent: () => import('./shell/page-not-found').then((m) => m.PageNotFound),

@@ -25,7 +25,8 @@ let nextId = 0;
  * parent shows it with `@if` and removes it on `confirmed` or `dismissed`. With `requireText` the
  * user must type that text (the name of the organization) before the button works.
  *
- * Projected content goes between the title and the buttons.
+ * Projected content goes between the title and the buttons; a button for the alert of the problem
+ * (a «Reload» after a `412`) is projected with the attribute `dialogProblem`.
  */
 @Component({
   selector: 'ow-confirm-dialog',
@@ -45,7 +46,9 @@ let nextId = 0;
           <ow-field [label]="requireLabel()" [control]="typed" />
         }
         @if (problem(); as current) {
-          <ow-problem-alert [problem]="current" />
+          <ow-problem-alert [problem]="current" [text]="problemText()">
+            <ng-content select="[dialogProblem]" />
+          </ow-problem-alert>
         }
         <div class="actions">
           <button type="button" class="btn btn-secondary" [disabled]="busy()" (click)="dismiss()">
@@ -53,8 +56,10 @@ let nextId = 0;
           </button>
           <button
             type="button"
-            class="btn btn-danger"
-            [disabled]="!ready() || busy()"
+            class="btn"
+            [class.btn-danger]="tone() === 'danger'"
+            [class.btn-primary]="tone() === 'primary'"
+            [disabled]="!ready() || confirmDisabled() || busy()"
             [attr.aria-busy]="busy()"
             (click)="confirm()"
           >
@@ -127,6 +132,12 @@ export class ConfirmDialog implements OnDestroy {
   readonly requireLabel = input('Type to confirm');
   readonly busy = input(false);
   readonly problem = input<Problem | null>(null);
+  /** Replaces the message of the problem (for a `429`, the sentence with the wait). */
+  readonly problemText = input<string>();
+  /** `danger` (the default) for what cannot be undone; `primary` for a choice, like a new role. */
+  readonly tone = input<'danger' | 'primary'>('danger');
+  /** The parent holds the button back until the projected choice is made. */
+  readonly confirmDisabled = input(false);
 
   readonly confirmed = output<void>();
   readonly dismissed = output<void>();
@@ -172,7 +183,7 @@ export class ConfirmDialog implements OnDestroy {
   }
 
   protected confirm(): void {
-    if (this.ready() && !this.busy()) {
+    if (this.ready() && !this.confirmDisabled() && !this.busy()) {
       this.confirmed.emit();
     }
   }
