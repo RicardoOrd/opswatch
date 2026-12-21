@@ -78,6 +78,8 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **`@Timeout` sobre una lectura de socket** necesita `threadMode = SEPARATE_THREAD`; si no, el test se cuelga (ejemplo: `WebhookSenderTest`).
 - **Fechas de los checks.** Un check anterior al último cambio de estado del monitor (`statusChangedAt`) no mueve nada. En los tests, fecha los checks después de crear el monitor y en orden.
 - **Playwright y la CSP de la interfaz.** En WebKit, `page.screenshot()` inyecta un estilo que la CSP bloquea («Refused to apply a stylesheet»), también con `caret: 'initial'`. No es de la aplicación: cuenta las violaciones y los errores de consola antes de capturar.
+- **Capturas en oscuro con WebKit.** Cambiar `colorScheme` con `emulateMedia` sobre una página ya pintada y capturar enseguida deja el repintado a medias: el texto que hereda el color sale con la tinta del tema claro. La aplicación está bien. Espera al color calculado y fuerza un repintado antes de capturar (`switchTheme()` en `e2e/capture/incidents-channels.spec.ts`).
+- **Webhooks en los E2E.** Un webhook solo admite `https` (`TargetKind.WEBHOOK`), y el destino de prueba no tiene un certificado en el que confíe la JVM: la entrega no llega y queda en reintento, con `lastError` `TLS handshake failed`. Las pruebas comprueban que aparece, no que llega. El `422 target-not-allowed` se prueba con `https://localhost:…`, que la política siempre rechaza.
 - Esperas con Awaitility o latches, nunca con `Thread.sleep`. La base de los tests es compartida: cada test crea sus datos (emails únicos, ids nuevos) en vez de limpiar.
 
 ## Trampas del código
