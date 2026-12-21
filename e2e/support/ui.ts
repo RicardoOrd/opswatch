@@ -1,5 +1,6 @@
-import { Page, expect } from '@playwright/test';
+import { Browser, Page, TestInfo, expect } from '@playwright/test';
 import { Account } from './api';
+import { Diagnostics, expectNoSeriousViolations, watchContext } from './fixtures';
 
 /** The fragment of the current URL: the pages that read a token from it must leave it empty. */
 export function fragmentOf(page: Page): string {
@@ -113,4 +114,70 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
     body: document.body.scrollWidth - document.documentElement.clientWidth,
   }));
   expect(Math.max(overflow.document, overflow.body), 'horizontal overflow in pixels').toBeLessThanOrEqual(0);
+}
+
+// --- Incidents and notification channels (OW-054) ---
+
+export const incidentsPath = (organizationId: string, suffix = '') => `/orgs/${organizationId}/incidents${suffix}`;
+export const channelsPath = (organizationId: string, suffix = '') => `/orgs/${organizationId}/channels${suffix}`;
+export const monitorsPath = (organizationId: string, projectId: string, suffix = '') =>
+  `/orgs/${organizationId}/projects/${projectId}/monitors${suffix}`;
+
+/** The row of the table `aria-label="Incidents"` of the monitor with this name. */
+export function incidentRow(page: Page, monitorName: string) {
+  return page.getByRole('table', { name: 'Incidents', exact: true }).getByRole('row').filter({ hasText: monitorName });
+}
+
+/** The row of the table `aria-label="Notification channels"` of the channel with this name. */
+export function channelRow(page: Page, name: string) {
+  return page
+    .getByRole('table', { name: 'Notification channels', exact: true })
+    .getByRole('row')
+    .filter({ hasText: name });
+}
+
+/** The h1 of a page whose text has a typographic apostrophe or a straight one: `You're unsubscribed`. */
+export function headingLike(page: Page, pattern: RegExp) {
+  return page.getByRole('heading', { level: 1, name: pattern });
+}
+
+/** The link of the main navigation (`Incidents`, `Notification channels`...); on a phone it opens the navigation first. */
+export async function navigationLink(page: Page, name: string) {
+  await openNavigation(page);
+  return page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true });
+}
+
+/**
+ * A visitor: another browser context without a session, with the same device and base URL as the project of the test
+ * (the public pages of the recipients are opened by people who have no account). Its diagnostics are the visitor's own;
+ * the caller asserts them. Close the context at the end of the test.
+ */
+export async function openVisitor(browser: Browser, testInfo: TestInfo) {
+  const { baseURL, ignoreHTTPSErrors, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = testInfo.project.use;
+  const context = await browser.newContext({
+    baseURL,
+    ignoreHTTPSErrors,
+    viewport,
+    userAgent,
+    deviceScaleFactor,
+    isMobile,
+    hasTouch,
+  });
+  const diagnostics: Diagnostics = await watchContext(context);
+  const page = await context.newPage();
+  return { context, page, diagnostics };
+}
+
+/** axe on the page; what it finds is added to `failures` so that the rest of the test still runs. */
+export async function collectAxe(page: Page, label: string, failures: string[]): Promise<void> {
+  try {
+    await expectNoSeriousViolations(page);
+  } catch (error) {
+    failures.push(`${label}: ${(error as Error).message.split('\n').slice(0, 14).join('\n')}`);
+  }
+}
+
+/** Everything in `localStorage` and `sessionStorage`, keys and values, as one text: for "this secret is not in there". */
+export async function storageText(page: Page): Promise<string> {
+  return page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state]));
 }

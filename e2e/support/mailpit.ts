@@ -5,6 +5,14 @@ export const VERIFY_SUBJECT = 'Verify your OpsWatch email address';
 export const RESET_SUBJECT = 'Reset your OpsWatch password';
 export const INVITATION_SUBJECT = 'You have been invited to an OpsWatch organization';
 
+/** The email that asks a recipient of an email channel to confirm the address (OW-046). */
+export const RECIPIENT_CONFIRM_SUBJECT = 'Confirm that you want to receive OpsWatch notices';
+
+/** The subject of the email of `Send test` of a channel. */
+export function testNoticeSubject(channelName: string): string {
+  return `[OpsWatch] Test notification: ${channelName}`;
+}
+
 interface MailpitSummary {
   ID: string;
   Subject: string;
@@ -57,6 +65,27 @@ export function tokenOf(emailText: string): string {
   const match = /#token=([^\s"'<>&)]+)/.exec(emailText);
   if (!match) {
     throw new Error(`No #token= link in the email:\n${emailText}`);
+  }
+  return match[1];
+}
+
+/**
+ * The confirmation token (`oct_…`) of the email of a recipient. That email carries the unsubscribe token (`ous_…`)
+ * too, and its link may come first: the prefix tells them apart.
+ */
+export function confirmTokenOf(emailText: string): string {
+  const match = /#token=(oct_[^\s"'<>&)]+)/.exec(emailText);
+  if (!match) {
+    throw new Error(`No #token=oct_… link in the email:\n${emailText}`);
+  }
+  return match[1];
+}
+
+/** The unsubscribe token (`ous_…`) of the footer of an email to a recipient. */
+export function unsubscribeTokenOf(emailText: string): string {
+  const match = /#token=(ous_[^\s"'<>&)]+)/.exec(emailText);
+  if (!match) {
+    throw new Error(`No #token=ous_… link in the email:\n${emailText}`);
   }
   return match[1];
 }

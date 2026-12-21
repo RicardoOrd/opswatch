@@ -1,6 +1,6 @@
 import { APIRequestContext, expect, request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { APP_URL } from './env';
+import { APP_URL, TARGET_URL } from './env';
 import { INVITATION_SUBJECT, VERIFY_SUBJECT, countEmails, tokenOf, waitForEmail } from './mailpit';
 
 /**
@@ -260,4 +260,237 @@ export async function organizationStatus(
 
 export async function projectStatus(api: APIRequestContext, accessToken: string, projectId: string): Promise<number> {
   return (await api.get(`/api/v1/projects/${projectId}`, { headers: bearer(accessToken) })).status();
+}
+
+// --- Incidents and notification channels (OW-054) ---
+
+export type IncidentStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED';
+
+export interface IncidentView {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  monitorId: string;
+  monitorName: string;
+  status: IncidentStatus;
+  cause: string;
+  causeHttpStatus: number | null;
+  openedAt: string;
+  acknowledgedAt: string | null;
+  acknowledgedBy: { id: string; displayName: string } | null;
+  resolvedAt: string | null;
+  resolution: 'AUTO_RECOVERED' | 'MONITOR_PAUSED' | 'MONITOR_DELETED' | null;
+  timeline?: Array<{ type: string; occurredAt: string; actor: { displayName: string } | null; note: string | null }>;
+}
+
+/**
+ * A monitor that the target answers with a 500 on every check: with a threshold of one failure it opens an incident
+ * after its first check (under 30 s of initial jitter and the pass of the engine, then the listener of the event).
+ * The target is `/fail` of scripts/target-server.mjs.
+ */
+export async function createFailingMonitor(
+  api: APIRequestContext,
+  accessToken: string,
+  projectId: string,
+  name: string,
+): Promise<MonitorView> {
+  return createMonitor(api, accessToken, projectId, {
+    name,
+    url: `${TARGET_URL}/fail`,
+    intervalSeconds: 30,
+    failureThreshold: 1,
+  });
+}
+
+/** The incidents of the organization that match the query (`status`, `monitorId`, `projectId`...). */
+export async function listIncidents(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  query: Record<string, string> = {},
+): Promise<IncidentView[]> {
+  const params = new URLSearchParams({ size: '100', ...query });
+  const response = await api.get(`/api/v1/organizations/${organizationId}/incidents?${params}`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list incidents').toBe(200);
+  return ((await response.json()) as { items: IncidentView[] }).items;
+}
+
+export async function getIncident(api: APIRequestContext, accessToken: string, incidentId: string): Promise<IncidentView> {
+  const response = await api.get(`/api/v1/incidents/${incidentId}`, { headers: bearer(accessToken) });
+  expect(response.status(), 'get incident').toBe(200);
+  return (await response.json()) as IncidentView;
+}
+
+/**
+ * Waits for the OPEN incident of the monitor and returns it. A monitor that fails opens it after its first check: the
+ * initial jitter is under 30 s, so 100 s covers a busy engine too.
+ */
+export async function waitForOpenIncident(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  monitorId: string,
+  timeout = 100_000,
+): Promise<IncidentView> {
+  let found: IncidentView | undefined;
+  await expect
+    .poll(
+      async () => {
+        [found] = await listIncidents(api, accessToken, organizationId, { monitorId, status: 'OPEN' });
+        return found?.id ?? '';
+      },
+      { message: `an OPEN incident of monitor ${monitorId}`, timeout, intervals: [1000, 2000, 3000] },
+    )
+    .not.toBe('');
+  return found as IncidentView;
+}
+
+export async function acknowledgeIncident(
+  api: APIRequestContext,
+  accessToken: string,
+  incidentId: string,
+  note?: string,
+): Promise<void> {
+  const response = await api.post(`/api/v1/incidents/${incidentId}/acknowledge`, {
+    data: note === undefined ? undefined : { note },
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'acknowledge incident').toBe(200);
+}
+
+/** Pauses the monitor, which resolves its active incident (`MONITOR_PAUSED`); waits until the incident is RESOLVED. */
+export async function resolveIncidentByPausing(
+  api: APIRequestContext,
+  accessToken: string,
+  incident: IncidentView,
+): Promise<void> {
+  await pauseMonitor(api, accessToken, incident.monitorId);
+  await expect
+    .poll(async () => (await getIncident(api, accessToken, incident.id)).status, {
+      message: `incident ${incident.id} to be RESOLVED`,
+      timeout: 30_000,
+    })
+    .toBe('RESOLVED');
+}
+
+/**
+ * Pauses the monitors (the ones a spec created) when it ends. The base is shared and nothing is cleaned up, so the
+ * monitors of old runs would keep their checks going for ever, and the engine limits the checks in flight per host
+ * (OW-041): every monitor of the tests watches 127.0.0.1.
+ */
+export async function pauseMonitors(
+  api: APIRequestContext,
+  accessToken: string,
+  monitors: Array<Pick<MonitorView, 'id'>>,
+): Promise<void> {
+  for (const { id } of monitors) {
+    // A monitor that is already paused or was deleted does not matter here: the answer is not checked
+    await api.post(`/api/v1/monitors/${id}/pause`, { headers: bearer(accessToken) });
+  }
+}
+
+export interface ChannelView {
+  id: string;
+  organizationId: string;
+  projectId: string | null;
+  name: string;
+  type: 'EMAIL' | 'WEBHOOK';
+  enabled: boolean;
+  email: { recipients: Array<{ address: string; confirmed: boolean; optedOut: boolean }> } | null;
+  webhook: { url: string; signingSecret?: string } | null;
+  version: number;
+}
+
+export interface DeliveryView {
+  id: string;
+  channelId: string;
+  eventType: 'INCIDENT_OPENED' | 'INCIDENT_RESOLVED' | 'TEST';
+  status: 'PENDING' | 'SENT' | 'FAILED';
+  attempts: number;
+  lastError: string | null;
+}
+
+/** A unique recipient address: a confirmation is per organization and address, requested once per 24 h. */
+export function newRecipientAddress(label = 'rcpt'): string {
+  return `e2e-${label}-${randomUUID().slice(0, 8)}@e2e.test`;
+}
+
+export async function createEmailChannel(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  input: { name: string; recipients: string[]; projectId?: string | null },
+): Promise<ChannelView> {
+  const response = await api.post(`/api/v1/organizations/${organizationId}/notification-channels`, {
+    data: { name: input.name, type: 'EMAIL', projectId: input.projectId ?? null, email: { recipients: input.recipients } },
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), `create email channel ${input.name}: ${await response.text()}`).toBe(201);
+  return (await response.json()) as ChannelView;
+}
+
+export async function createWebhookChannel(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+  input: { name: string; url: string; projectId?: string | null },
+): Promise<ChannelView> {
+  const response = await api.post(`/api/v1/organizations/${organizationId}/notification-channels`, {
+    data: { name: input.name, type: 'WEBHOOK', projectId: input.projectId ?? null, webhook: { url: input.url } },
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), `create webhook channel ${input.name}: ${await response.text()}`).toBe(201);
+  return (await response.json()) as ChannelView;
+}
+
+export async function getChannel(api: APIRequestContext, accessToken: string, channelId: string): Promise<ChannelView> {
+  const response = await api.get(`/api/v1/notification-channels/${channelId}`, { headers: bearer(accessToken) });
+  expect(response.status(), 'get channel').toBe(200);
+  return (await response.json()) as ChannelView;
+}
+
+export async function listChannels(
+  api: APIRequestContext,
+  accessToken: string,
+  organizationId: string,
+): Promise<ChannelView[]> {
+  const response = await api.get(`/api/v1/organizations/${organizationId}/notification-channels?size=100`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list channels').toBe(200);
+  return ((await response.json()) as { items: ChannelView[] }).items;
+}
+
+export async function listDeliveries(
+  api: APIRequestContext,
+  accessToken: string,
+  channelId: string,
+): Promise<DeliveryView[]> {
+  const response = await api.get(`/api/v1/notification-channels/${channelId}/deliveries?size=100`, {
+    headers: bearer(accessToken),
+  });
+  expect(response.status(), 'list deliveries').toBe(200);
+  return ((await response.json()) as { items: DeliveryView[] }).items;
+}
+
+/** Confirms the address with the token of its email, through the public endpoint (no session). */
+export async function confirmRecipient(api: APIRequestContext, token: string): Promise<void> {
+  const response = await api.post('/api/v1/notification-recipients/confirm', { data: { token } });
+  expect(response.status(), 'confirm recipient').toBe(204);
+}
+
+/** Waits until the channel lists the address (the first one) as confirmed. */
+export async function waitForRecipientConfirmed(
+  api: APIRequestContext,
+  accessToken: string,
+  channelId: string,
+): Promise<void> {
+  await expect
+    .poll(async () => (await getChannel(api, accessToken, channelId)).email?.recipients[0]?.confirmed, {
+      message: `the recipient of channel ${channelId} to be confirmed`,
+      timeout: 15_000,
+    })
+    .toBe(true);
 }
