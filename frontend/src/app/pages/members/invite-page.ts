@@ -84,7 +84,8 @@ import { RoleRadios } from './role-radios';
             />
             <ow-role-radios
               [roles]="roles()"
-              [(value)]="role"
+              [value]="role()"
+              (valueChange)="chooseRole($event)"
               [error]="serverErrors()['role']"
             />
             <p class="section-text">
@@ -147,6 +148,18 @@ export class InvitePage {
 
   constructor() {
     this.form.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => this.serverErrors.set({}));
+  }
+
+  protected chooseRole(role: Role | null): void {
+    this.role.set(role);
+    // The error of the server was about the role that was chosen: it does not follow the new one.
+    if (this.serverErrors()['role'] !== undefined) {
+      this.serverErrors.update((errors) => {
+        const rest = { ...errors };
+        delete rest['role'];
+        return rest;
+      });
+    }
   }
 
   protected async submit(): Promise<void> {

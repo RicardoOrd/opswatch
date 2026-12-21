@@ -8,8 +8,10 @@ export const authGuard: CanActivateFn = (_route, state) => {
   if (inject(SessionService).authenticated()) {
     return true;
   }
+  // Without the fragment: it may hold a token that must not travel in the query of the sign-in page.
+  const target = state.url.split('#')[0];
   return inject(Router).createUrlTree(['/login'], {
-    queryParams: state.url !== '/' ? { returnUrl: state.url } : {},
+    queryParams: target !== '/' ? { returnUrl: target } : {},
   });
 };
 

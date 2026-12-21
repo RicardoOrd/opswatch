@@ -6,6 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../app.routes';
 import { authInterceptor } from '../core/session/auth.interceptor';
+import { InvitationToken } from '../core/invitations/invitation-token';
 import { SessionService } from '../core/session/session.service';
 import { byName, button, heading, link, settle, text } from '../testing/dom';
 
@@ -264,6 +265,7 @@ describe('Shell', () => {
 
   it('signs out: POST logout, no session and the login page', async () => {
     await openMonitors();
+    TestBed.inject(InvitationToken).keep('oit_left_in_memory');
     (button(root, /account menu$/i) as HTMLButtonElement).click();
     await settle(harness.fixture);
 
@@ -275,6 +277,7 @@ describe('Shell', () => {
     await settle(harness.fixture);
 
     expect(TestBed.inject(SessionService).authenticated()).toBe(false);
+    expect(TestBed.inject(InvitationToken).token).toBeNull();
     expect(TestBed.inject(Router).url).toBe('/login');
     expect(heading(root)).toBe('Sign in');
   });

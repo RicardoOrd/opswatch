@@ -281,4 +281,13 @@ describe('filters', () => {
     expect(nextDayStartInstant('2026-12-31')).toBe(new Date(2027, 0, 1).toISOString());
     expect(dayStartInstant('nonsense')).toBeUndefined();
   });
+
+  it('sends no `to` after the last day the API accepts, and drops a year still being typed', () => {
+    expect(nextDayStartInstant('9999-12-31')).toBeUndefined();
+    expect(nextDayStartInstant('9999-12-30')).toBeDefined();
+    for (const typing of ['0002-12-01', '0020-12-01', '0202-12-01']) {
+      expect(dayStartInstant(typing)).toBeUndefined();
+      expect(filtersFromQuery((name) => (name === 'from' ? typing : null)).from).toBe('');
+    }
+  });
 });
