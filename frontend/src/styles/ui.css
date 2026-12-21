@@ -1824,3 +1824,41 @@
     font-family: var(--font-ui);
   }
 }
+
+/* F4 visual adjustments */
+.state.st-paused {
+  color: var(--paused);
+}
+
+/* A select looks like the inputs, in both themes: own arrow drawn with gradients (no inline style, no image) */
+.select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 40px;
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink-2) 50%),
+    linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
+  background-position:
+    calc(100% - 20px) 50%,
+    calc(100% - 14px) 50%;
+  background-size:
+    6px 6px,
+    6px 6px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+}
+
+/* Recipient editor: the same space under the hint and between rows */
+.headers.recipients > .field-help {
+  margin-bottom: var(--s3);
+}
+
+.recipient-row .field {
+  margin-bottom: var(--s3);
+}
+
+/* The configuration of a channel is two rows: it does not need the whole width */
+.channel-sections .guides {
+  max-width: 520px;
+}

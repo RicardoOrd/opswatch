@@ -179,17 +179,20 @@ export class StatusGlyph {
     }
     :host(.badge.st-up),
     :host(.large.st-up),
-    :host(.badge.st-resolved) {
+    :host(.badge.st-resolved),
+    :host(.large.st-resolved) {
       background: var(--up-bg);
     }
     :host(.badge.st-degraded),
     :host(.large.st-degraded),
-    :host(.badge.st-acknowledged) {
+    :host(.badge.st-acknowledged),
+    :host(.large.st-acknowledged) {
       background: var(--deg-bg);
     }
     :host(.badge.st-down),
     :host(.large.st-down),
-    :host(.badge.st-open) {
+    :host(.badge.st-open),
+    :host(.large.st-open) {
       background: var(--down-bg);
     }
     :host(.badge.st-paused),

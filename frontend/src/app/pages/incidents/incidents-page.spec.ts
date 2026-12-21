@@ -75,6 +75,12 @@ describe('IncidentsPage', () => {
     expect(text(rows[2]?.querySelectorAll('td')[2])).toBe('Deleted project');
     // Active: the time since it opened; resolved: how long it lasted.
     expect(text(rows[0]?.querySelectorAll('td')[5])).toBe('16 min');
+    // Duration is data, in the monospace face, whether the incident is active or resolved.
+    expect(rows.map((row) => row.querySelectorAll('td')[5]?.classList.contains('mono'))).toEqual([
+      true,
+      true,
+      true,
+    ]);
     expect(text(rows[2]?.querySelectorAll('td')[5])).toBe('2 h 5 min');
     expect(text(app.root.querySelector('.page-sub'))).toBe('3 incidents');
   });

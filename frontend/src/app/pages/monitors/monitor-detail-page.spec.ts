@@ -123,6 +123,8 @@ describe('MonitorDetailPage', () => {
 
     expect(app.root.querySelector('svg[role="img"]')).toBeNull();
     expect(text(section(app, 'Response time'))).toContain('Not enough checks to chart yet');
+    expect(text(section(app, 'Response time'))).toContain('last 1 check');
+    expect(text(section(app, 'Response time'))).not.toContain('last 1 checks');
     expect(text(app.root)).not.toContain('No checks yet.');
   });
 

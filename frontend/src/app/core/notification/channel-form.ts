@@ -188,6 +188,11 @@ export function recipientStatus(recipient: {
   return recipient.confirmed ? 'Confirmed' : 'Pending';
 }
 
+/** The shape and color of a recipient's state: the up circle, the pending dashed circle, the paused bars. */
+export function recipientKind(status: 'Unsubscribed' | 'Confirmed' | 'Pending'): 'up' | 'pending' | 'paused' {
+  return status === 'Confirmed' ? 'up' : status === 'Pending' ? 'pending' : 'paused';
+}
+
 /** Whether a channel of email has an address that still has to confirm (to offer «Resend confirmations»). */
 export function hasPendingRecipients(channel: Channel): boolean {
   return (channel.email?.recipients ?? []).some((recipient) => recipientStatus(recipient) === 'Pending');

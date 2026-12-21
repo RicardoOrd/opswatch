@@ -57,6 +57,10 @@ describe('IncidentDetailPage', () => {
     expect(meta).toContain('Open');
     expect(meta).toMatch(/Opened \d\d:\d\d/);
     expect(meta).toContain('16 min so far');
+    // The large badge, which has the tone of its state (Open: the one of Down).
+    const badge = app.root.querySelector('.meta ow-status') as HTMLElement;
+    expect(badge.classList.contains('large')).toBe(true);
+    expect(badge.classList.contains('st-open')).toBe(true);
     expect(Array.from(app.root.querySelectorAll('main h2')).map((h) => text(h))).toEqual([
       'Timeline',
       'Acknowledge',

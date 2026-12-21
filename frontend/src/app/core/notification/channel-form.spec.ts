@@ -13,6 +13,7 @@ import {
   formFromChannel,
   hasPendingRecipients,
   isEmptyChannelPatch,
+  recipientKind,
   recipientStatus,
   recipientsSummary,
   validateChannelForm,
@@ -231,6 +232,12 @@ describe('what the screens say about the recipients and the deliveries', () => {
       'Unsubscribed',
     ]);
     expect(recipientStatus({ confirmed: true, optedOut: true })).toBe('Unsubscribed');
+  });
+
+  it('gives each recipient state the shape of up, pending or paused', () => {
+    expect(recipientKind('Confirmed')).toBe('up');
+    expect(recipientKind('Pending')).toBe('pending');
+    expect(recipientKind('Unsubscribed')).toBe('paused');
   });
 
   it('offers to resend only when some address is Pending (not when it unsubscribed)', () => {
