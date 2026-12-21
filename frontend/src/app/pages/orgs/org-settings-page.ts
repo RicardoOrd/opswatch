@@ -4,10 +4,8 @@ import {
   ElementRef,
   Injector,
   computed,
-  effect,
   inject,
   signal,
-  untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -15,7 +13,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { DirectoryService } from '../../core/directory/directory.service';
 import { OrganizationApi } from '../../core/organization/organization-api';
 import { can } from '../../core/permissions/permissions';
-import { Problem, fieldMessages, toProblem } from '../../core/problem/problem';
+import { Problem, fieldMessages, isStaleWrite, toProblem } from '../../core/problem/problem';
 import { ToastService } from '../../core/toast/toast.service';
 import { notBlank } from '../../core/validators';
 import { ConfirmDialog } from '../../shared/ui/confirm-dialog';
@@ -43,9 +41,28 @@ import { labelOf } from '../../shared/ui/status';
         <section class="form-narrow" aria-labelledby="org-name-heading">
           <h2 class="section-title" id="org-name-heading">Details</h2>
           @if (problem(); as failure) {
-            <ow-problem-alert [problem]="failure" />
+            <ow-problem-alert [problem]="failure">
+              @if (stale()) {
+                <button type="button" class="btn btn-secondary btn-sm" (click)="reload()">
+                  Reload
+                </button>
+              }
+            </ow-problem-alert>
           }
-          @if (canRename()) {
+          @if (canRename() && !loaded()) {
+            @if (loadProblem(); as failure) {
+              <ow-problem-alert [problem]="failure">
+                <button type="button" class="btn btn-secondary btn-sm" (click)="reload()">
+                  Try again
+                </button>
+              </ow-problem-alert>
+            } @else {
+              <div aria-busy="true">
+                <p class="visually-hidden" role="status">Loading</p>
+                <span class="skeleton row-skeleton" aria-hidden="true"></span>
+              </div>
+            }
+          } @else if (canRename()) {
             <form [formGroup]="form" (ngSubmit)="save()" novalidate>
               <ow-field
                 label="Name"
@@ -133,6 +150,14 @@ export class OrgSettingsPage {
     maxlength: 'Use at most 100 characters.',
   };
 
+  /** The organization as the API gave it, with the `ETag` for the `If-Match` of the rename. */
+  protected readonly loaded = signal<{ name: string; etag: string | null } | null>(null);
+  protected readonly loadProblem = signal<Problem | null>(null);
+  protected readonly stale = computed(() => {
+    const problem = this.problem();
+    return problem !== null && isStaleWrite(problem);
+  });
+
   protected readonly submitted = signal(false);
   protected readonly busy = signal(false);
   protected readonly problem = signal<Problem | null>(null);
@@ -144,16 +169,31 @@ export class OrgSettingsPage {
 
   constructor() {
     void this.directory.loadOrganizations();
-    // The form starts with the name the first time the organization is known.
-    let started = false;
-    effect(() => {
-      const current = this.org();
-      if (current && !started) {
-        started = true;
-        untracked(() => this.form.controls.name.setValue(current.name, { emitEvent: false }));
-      }
-    });
     this.form.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => this.serverErrors.set({}));
+    void this.load();
+  }
+
+  protected reload(): void {
+    this.problem.set(null);
+    void this.load();
+  }
+
+  private async load(): Promise<void> {
+    this.loadProblem.set(null);
+    try {
+      const { body, etag } = await this.api.getOrganization(this.orgId);
+      this.start(body.name ?? '', etag);
+    } catch (error) {
+      this.loadProblem.set(toProblem(error));
+    }
+  }
+
+  private start(name: string, etag: string | null): void {
+    this.loaded.set({ name, etag });
+    this.form.controls.name.setValue(name, { emitEvent: false });
+    this.form.markAsUntouched();
+    this.submitted.set(false);
+    this.serverErrors.set({});
   }
 
   protected roleLabel(role: string | null): string {
@@ -167,16 +207,16 @@ export class OrgSettingsPage {
       return;
     }
     const name = this.form.controls.name.value.trim();
-    if (name === this.org()?.name) {
+    const current = this.loaded();
+    if (!current || name === current.name) {
       return; // nothing changed: nothing to send
     }
     this.busy.set(true);
     this.problem.set(null);
     try {
-      await this.api.renameOrganization(this.orgId, name);
+      const saved = await this.api.renameOrganization(this.orgId, name, current.etag);
+      this.start(saved.body.name ?? name, saved.etag);
       await this.directory.loadOrganizations(true, true);
-      this.form.controls.name.setValue(name, { emitEvent: false });
-      this.submitted.set(false);
       this.toast.show('Organization saved');
     } catch (error) {
       const problem = toProblem(error);

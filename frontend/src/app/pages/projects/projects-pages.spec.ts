@@ -203,6 +203,28 @@ describe('ProjectSettingsPage', () => {
     expect(heading(app.root)).toBe('No projects yet');
   });
 
+  it('after deleting one of two projects, opens the other and never lands on the deleted one', async () => {
+    const second = { id: 'p2', name: 'Staging', organizationId: 'o1' };
+    const app = await startApp();
+    const navigation = app.harness.navigateByUrl('/orgs/o1/projects/p1/settings');
+    await app.answerDirectory('ADMIN', [PROJECT, second]);
+    await navigation;
+    await app.answer(GET, PROJECT, { headers: { ETag: '"1"' } });
+    await app.settle();
+
+    (button(app.root, 'Delete project') as HTMLButtonElement).click();
+    await app.settle();
+    (button(app.root.querySelector('dialog') as HTMLElement, 'Delete project') as HTMLButtonElement).click();
+    (await app.next((r) => r.method === 'DELETE' && r.url === GET)).flush(null, {
+      status: 204,
+      statusText: 'No Content',
+    });
+    await app.answer(PROJECTS, page([second]));
+    await app.settle();
+
+    expect(TestBed.inject(Router).url).toBe('/orgs/o1/projects/p2/monitors');
+  });
+
   it('says «Project not found» when the project belongs to another organization', async () => {
     const app = await startApp();
     const navigation = app.harness.navigateByUrl('/orgs/o1/projects/p1/settings');

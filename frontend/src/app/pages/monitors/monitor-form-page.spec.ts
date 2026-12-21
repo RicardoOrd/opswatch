@@ -201,7 +201,9 @@ describe('MonitorFormPage (new)', () => {
     (button(app.root, 'Add header') as HTMLButtonElement).click();
     await app.settle();
     type(field(app.root, 'Header 1 name'), 'Host');
+    type(field(app.root, 'Header 1 value'), 'example.org');
     type(field(app.root, 'Header 2 name'), 'X-Ok');
+    type(field(app.root, 'Header 2 value'), 'v');
 
     await submit(app, 'Create monitor');
     (await app.next(POST)).flush(
@@ -324,6 +326,36 @@ describe('MonitorFormPage (edit)', () => {
     expect(request.request.body).toEqual({
       headers: [{ name: 'Authorization', value: 'Bearer new' }],
     });
+  });
+
+  it('does not save a replaced header whose value was left empty, and says so', async () => {
+    const app = await openEdit();
+    type(field(app.root, 'Name'), 'Payments');
+    (button(app.root, 'Replace headers') as HTMLButtonElement).click();
+    await app.settle();
+
+    await submit(app, 'Save changes');
+
+    app.http.expectNone(PATCH);
+    const value = field(app.root, 'Header 1 value');
+    expect(value?.getAttribute('aria-invalid')).toBe('true');
+    expect(messageOf(app, value)).toBe(
+      'Enter the value again: OpsWatch does not show the current one.',
+    );
+  });
+
+  it('does not create a monitor with a header that has no value', async () => {
+    const app = await openNew();
+    type(field(app.root, 'Name'), 'Payments');
+    type(field(app.root, 'URL'), 'https://api.example.org/');
+    (button(app.root, 'Add header') as HTMLButtonElement).click();
+    await app.settle();
+    type(field(app.root, 'Header 1 name'), 'X-Api-Key');
+
+    await submit(app, 'Create monitor');
+
+    app.http.expectNone(POST);
+    expect(messageOf(app, field(app.root, 'Header 1 value'))).toBe('Enter the header value.');
   });
 
   it('removes every header with an empty list after replacing them', async () => {

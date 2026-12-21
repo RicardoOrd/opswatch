@@ -1,7 +1,7 @@
 import { HttpRequest } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ToastService } from '../../core/toast/toast.service';
 import { AppHarness, Role, startApp } from '../../testing/app-harness';
 import { button, byName, heading, link, text } from '../../testing/dom';
@@ -108,7 +108,8 @@ describe('MonitorDetailPage', () => {
     const app = await openDetail('OWNER', { checkList: checks(1, 1) });
 
     expect(app.root.querySelector('svg[role="img"]')).toBeNull();
-    expect(text(section(app, 'Response time'))).toContain('Not enough responses yet');
+    expect(text(section(app, 'Response time'))).toContain('Not enough checks to chart yet');
+    expect(text(app.root)).not.toContain('No checks yet.');
   });
 
   it('shows the statistics by window, with the failure reasons of all of them', async () => {
@@ -180,6 +181,8 @@ describe('MonitorDetailPage', () => {
 
     expect(text(section(app, 'Recent checks'))).toContain('No checks yet.');
     expect(app.root.querySelector('table[aria-label="Recent checks"]')).toBeNull();
+    expect(text(app.root).split('No checks yet.').length - 1).toBe(1);
+    expect(text(section(app, 'Response time'))).toContain('Not enough checks to chart yet');
   });
 
   it('pauses the monitor and offers Resume, with a toast', async () => {
@@ -199,6 +202,60 @@ describe('MonitorDetailPage', () => {
     expect(TestBed.inject(ToastService).toasts().map((toast) => toast.message)).toEqual([
       'Monitor paused',
     ]);
+  });
+
+  it('shows the state the pause leaves, not an older reload that arrives after it', async () => {
+    const app = await openDetail('OWNER');
+    (button(app.root, 'Pause') as HTMLButtonElement).click();
+    const pause = await app.next(POST('pause'));
+
+    // The 30 s reload starts while the pause is on its way.
+    const real = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 31_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    const reload = await app.next((r) => r.method === 'GET' && r.url === MONITOR);
+    clock.mockRestore();
+
+    pause.flush(monitor({ state: { status: 'PAUSED', statusChangedAt: new Date().toISOString() } }), {
+      headers: { ETag: '"4"' },
+    });
+    await app.settle();
+    reload.flush(monitor(), { headers: { ETag: '"3"' } }); // the old state, answered late
+    await app.settle();
+
+    expect(button(app.root, 'Resume')).not.toBeNull();
+    expect(button(app.root, 'Pause')).toBeNull();
+  });
+
+  it('reads the monitor again when the pause is refused because it was already paused', async () => {
+    const app = await openDetail('OWNER');
+
+    (button(app.root, 'Pause') as HTMLButtonElement).click();
+    await app.answer(POST('pause'), { code: 'conflict', status: 409 }, { status: 409 });
+    await app.answer(
+      MONITOR,
+      monitor({ state: { status: 'PAUSED', statusChangedAt: new Date().toISOString() } }),
+      { headers: { ETag: '"4"' } },
+    );
+    await app.settle();
+
+    expect(button(app.root, 'Resume')).not.toBeNull();
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+    expect(TestBed.inject(ToastService).toasts()).toEqual([]);
+  });
+
+  it('reads the monitor again when the resume is refused because it was not paused', async () => {
+    const app = await openDetail('OWNER', {
+      monitorBody: monitor({ state: { status: 'PAUSED', statusChangedAt: new Date().toISOString() } }),
+    });
+
+    (button(app.root, 'Resume') as HTMLButtonElement).click();
+    await app.answer(POST('resume'), { code: 'conflict', status: 409 }, { status: 409 });
+    await app.answer(MONITOR, monitor(), { headers: { ETag: '"5"' } });
+    await app.settle();
+
+    expect(button(app.root, 'Pause')).not.toBeNull();
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('resumes a paused monitor', async () => {
@@ -222,8 +279,8 @@ describe('MonitorDetailPage', () => {
     (button(app.root, 'Pause') as HTMLButtonElement).click();
     await app.answer(
       POST('pause'),
-      { code: 'conflict', status: 409, requestId: 'req-9' },
-      { status: 409 },
+      { code: 'business-rule-violation', status: 422, requestId: 'req-9' },
+      { status: 422 },
     );
     await app.settle();
 

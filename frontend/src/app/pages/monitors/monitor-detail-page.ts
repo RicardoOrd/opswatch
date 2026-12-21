@@ -561,6 +561,8 @@ export class MonitorDetailPage {
       this.notFound.set(true);
       return;
     }
+    // A reload that was already on its way must not put an older state over this one.
+    this.generation.monitor++;
     this.monitor.set(loaded.body);
   }
 
@@ -617,7 +619,13 @@ export class MonitorDetailPage {
       this.accept(await request());
       this.toast.show(message);
     } catch (error) {
-      this.actionProblem.set(toProblem(error));
+      const problem = toProblem(error);
+      if (problem.status === 409 && problem.code === 'conflict') {
+        // Someone else already paused or resumed it: show the state it really has.
+        await this.loadMonitor('refresh');
+      } else {
+        this.actionProblem.set(problem);
+      }
     } finally {
       this.acting.set(false);
     }

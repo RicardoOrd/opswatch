@@ -127,6 +127,26 @@ describe('validateMonitorForm', () => {
     );
     expect(errors).toEqual({ 'headers[1].name': 'Enter the header name.' });
   });
+
+  it('asks for the value of every header: an empty one would wipe the secret', () => {
+    const rows = [
+      { name: 'Authorization', value: '' },
+      { name: 'X-Ok', value: 'v' },
+      { name: 'X-Blank', value: '   ' },
+    ];
+
+    expect(validateMonitorForm(filled({ headers: rows }), 'edit')).toEqual({
+      'headers[0].value': 'Enter the value again: OpsWatch does not show the current one.',
+      'headers[2].value': 'Enter the value again: OpsWatch does not show the current one.',
+    });
+    expect(validateMonitorForm(filled({ headers: rows }), 'create')['headers[0].value']).toBe(
+      'Enter the header value.',
+    );
+  });
+
+  it('does not ask for values when the headers are not being replaced (no rows)', () => {
+    expect(validateMonitorForm(filled({ headers: [] }), 'edit')).toEqual({});
+  });
 });
 
 describe('buildCreateBody', () => {

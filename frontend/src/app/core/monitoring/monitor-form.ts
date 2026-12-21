@@ -171,6 +171,13 @@ export function validateMonitorForm(
     if (header.name.trim() === '') {
       errors[`headers[${index}].name`] = 'Enter the header name.';
     }
+    // A value is never read back, so a row that comes empty (after «Replace headers») would wipe it.
+    if (header.value.trim() === '') {
+      errors[`headers[${index}].value`] =
+        mode === 'edit'
+          ? 'Enter the value again: OpsWatch does not show the current one.'
+          : 'Enter the header value.';
+    }
   });
   return errors;
 }

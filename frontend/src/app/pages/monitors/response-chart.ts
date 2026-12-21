@@ -129,11 +129,7 @@ const LABEL_SPACE = 92;
       </p>
     } @else {
       <p class="no-chart">
-        {{
-          checks().length === 0
-            ? 'No checks yet.'
-            : 'Not enough responses yet to draw the chart: it needs at least two checks that got an answer.'
-        }}
+        Not enough checks to chart yet: it needs at least two that got an answer.
       </p>
     }
   `,

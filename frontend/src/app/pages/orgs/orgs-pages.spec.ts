@@ -7,6 +7,7 @@ import { AppHarness, Role, org, page, startApp } from '../../testing/app-harness
 import { button, field, heading, link, text, type } from '../../testing/dom';
 
 const ORGS = '/api/v1/organizations?size=100';
+const PROJECT_OF_O2 = { id: 'p9', name: 'Web', organizationId: 'o2' };
 const toasts = () => TestBed.inject(ToastService).toasts().map((toast) => toast.message);
 
 async function open(url: string, role: Role): Promise<AppHarness> {
@@ -90,8 +91,22 @@ describe('OrgNewPage', () => {
 });
 
 describe('OrgSettingsPage', () => {
+  const GET = '/api/v1/organizations/o1';
+  const PATCH = (r: HttpRequest<unknown>) => r.method === 'PATCH' && r.url === GET;
+
+  async function openSettings(role: Role, orgs: object[] = [org(role)]): Promise<AppHarness> {
+    const app = await startApp();
+    const navigation = app.harness.navigateByUrl('/orgs/o1/settings');
+    await app.answer(ORGS, page(orgs));
+    await app.answer('/api/v1/organizations/o1/projects?size=100', page([]));
+    await navigation;
+    await app.answer(GET, org(role), { headers: { ETag: '"0"' } });
+    await app.settle();
+    return app;
+  }
+
   it('lets an admin rename the organization but not delete it', async () => {
-    const app = await open('/orgs/o1/settings', 'ADMIN');
+    const app = await openSettings('ADMIN');
 
     expect(heading(app.root)).toBe('Organization settings');
     expect(field(app.root, 'Name')?.value).toBe('CharityLink');
@@ -103,7 +118,7 @@ describe('OrgSettingsPage', () => {
   });
 
   it('shows only the name to a member', async () => {
-    const app = await open('/orgs/o1/settings', 'MEMBER');
+    const app = await openSettings('MEMBER');
 
     expect(field(app.root, 'Name')).toBeNull();
     expect(button(app.root, 'Save changes')).toBeNull();
@@ -112,13 +127,14 @@ describe('OrgSettingsPage', () => {
   });
 
   it('renames: sends only the name, reloads the lists and shows a toast', async () => {
-    const app = await open('/orgs/o1/settings', 'OWNER');
+    const app = await openSettings('OWNER');
     type(field(app.root, 'Name'), 'Charity Link');
 
     (button(app.root, 'Save changes') as HTMLButtonElement).click();
-    const request = await app.next((r) => r.method === 'PATCH' && r.url === '/api/v1/organizations/o1');
+    const request = await app.next(PATCH);
     expect(request.request.body).toEqual({ name: 'Charity Link' });
-    request.flush({ id: 'o1', name: 'Charity Link', myRole: 'OWNER' });
+    expect(request.request.headers.get('If-Match')).toBe('"0"');
+    request.flush({ id: 'o1', name: 'Charity Link', myRole: 'OWNER' }, { headers: { ETag: '"1"' } });
     await app.answer(ORGS, page([{ ...org('OWNER'), name: 'Charity Link' }]));
     await app.settle();
 
@@ -126,17 +142,71 @@ describe('OrgSettingsPage', () => {
     expect(text(app.root.querySelector('header [aria-haspopup]'))).toContain('Charity Link');
   });
 
+  it('offers Reload after a 412 and reads the organization again', async () => {
+    const app = await openSettings('OWNER');
+    type(field(app.root, 'Name'), 'Charity Link');
+
+    (button(app.root, 'Save changes') as HTMLButtonElement).click();
+    (await app.next(PATCH)).flush(
+      { code: 'precondition-failed', status: 412 },
+      { status: 412, statusText: 'Precondition Failed' },
+    );
+    await app.settle();
+    (button(app.root, 'Reload') as HTMLButtonElement).click();
+    await app.answer(GET, { ...org('OWNER'), name: 'Renamed elsewhere' }, { headers: { ETag: '"2"' } });
+    await app.settle();
+
+    expect(field(app.root, 'Name')?.value).toBe('Renamed elsewhere');
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('offers Reload after a 409 concurrent-modification too', async () => {
+    const app = await openSettings('OWNER');
+    type(field(app.root, 'Name'), 'Charity Link');
+
+    (button(app.root, 'Save changes') as HTMLButtonElement).click();
+    (await app.next(PATCH)).flush(
+      { code: 'concurrent-modification', status: 409 },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await app.settle();
+
+    expect(button(app.root, 'Reload')).not.toBeNull();
+  });
+
   it('sends nothing when the name did not change', async () => {
-    const app = await open('/orgs/o1/settings', 'OWNER');
+    const app = await openSettings('OWNER');
 
     (button(app.root, 'Save changes') as HTMLButtonElement).click();
     await app.settle();
 
-    app.http.expectNone((r: HttpRequest<unknown>) => r.method === 'PATCH');
+    app.http.expectNone(PATCH);
+  });
+
+  it('after deleting one of two organizations, leaves for the other and never lands on the deleted one', async () => {
+    const other = { id: 'o2', name: 'Acme', myRole: 'OWNER' };
+    const app = await openSettings('OWNER', [org('OWNER'), other]);
+
+    (button(app.root, 'Delete organization') as HTMLButtonElement).click();
+    await app.settle();
+    const dialog = app.root.querySelector('dialog') as HTMLElement;
+    type(field(dialog, 'Organization name'), 'CharityLink');
+    await app.settle();
+    (button(dialog, 'Delete organization') as HTMLButtonElement).click();
+    (await app.next((r) => r.method === 'DELETE' && r.url === GET)).flush(null, {
+      status: 204,
+      statusText: 'No Content',
+    });
+    await app.answer(ORGS, page([other]));
+    await app.answer('/api/v1/organizations/o2/projects?size=100', page([PROJECT_OF_O2]));
+    await app.settle();
+
+    expect(TestBed.inject(Router).url).toBe('/orgs/o2/projects/p9/monitors');
+    expect(app.root.querySelector('header [aria-haspopup]')?.textContent).toContain('Acme');
   });
 
   it('deletes only after the exact name is typed in the dialog, then leaves for the start page', async () => {
-    const app = await open('/orgs/o1/settings', 'OWNER');
+    const app = await openSettings('OWNER');
     expect(text(app.root.querySelector('section.danger-zone h2'))).toBe('Delete organization');
 
     (button(app.root, 'Delete organization') as HTMLButtonElement).click();

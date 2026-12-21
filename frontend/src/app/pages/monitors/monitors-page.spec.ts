@@ -166,6 +166,42 @@ describe('MonitorsPage', () => {
     expect(app.root.querySelector('table[aria-label="Monitors"]')).not.toBeNull();
   });
 
+  it('searches for the same text again after Clear filters', async () => {
+    const app = await openList('OWNER');
+    await answerList(app);
+    const search = field(app.root, 'Search by name');
+
+    type(search, 'pay');
+    await app.answer(SUMMARY, summary({ UP: 1, DOWN: 1, PENDING: 1 }));
+    await app.answer(`${LIST}&q=pay`, page([MONITORS[1]]));
+    await app.settle();
+    (button(app.root, 'Clear filters') as HTMLButtonElement | null)?.click();
+    // No matches yet means no Clear filters button: clear through the address instead.
+    void TestBed.inject(Router).navigateByUrl('/orgs/o1/projects/p1/monitors');
+    await app.answer(SUMMARY, summary({ UP: 1, DOWN: 1, PENDING: 1 }));
+    await app.answer(LIST, page(MONITORS));
+    await app.settle();
+    expect(field(app.root, 'Search by name')?.value).toBe('');
+
+    type(field(app.root, 'Search by name'), 'pay');
+    await app.answer(SUMMARY, summary({ UP: 1, DOWN: 1, PENDING: 1 }));
+    await app.answer(`${LIST}&q=pay`, page([MONITORS[1]]));
+    await app.settle();
+
+    expect(TestBed.inject(Router).url).toBe('/orgs/o1/projects/p1/monitors?q=pay');
+  });
+
+  it('keeps the table semantics with explicit roles, since the phone layout turns the rows into grids', async () => {
+    const app = await openList('OWNER');
+    await answerList(app);
+    const table = app.root.querySelector('table[aria-label="Monitors"]') as HTMLElement;
+
+    expect(table.getAttribute('role')).toBe('table');
+    expect(table.querySelectorAll('thead[role="rowgroup"] tr[role="row"] th[role="columnheader"]').length).toBe(8);
+    expect(table.querySelectorAll('tbody[role="rowgroup"] > tr[role="row"]').length).toBe(3);
+    expect(table.querySelectorAll('tbody td[role="cell"]').length).toBe(24);
+  });
+
   it('offers the first monitor when the project has none', async () => {
     const app = await openList('ADMIN');
     await answerList(app, [], {} as never);

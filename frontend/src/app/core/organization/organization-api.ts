@@ -20,8 +20,22 @@ export class OrganizationApi {
     return firstValueFrom(this.http.post<Organization>('/api/v1/organizations', { name }));
   }
 
-  renameOrganization(orgId: string, name: string): Promise<Organization> {
-    return firstValueFrom(this.http.patch<Organization>(organizationUrl(orgId), { name }));
+  getOrganization(orgId: string): Promise<Versioned<Organization>> {
+    return versioned(this.http.get<Organization>(organizationUrl(orgId), { observe: 'response' }));
+  }
+
+  renameOrganization(
+    orgId: string,
+    name: string,
+    etag: string | null,
+  ): Promise<Versioned<Organization>> {
+    return versioned(
+      this.http.patch<Organization>(
+        organizationUrl(orgId),
+        { name },
+        { observe: 'response', headers: etag ? { 'If-Match': etag } : {} },
+      ),
+    );
   }
 
   async deleteOrganization(orgId: string): Promise<void> {

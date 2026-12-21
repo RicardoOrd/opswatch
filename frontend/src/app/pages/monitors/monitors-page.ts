@@ -11,7 +11,7 @@ import {
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { debounceTime, distinctUntilChanged, map } from 'rxjs';
+import { debounceTime, map } from 'rxjs';
 import { DirectoryService } from '../../core/directory/directory.service';
 import {
   EMPTY_VALUE,
@@ -144,40 +144,41 @@ type Data = { readonly summary: MonitorSummary; readonly monitors: readonly Moni
               </button>
             </section>
           } @else {
-            <table class="data-table monitor-table" aria-label="Monitors">
-              <thead>
-                <tr>
-                  <th scope="col" class="c-status">Status</th>
-                  <th scope="col" class="c-name" aria-sort="ascending">Name</th>
-                  <th scope="col" class="c-url">URL</th>
-                  <th scope="col" class="c-method">Method</th>
-                  <th scope="col" class="c-resp num">Last response</th>
-                  <th scope="col" class="c-http num">HTTP</th>
-                  <th scope="col" class="c-checked">Checked</th>
-                  <th scope="col" class="c-since">In this state</th>
+            <!-- The roles are explicit: under 760 px the rows are grids, and some browsers then drop the table semantics. -->
+            <table class="data-table monitor-table" role="table" aria-label="Monitors">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col" class="c-status">Status</th>
+                  <th role="columnheader" scope="col" class="c-name" aria-sort="ascending">Name</th>
+                  <th role="columnheader" scope="col" class="c-url">URL</th>
+                  <th role="columnheader" scope="col" class="c-method">Method</th>
+                  <th role="columnheader" scope="col" class="c-resp num">Last response</th>
+                  <th role="columnheader" scope="col" class="c-http num">HTTP</th>
+                  <th role="columnheader" scope="col" class="c-checked">Checked</th>
+                  <th role="columnheader" scope="col" class="c-since">In this state</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 @for (monitor of loaded.monitors; track monitor.id) {
-                  <tr>
-                    <td class="c-status">
+                  <tr role="row">
+                    <td role="cell" class="c-status">
                       <ow-status [state]="monitor.state?.status" />
                     </td>
-                    <td class="c-name cell-name">
+                    <td role="cell" class="c-name cell-name">
                       <a class="row-link" [routerLink]="detailLink(monitor)">{{ monitor.name }}</a>
                     </td>
-                    <td class="c-url mono url">
+                    <td role="cell" class="c-url mono url">
                       @for (piece of pieces(monitor.url); track $index) {
                         <span>{{ piece }}</span><wbr />
                       }
                     </td>
-                    <td class="c-method">{{ monitor.httpMethod }}</td>
-                    <td class="c-resp num mono">{{ ms(monitor.state?.lastResponseTimeMs) }}</td>
-                    <td class="c-http num mono">{{ monitor.state?.lastHttpStatus ?? empty }}</td>
-                    <td class="c-checked" [attr.title]="checkedTitle(monitor)">
+                    <td role="cell" class="c-method">{{ monitor.httpMethod }}</td>
+                    <td role="cell" class="c-resp num mono">{{ ms(monitor.state?.lastResponseTimeMs) }}</td>
+                    <td role="cell" class="c-http num mono">{{ monitor.state?.lastHttpStatus ?? empty }}</td>
+                    <td role="cell" class="c-checked" [attr.title]="checkedTitle(monitor)">
                       {{ checked(monitor) }}
                     </td>
-                    <td class="c-since">{{ since(monitor) }}</td>
+                    <td role="cell" class="c-since">{{ since(monitor) }}</td>
                   </tr>
                 }
               </tbody>
@@ -264,7 +265,6 @@ export class MonitorsPage {
       .pipe(
         map((text) => text.trim()),
         debounceTime(SEARCH_DEBOUNCE_MS),
-        distinctUntilChanged(),
         takeUntilDestroyed(),
       )
       .subscribe((q) => {
