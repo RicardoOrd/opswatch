@@ -312,6 +312,22 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - Para correr los E2E en otros puertos, además de `E2E_APP_PORT`, hace falta `E2E_APP_URL`. Sin ella, `globalSetup` busca el 8080.
   - `playwright.gallery.config.ts` pasa `strictDiagnostics` en `use` sin tipo: un `tsc` sobre `e2e/` lo marca (viene de la F2; `e2e/` no tiene script de typecheck).
 
+### F4 · Incidentes y canales (OW-054, 2026-12-21)
+
+- **Rama `feat/ow-054-incident-channel-pages`**, desde `c0af934`. Dos ejecutores en paralelo, en worktrees separados:
+  - `frontend` en `.claude/worktrees/f4-frontend` (rama `ow-054-frontend-tmp`);
+  - `tester` en `.claude/worktrees/f4-e2e` (rama `ow-054-e2e-tmp`).
+- **Contrato** de rutas, permisos, textos y nombres accesibles: `.claude/f4-contrato.md`, fuera de git.
+- **Decisiones (orquestador):**
+  - Rutas nuevas: `/orgs/:orgId/incidents/:incidentId`, y `channels/new`, `channels/:channelId` y `channels/:channelId/edit`. Las dos páginas públicas de destinatarios usan el marco de las de cuenta.
+  - Lista de incidentes con tres filtros de estado (`All`, por defecto; `Active`; `Resolved`), proyecto y monitor, en la query. El monitor solo llega por el enlace `Incident history` del detalle del monitor.
+  - El aviso del incidente activo (de la F3) va en la lista de monitores, hasta 3 por proyecto, y en el detalle del monitor. No son regiones vivas: su tiempo avanza cada segundo.
+  - El secreto de un webhook se enseña en la misma página del alta o de la rotación, nunca en el estado del router, la URL ni el almacenamiento.
+  - Editar destinatarios o la URL exige reescribirlos (`Replace recipients`, `Replace URL`): la API los devuelve enmascarados.
+  - `confirm` envía el token al cargar, como `/verify-email`. `unsubscribe` espera el clic: un escáner de enlaces que ejecute JavaScript no debe dar de baja a nadie.
+  - Los webhooks solo admiten `https` (`TargetKind.WEBHOOK`): en los E2E, la prueba de un webhook acaba `Failed`, y lo que se comprueba es que la entrega aparece.
+  - La pestaña `Notification channels` no aparece para un `VIEWER`, que no tiene `CHANNEL_READ`.
+
 ## Pendiente de decidir
 
 - Hosting y proveedor de email: antes de la Fase 6, no en este plan.
