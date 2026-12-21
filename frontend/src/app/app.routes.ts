@@ -53,12 +53,79 @@ export const routes: Routes = [
         title: 'OpsWatch',
       },
       {
+        path: 'orgs',
+        pathMatch: 'full',
+        loadComponent: () => import('./pages/orgs/orgs-page').then((m) => m.OrgsPage),
+        title: 'Organizations',
+      },
+      // `orgs/new` goes before `orgs/:orgId`, or `new` would be read as an organization.
+      {
+        path: 'orgs/new',
+        loadComponent: () => import('./pages/orgs/org-new-page').then((m) => m.OrgNewPage),
+        title: 'New organization',
+      },
+      {
         path: 'orgs/:orgId',
         pathMatch: 'full',
         loadComponent: () => import('./shell/workspace-entry').then((m) => m.WorkspaceEntry),
         title: 'OpsWatch',
       },
-      { path: 'orgs/:orgId/projects/:projectId/monitors', ...section('Monitors') },
+      {
+        path: 'orgs/:orgId/settings',
+        loadComponent: () =>
+          import('./pages/orgs/org-settings-page').then((m) => m.OrgSettingsPage),
+        title: 'Organization settings',
+      },
+      {
+        path: 'orgs/:orgId/projects',
+        pathMatch: 'full',
+        loadComponent: () => import('./pages/projects/projects-page').then((m) => m.ProjectsPage),
+        title: 'Projects',
+      },
+      {
+        path: 'orgs/:orgId/projects/new',
+        loadComponent: () =>
+          import('./pages/projects/project-new-page').then((m) => m.ProjectNewPage),
+        title: 'New project',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId/settings',
+        loadComponent: () =>
+          import('./pages/projects/project-settings-page').then((m) => m.ProjectSettingsPage),
+        title: 'Project settings',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId',
+        pathMatch: 'full',
+        redirectTo: '/orgs/:orgId/projects/:projectId/monitors',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId/monitors',
+        pathMatch: 'full',
+        loadComponent: () => import('./pages/monitors/monitors-page').then((m) => m.MonitorsPage),
+        title: 'Monitors',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId/monitors/new',
+        loadComponent: () =>
+          import('./pages/monitors/monitor-form-page').then((m) => m.MonitorFormPage),
+        data: { mode: 'create' },
+        title: 'New monitor',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId/monitors/:monitorId',
+        pathMatch: 'full',
+        loadComponent: () =>
+          import('./pages/monitors/monitor-detail-page').then((m) => m.MonitorDetailPage),
+        title: 'Monitor',
+      },
+      {
+        path: 'orgs/:orgId/projects/:projectId/monitors/:monitorId/edit',
+        loadComponent: () =>
+          import('./pages/monitors/monitor-form-page').then((m) => m.MonitorFormPage),
+        data: { mode: 'edit' },
+        title: 'Edit monitor',
+      },
       { path: 'orgs/:orgId/incidents', ...section('Incidents') },
       { path: 'orgs/:orgId/channels', ...section('Notification channels') },
       { path: 'orgs/:orgId/members', ...section('Members') },

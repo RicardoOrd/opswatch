@@ -3,6 +3,7 @@ import { MAILPIT_URL } from './env';
 
 export const VERIFY_SUBJECT = 'Verify your OpsWatch email address';
 export const RESET_SUBJECT = 'Reset your OpsWatch password';
+export const INVITATION_SUBJECT = 'You have been invited to an OpsWatch organization';
 
 interface MailpitSummary {
   ID: string;

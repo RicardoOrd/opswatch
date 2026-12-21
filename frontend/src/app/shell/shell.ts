@@ -13,12 +13,17 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
 import { DirectoryService } from '../core/directory/directory.service';
+import { can } from '../core/permissions/permissions';
 import { SessionService } from '../core/session/session.service';
 import { Icon } from '../shared/icons/icon';
 import { ThemeChoice, ThemeService } from '../shared/theme/theme.service';
 import { Menu } from '../shared/ui/menu';
+import { ToastHost } from '../shared/ui/toast-host';
 import { selectionOf } from './route-selection';
 import { ShellNotFound } from './shell-not-found';
+
+/** The pages of an organization that exist for every organization: switching keeps the page. */
+const ORG_SECTIONS: readonly string[] = ['incidents', 'channels', 'members', 'audit-log'];
 
 type NavItem = {
   readonly label: string;
@@ -32,7 +37,7 @@ type NavItem = {
  */
 @Component({
   selector: 'ow-shell',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, Menu, Icon, ShellNotFound],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, Menu, Icon, ShellNotFound, ToastHost],
   templateUrl: './shell.html',
   styleUrl: './shell.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -73,6 +78,9 @@ export class Shell implements OnDestroy {
   );
   protected readonly activeOrg = computed(() =>
     this.orgs().items.find((org) => org.id === this.activeOrgId()),
+  );
+  protected readonly canWriteProjects = computed(() =>
+    can(this.activeOrg()?.myRole, 'PROJECT_WRITE'),
   );
   protected readonly orgMissing = computed(
     () => this.orgs().status === 'ready' && this.selection().orgId !== null && !this.activeOrg(),
@@ -136,7 +144,7 @@ export class Shell implements OnDestroy {
       return;
     }
     const section = this.selection().section;
-    const stays = section !== null && section !== 'monitors' && section !== 'projects';
+    const stays = section !== null && ORG_SECTIONS.includes(section);
     void this.router.navigate(stays ? ['/orgs', orgId, section] : ['/orgs', orgId]);
   }
 

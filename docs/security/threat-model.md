@@ -174,7 +174,7 @@ Leyenda: **Fase** es la fase en que se implementa el control. **Prueba o configu
 
 ### 5.8 Interfaz web (TB8)
 
-Las pruebas E2E son las de [`e2e/`](../../e2e/) ([estrategia](../testing/testing-strategy.md#e2e-de-la-interfaz-ow-052)); corren en Chromium, en WebKit (iPhone 15) y, para el CSRF, con `ng serve`. El fixture `diagnostics` de todas ellas falla el test ante **cualquier violación de CSP o error de consola**, así que cada página que visitan prueba además que la CSP no se rompe.
+Las pruebas E2E son las de [`e2e/`](../../e2e/) ([estrategia](../testing/testing-strategy.md#e2e-de-la-interfaz)); corren en Chromium, en WebKit (iPhone 15) y, para el CSRF, con `ng serve`. El fixture `diagnostics` de todas ellas falla el test ante **cualquier violación de CSP o error de consola**, así que cada página que visitan prueba además que la CSP no se rompe.
 
 | ID | STRIDE | Amenaza | Control | Prueba o configuración | Fase | Residual |
 |---|---|---|---|---|---|---|

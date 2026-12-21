@@ -6,8 +6,9 @@ import {
   inject,
   untracked,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { DirectoryService } from '../core/directory/directory.service';
+import { can } from '../core/permissions/permissions';
 import { ProblemAlert } from '../shared/ui/problem-alert';
 import { FocusOnRender } from '../shared/ui/focus-on-render';
 import { ShellNotFound } from './shell-not-found';
@@ -30,7 +31,7 @@ type View =
  */
 @Component({
   selector: 'ow-workspace-entry',
-  imports: [ProblemAlert, FocusOnRender, ShellNotFound],
+  imports: [ProblemAlert, FocusOnRender, ShellNotFound, RouterLink],
   template: `
     @switch (view().kind) {
       @case ('loading') {
@@ -57,6 +58,7 @@ type View =
               You are not a member of any organization. Organizations hold the projects and monitors
               of a team.
             </p>
+            <a class="btn btn-primary" routerLink="/orgs/new">New organization</a>
           </section>
         </div>
       }
@@ -67,6 +69,13 @@ type View =
             <p class="empty-text">
               This organization has no projects. Monitors live inside a project.
             </p>
+            @if (canCreateProject()) {
+              <a class="btn btn-primary" [routerLink]="['/orgs', orgId(), 'projects', 'new']">
+                New project
+              </a>
+            } @else {
+              <p class="empty-text">Only an owner or an admin can create a project.</p>
+            }
           </section>
         </div>
       }
@@ -92,7 +101,7 @@ export class WorkspaceEntry {
   private readonly router = inject(Router);
   private readonly routeOrgId = inject(ActivatedRoute).snapshot.paramMap.get('orgId');
 
-  private readonly orgId = computed(
+  protected readonly orgId = computed(
     () => this.routeOrgId ?? this.directory.organizations().items[0]?.id ?? null,
   );
 
@@ -121,6 +130,10 @@ export class WorkspaceEntry {
     const first = projects.items[0];
     return first ? { kind: 'redirect', orgId, projectId: first.id } : { kind: 'no-projects' };
   });
+
+  protected readonly canCreateProject = computed(() =>
+    can(this.directory.roleOf(this.orgId()), 'PROJECT_WRITE'),
+  );
 
   protected readonly problem = computed(() => {
     const view = this.view();

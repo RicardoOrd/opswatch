@@ -1,6 +1,3 @@
-import type { Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
   createOrganization,
   createUnverifiedAccount,
@@ -9,7 +6,8 @@ import {
   login,
   newAccount,
 } from '../support/api';
-import { Diagnostics, expect, heading, test } from '../support/fixtures';
+import { capture } from '../support/capture';
+import { expect, heading, test } from '../support/fixtures';
 import { RESET_SUBJECT, VERIFY_SUBJECT, tokenOf, waitForEmail } from '../support/mailpit';
 import { expectSignedIn, signIn } from '../support/ui';
 
@@ -19,20 +17,6 @@ import { expectSignedIn, signIn } from '../support/ui';
 // The gallery turns the check of the end of the test off (strictDiagnostics) and asserts that nothing was wrong right
 // before each capture, which is the only moment it can tell.
 const themes = ['light', 'dark'] as const;
-
-async function capture(page: Page, diagnostics: Diagnostics, project: string, name: string, theme: string) {
-  // Loaded for good: a navigation that cancels a load in progress makes WebKit log the module script as failed
-  await page.waitForLoadState('networkidle');
-  await page.evaluate(() => document.fonts.ready);
-  diagnostics.assertClean();
-  const directory = resolve('gallery', project);
-  mkdirSync(directory, { recursive: true });
-  await page.screenshot({ path: resolve(directory, `${name}-${theme}.png`), fullPage: true });
-  // The violation that the capture itself causes in WebKit is reported through a binding: one round trip to the page
-  // makes sure it has arrived, and it is dropped, so the next capture only sees what the page did
-  await page.evaluate(() => 0);
-  diagnostics.reset();
-}
 
 for (const theme of themes) {
   test.describe(`gallery, ${theme}`, () => {
