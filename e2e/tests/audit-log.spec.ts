@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import {
   addMember,
   changeMemberRole,
@@ -34,6 +35,16 @@ import {
 /** Today in the browser's time zone as `yyyy-mm-dd`: `To` of the same day still includes it. */
 function today(): string {
   return new Date().toLocaleDateString('en-CA');
+}
+
+/**
+ * Sets a date field. A date input fires `change` when it loses focus in WebKit (the filters apply on `change`), so the
+ * field is left, as a person does when moving on.
+ */
+async function fillDay(page: Page, label: 'From' | 'To', value: string): Promise<void> {
+  const field = page.getByLabel(label, { exact: true });
+  await field.fill(value);
+  await field.blur();
 }
 
 flow.describe('audit log', () => {
@@ -100,16 +111,15 @@ flow.describe('audit log', () => {
     await expect(table.getByRole('row')).toHaveCount(2);
 
     // The day of `To` is included: the entry of today is still there with From and To set to today
-    await page.getByLabel('From', { exact: true }).fill(today());
-    await page.getByLabel('To', { exact: true }).fill(today());
+    await fillDay(page, 'From', today());
+    await fillDay(page, 'To', today());
     await expect(page).toHaveURL(new RegExp(`from=${today()}`));
     await expect(change).toHaveCount(1);
     expect((await listAuditLog(api, ownerToken, organization.id, { action: 'member.role_changed' })).length).toBe(1);
 
-    // An actor who did nothing: no results, one `Clear filters`, and clearing brings everything back
-    await page.getByLabel('From', { exact: true }).fill('');
-    await page.getByLabel('To', { exact: true }).fill('');
-    await page.getByLabel('Action', { exact: true }).selectOption({ label: 'All actions' });
+    // The admin joined but never changed a role: with the action still chosen there are no results, one `Clear filters`, and clearing brings everything back
+    await fillDay(page, 'From', '');
+    await fillDay(page, 'To', '');
     await page.getByLabel('Actor', { exact: true }).selectOption({ label: admin.displayName });
     await expect(page.getByText('No entries match these filters.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Clear filters', exact: true })).toHaveCount(1);
@@ -126,10 +136,10 @@ flow.describe('audit log', () => {
         calls.push(request.url());
       }
     });
-    await page.getByLabel('To', { exact: true }).fill('2026-12-01');
+    await fillDay(page, 'To', '2026-12-01');
     await page.waitForLoadState('networkidle');
     const before = calls.length;
-    await page.getByLabel('From', { exact: true }).fill('2026-12-21');
+    await fillDay(page, 'From', '2026-12-21');
     await expect(page.getByText('Must be on or after From.')).toBeVisible();
     await page.waitForLoadState('networkidle');
     expect(calls.length, 'requests sent with From after To').toBe(before);
