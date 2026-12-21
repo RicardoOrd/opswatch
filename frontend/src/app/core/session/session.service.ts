@@ -1,6 +1,6 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Router, UrlTree } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type { components } from '../../api/schema';
 import { withRefreshLock } from './refresh-lock';
@@ -29,13 +29,28 @@ export class SessionService {
   private readonly token = signal<string | null>(null);
   private readonly profile = signal<UserProfile | null>(null);
   private inflight: Promise<boolean> | null = null;
+  private restoring: Promise<void> | null = null;
 
   readonly accessToken = this.token.asReadonly();
   readonly user = this.profile.asReadonly();
   readonly authenticated = computed(() => this.token() !== null);
 
   /** At start-up: asks for a new access token with the cookie, and loads the account if it works. */
-  async restore(): Promise<void> {
+  restore(): Promise<void> {
+    this.restoring = this.runRestore();
+    return this.restoring;
+  }
+
+  /**
+   * Resolves once the start-up recovery has finished, so a page that must know whether there is a
+   * session (the invitation link, which is public) does not decide before the cookie answered.
+   * Where no recovery ever ran, it resolves at once.
+   */
+  async whenKnown(): Promise<void> {
+    await this.restoring;
+  }
+
+  private async runRestore(): Promise<void> {
     try {
       if (await this.refresh()) {
         await this.loadProfile();
@@ -61,15 +76,29 @@ export class SessionService {
     }
   }
 
-  /** Closes the session on the server (best effort), forgets it here and goes to the login page. */
-  async logout(): Promise<void> {
+  /**
+   * Closes the session on the server (best effort), forgets it here and goes to the login page
+   * (or to `to`, for a page that wants the user back after signing in with another account).
+   */
+  async logout(to: string | UrlTree = '/login'): Promise<void> {
     try {
       await firstValueFrom(this.http.post<void>('/api/v1/auth/logout', {}));
     } catch {
       // The cookie may already be gone or the server unreachable: the local session ends anyway.
     }
     this.clearLocal();
-    await this.router.navigateByUrl('/login');
+    await this.router.navigateByUrl(to);
+  }
+
+  /** The server already ended the session (a password change revokes it): only forget it here and go to `to`. */
+  async endLocal(to: string | UrlTree): Promise<void> {
+    this.clearLocal();
+    await this.router.navigateByUrl(to);
+  }
+
+  /** The account changed in this tab (a new display name): the menu of the shell follows without a reload. */
+  setProfile(profile: UserProfile): void {
+    this.profile.set(profile);
   }
 
   /**

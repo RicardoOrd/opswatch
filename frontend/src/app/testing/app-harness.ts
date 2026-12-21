@@ -82,7 +82,8 @@ export class AppHarness {
   }
 }
 
-export async function startApp(): Promise<AppHarness> {
+/** `signedIn: false` leaves the app without a session, as a visitor from an email link has it. */
+export async function startApp(options: { signedIn?: boolean } = {}): Promise<AppHarness> {
   localStorage.clear();
   document.documentElement.removeAttribute('data-theme');
   TestBed.configureTestingModule({
@@ -95,6 +96,9 @@ export async function startApp(): Promise<AppHarness> {
   const http = TestBed.inject(HttpTestingController);
   const harness = await RouterTestingHarness.create();
   const app = new AppHarness(http, harness);
+  if (options.signedIn === false) {
+    return app;
+  }
   const login = TestBed.inject(SessionService).login('ana@example.com', 'a long enough password');
   await app.answer('/api/v1/auth/login', { accessToken: 't' });
   await app.answer('/api/v1/me', { id: 'u1', email: 'ana@example.com', displayName: 'Ana Ruiz' });

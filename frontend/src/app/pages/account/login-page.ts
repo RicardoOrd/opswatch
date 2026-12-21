@@ -29,7 +29,10 @@ export class LoginPage {
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
-  private readonly returnUrl = inject(ActivatedRoute).snapshot.queryParamMap.get('returnUrl');
+  private readonly query = inject(ActivatedRoute).snapshot.queryParamMap;
+  private readonly returnUrl = this.query.get('returnUrl');
+  /** Coming from the change of password: it ended every session, and the page says so. */
+  protected readonly passwordChanged = this.query.get('reason') === 'password-changed';
 
   protected readonly form = new FormGroup({
     email: new FormControl('', {
