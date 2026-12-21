@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { APIRequestContext, ConsoleMessage, Page, expect, test as base } from '@playwright/test';
+import { APIRequestContext, BrowserContext, ConsoleMessage, Page, expect, test as base } from '@playwright/test';
 import { newApi } from './api';
 
 /**
@@ -48,26 +48,36 @@ interface Fixtures {
   api: APIRequestContext;
 }
 
+/**
+ * Starts watching a context: every page it opens reports its CSP violations and console errors to the returned
+ * diagnostics. The `diagnostics` fixture does it for the test's own context; a test that opens another one (a visitor
+ * without a session) calls it for that one.
+ */
+export async function watchContext(context: BrowserContext): Promise<Diagnostics> {
+  const diagnostics = new Diagnostics();
+  await context.exposeBinding('__owReportCsp', (_source, violation: string) => {
+    diagnostics.cspViolations.push(violation);
+  });
+  await context.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (event) => {
+      const report = (window as unknown as { __owReportCsp(violation: string): void }).__owReportCsp;
+      report(`${event.violatedDirective} blocked ${event.blockedURI} (${event.sourceFile}:${event.lineNumber})`);
+    });
+  });
+  const watch = (page: Page) => {
+    page.on('console', (message) => diagnostics.recordConsole(message));
+    page.on('pageerror', (error) => diagnostics.consoleErrors.push(`uncaught: ${error.message}`));
+  };
+  context.pages().forEach(watch);
+  context.on('page', watch);
+  return diagnostics;
+}
+
 export const test = base.extend<Fixtures>({
   strictDiagnostics: [true, { option: true }],
   diagnostics: [
     async ({ context, strictDiagnostics }, use) => {
-      const diagnostics = new Diagnostics();
-      await context.exposeBinding('__owReportCsp', (_source, violation: string) => {
-        diagnostics.cspViolations.push(violation);
-      });
-      await context.addInitScript(() => {
-        document.addEventListener('securitypolicyviolation', (event) => {
-          const report = (window as unknown as { __owReportCsp(violation: string): void }).__owReportCsp;
-          report(`${event.violatedDirective} blocked ${event.blockedURI} (${event.sourceFile}:${event.lineNumber})`);
-        });
-      });
-      const watch = (page: Page) => {
-        page.on('console', (message) => diagnostics.recordConsole(message));
-        page.on('pageerror', (error) => diagnostics.consoleErrors.push(`uncaught: ${error.message}`));
-      };
-      context.pages().forEach(watch);
-      context.on('page', watch);
+      const diagnostics = await watchContext(context);
       await use(diagnostics);
       if (strictDiagnostics) {
         diagnostics.assertClean();

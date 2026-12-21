@@ -164,8 +164,8 @@ e2e/
 │   ├── https-proxy.mjs           el proxy HTTPS de prueba
 │   └── target-server.mjs         el destino de prueba que vigilan los monitores
 ├── support/                      env, Mailpit, API de la aplicación, fixtures (CSP y consola), axe, utilidades de UI y los datos de la galería
-├── tests/                        smoke, infraestructura, cuenta, sesión, shell, páginas, ng-serve, organizaciones y proyectos, calidad, monitores y permisos
-└── capture/                      las capturas: gallery.spec.ts (cuenta y shell) y workspace.spec.ts (organizaciones, proyectos y monitores)
+├── tests/                        smoke, infraestructura, cuenta, sesión, shell, páginas, ng-serve, organizaciones y proyectos, calidad, monitores, permisos, incidentes, canales y el recorrido de la demo
+└── capture/                      las capturas: gallery.spec.ts (cuenta y shell), workspace.spec.ts (organizaciones, proyectos y monitores) e incidents-channels.spec.ts (incidentes, canales y páginas de destinatarios)
 ```
 
 | Proyecto | Navegador | Origen | Qué corre |
@@ -181,6 +181,8 @@ e2e/
 - Playwright lo arranca como `webServer` y lo comprueba con `/__proxy_health`, que responde el propio proxy.
 
 **Orígenes de confianza.** `refresh` y `logout` solo aceptan el origen del emisor del JWT y la lista `opswatch.security.cors.allowed-origins` (`TrustedOrigins`). Cada origen desde el que se prueba tiene que estar en ella: el `http` directo (es el emisor), el `https` del proxy y `http://localhost:4200`. `e2e/scripts/start-app.sh` los pone, junto con `opswatch.web.base-url` (los enlaces de los emails) y los límites de frecuencia sin freno, porque todos los tests salen de `127.0.0.1`. Sin los límites, el registro (5 por hora) devolvería `429` en el primer minuto.
+
+**Límites que abre `start-app.sh`.** Además de los de cuenta (login, registro, refresh, verificación y reset) y del límite por usuario de la API, desde OW-054 abre los de los destinatarios: `confirm-per-ip`, `unsubscribe-per-ip` y `one-click-per-ip` de `opswatch.notification.recipients`, sus presupuestos de peticiones de confirmación por organización y por usuario, y `opswatch.notification.test.rate-limit` (las pruebas de un canal). Sin ellos, las pruebas de canales recibirían `429` al quinto `Send test` o a la décima confirmación del minuto.
 
 **Destino de prueba de los monitores.** `scripts/target-server.mjs` es un servidor `node:http` en `127.0.0.1` que el motor de la aplicación vigila de verdad. Sus rutas:
 

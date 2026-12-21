@@ -5,13 +5,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { ToastService } from '../../core/toast/toast.service';
 import { AppHarness, Role, startApp } from '../../testing/app-harness';
 import { button, byName, heading, link, text } from '../../testing/dom';
-import { checks, monitor, stats } from '../../testing/fixtures';
+import { acknowledgedIncident, checks, incidentSummary, monitor, stats } from '../../testing/fixtures';
 
 const MONITOR = '/api/v1/monitors/m1';
 const CHECKS = `${MONITOR}/checks?limit=200`;
 const STATS = (window: string) => `${MONITOR}/stats?window=${window}`;
 
+const ACTIVE = '/api/v1/organizations/o1/incidents?status=OPEN,ACKNOWLEDGED&monitorId=m1&page=0&size=1';
+const incidentsPage = (items: unknown[]) => ({
+  items,
+  page: { number: 0, size: 1, totalElements: items.length, totalPages: 1 },
+});
+
 type Setup = {
+  /** The active incident of the monitor, as the list gives it; none by default. */
+  incidents?: object[];
   monitorBody?: object;
   checkList?: object[];
   status?: number;
@@ -24,6 +32,10 @@ async function openDetail(role: Role, setup: Setup = {}): Promise<AppHarness> {
   await navigation;
   await app.answer(MONITOR, setup.monitorBody ?? monitor(), { headers: { ETag: '"3"' } });
   await app.answer(CHECKS, { items: setup.checkList ?? checks(60, 19) });
+  await app.answer(ACTIVE, incidentsPage(setup.incidents ?? []));
+  if (setup.incidents?.some((item) => (item as { status?: string }).status === 'ACKNOWLEDGED')) {
+    await app.answer('/api/v1/incidents/i1', acknowledgedIncident());
+  }
   await app.answer(STATS('24h'), stats('24h'));
   await app.answer(
     STATS('7d'),
@@ -82,7 +94,9 @@ describe('MonitorDetailPage', () => {
   it('hides every write action from a viewer but still shows the data', async () => {
     const app = await openDetail('VIEWER');
 
-    expect(app.root.querySelector('.page-actions')).toBeNull();
+    // «Incident history» is for every role; the write actions are not.
+    const actions = app.root.querySelector('.page-actions') as HTMLElement;
+    expect(Array.from(actions.children).map((child) => text(child))).toEqual(['Incident history']);
     expect(button(app.root, 'Pause')).toBeNull();
     expect(button(app.root, 'Resume')).toBeNull();
     expect(link(app.root, 'Edit')).toBeNull();
@@ -109,6 +123,8 @@ describe('MonitorDetailPage', () => {
 
     expect(app.root.querySelector('svg[role="img"]')).toBeNull();
     expect(text(section(app, 'Response time'))).toContain('Not enough checks to chart yet');
+    expect(text(section(app, 'Response time'))).toContain('last 1 check');
+    expect(text(section(app, 'Response time'))).not.toContain('last 1 checks');
     expect(text(app.root)).not.toContain('No checks yet.');
   });
 
@@ -362,5 +378,46 @@ describe('MonitorDetailPage', () => {
     await app.answer(CHECKS, { items: checks(5) });
     await app.settle();
     expect(app.root.querySelector('table[aria-label="Recent checks"]')).not.toBeNull();
+  });
+
+  it('shows the open incident under the header, with its cause and a link to it', async () => {
+    const app = await openDetail('OWNER', { incidents: [incidentSummary({})] });
+
+    const notice = app.root.querySelector('.incident-notice') as HTMLElement;
+    expect(text(notice.querySelector('.notice-title'))).toBe('Active incident, open.');
+    expect(text(notice.querySelector('.notice-text'))).toMatch(/^Opened \d\d:\d\d, cause TIMEOUT\.$/);
+    expect(link(notice, 'View incident')?.getAttribute('href')).toBe('/orgs/o1/incidents/i1');
+    expect(notice.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('says who acknowledged the incident and when', async () => {
+    const app = await openDetail('OWNER', {
+      incidents: [
+        incidentSummary({
+          status: 'ACKNOWLEDGED',
+          acknowledgedAt: new Date(Date.now() - 780_000).toISOString(),
+        }),
+      ],
+    });
+
+    const notice = app.root.querySelector('.incident-notice') as HTMLElement;
+    expect(text(notice.querySelector('.notice-title'))).toBe('Active incident, acknowledged.');
+    expect(text(notice.querySelector('.notice-text'))).toMatch(
+      /^Opened \d\d:\d\d, cause TIMEOUT\. Acknowledged by Ana Ruiz at \d\d:\d\d\.$/,
+    );
+  });
+
+  it('draws no notice without an active incident, and links to the history for every role', async () => {
+    const owner = await openDetail('OWNER');
+    expect(owner.root.querySelector('.incident-notice')).toBeNull();
+    expect(link(owner.root, 'Incident history')?.getAttribute('href')).toBe(
+      '/orgs/o1/incidents?monitorId=m1',
+    );
+
+    TestBed.resetTestingModule();
+    const viewer = await openDetail('VIEWER');
+    expect(link(viewer.root, 'Incident history')?.getAttribute('href')).toBe(
+      '/orgs/o1/incidents?monitorId=m1',
+    );
   });
 });

@@ -15,6 +15,8 @@ export type Problem = {
   readonly detail?: string;
   readonly requestId?: string;
   readonly errors: readonly FieldProblem[];
+  /** Seconds the API asks to wait (`Retry-After` of a `429`), when it sent a valid number. */
+  readonly retryAfterSeconds?: number;
 };
 
 /** Codes whose message is enough on its own: no request ID block, as nobody needs support for them. */
@@ -97,7 +99,25 @@ export function toProblem(error: unknown): Problem {
         ]
       : [],
   );
-  return { status: error.status, code, detail, requestId, errors };
+  const retryAfterSeconds = parseRetryAfter(error.headers?.get('Retry-After') ?? null);
+  return { status: error.status, code, detail, requestId, errors, retryAfterSeconds };
+}
+
+/** `Retry-After` in seconds (the API never sends an HTTP date); anything else is `undefined`. */
+function parseRetryAfter(value: string | null): number | undefined {
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined;
+  return Number(value.trim());
+}
+
+/**
+ * For a `429` with `Retry-After`: the sentence that says when to try again, to put in the alert in
+ * place of the generic one. `undefined` for any other problem, so the alert keeps its own message.
+ */
+export function retryMessage(problem: Problem): string | undefined {
+  if (problem.status !== 429 || problem.retryAfterSeconds === undefined) return undefined;
+  const seconds = Math.max(1, problem.retryAfterSeconds);
+  const wait = seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`;
+  return `Too many requests. Try again in ${wait}.`;
 }
 
 /** The message the UI shows for a problem: by `code`, with a generic one when the code is unknown. */

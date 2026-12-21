@@ -1324,3 +1324,541 @@
   padding-top: var(--s2);
   padding-bottom: var(--s2);
 }
+
+/* ---------------------------------------------------------------------------------------------
+   F4: incidents, notification channels and the public pages of the recipients
+   --------------------------------------------------------------------------------------------- */
+
+/* A state as its shape and its word, in the color of the state (tables of deliveries) */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.state.st-up {
+  color: var(--up);
+}
+
+.state.st-down {
+  color: var(--down);
+}
+
+.state.st-pending {
+  color: var(--pending);
+}
+
+/* The red notice of an active incident: not a live region, with the link to the incident */
+.incident-notice {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.incident-notice .notice-glyph {
+  color: var(--down);
+}
+
+.incident-notice .notice-title {
+  margin: 0;
+}
+
+.incident-notice .notice-text {
+  margin: var(--s1) 0 0;
+}
+
+.notice-link {
+  flex: none;
+  color: var(--on-down);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notice-more {
+  margin: calc(-1 * var(--s3)) 0 var(--s5);
+}
+
+/* Filters of the list of incidents: status chips, project selector and «Clear filters» */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s4) var(--s5);
+  margin: 0 0 var(--s5);
+}
+
+.chips {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.chip {
+  min-height: 36px;
+  padding: 0 var(--s4);
+  border: 1px solid var(--edge);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-base) var(--ease-out),
+    border-color var(--dur-base) var(--ease-out);
+}
+
+.chip:hover {
+  border-color: var(--ink);
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.filter-select {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: min(280px, 100%);
+}
+
+.select {
+  padding-right: var(--s3);
+}
+
+.filter-note {
+  margin: 0 0 var(--s4);
+  color: var(--ink-2);
+}
+
+/* Detail of an incident: the timeline beside the action and the facts */
+.incident-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: var(--s7);
+  align-items: start;
+  margin-top: var(--s6);
+}
+
+.incident-grid > .panel {
+  grid-column: auto;
+}
+
+.incident-side > * + * {
+  margin-top: var(--s6);
+}
+
+.action-panel {
+  padding: var(--s5);
+  border-radius: var(--r-sm);
+  background: var(--paper-2);
+}
+
+.action-panel > :last-child {
+  margin-bottom: 0;
+}
+
+.panel-title {
+  margin: 0 0 var(--s3);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.action-panel .section-text {
+  font-size: 14px;
+}
+
+.timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--s3);
+  padding-bottom: var(--s5);
+}
+
+.timeline li::before {
+  content: '';
+  position: absolute;
+  top: 22px;
+  bottom: 0;
+  left: 13.5px;
+  width: 1px;
+  background: var(--edge);
+}
+
+.timeline li:last-child {
+  padding-bottom: 0;
+}
+
+.timeline li:last-child::before {
+  display: none;
+}
+
+.timeline .node {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+
+.timeline .node.st-open {
+  color: var(--down);
+}
+
+.timeline .node.st-acknowledged {
+  color: var(--deg);
+}
+
+.timeline .node.st-resolved {
+  color: var(--up);
+}
+
+.timeline .node ow-status-glyph svg {
+  width: 14px;
+  height: 14px;
+}
+
+.timeline-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  margin: 0;
+  font-size: 16px;
+  line-height: 28px;
+  font-weight: 700;
+}
+
+.timeline-title time {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.timeline .by {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+
+.timeline .note {
+  max-width: 60ch;
+  margin: var(--s2) 0 0;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-sm);
+  background: var(--paper-2);
+  overflow-wrap: anywhere;
+}
+
+.timeline li.enter {
+  animation: timeline-enter 320ms var(--ease-out) both;
+}
+
+@keyframes timeline-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline li.enter {
+    animation: none;
+  }
+}
+
+/* Channels: sections, recipient rows and the signing secret */
+.channel-sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s6);
+  margin-top: var(--s6);
+}
+
+.recipient-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--s3);
+  align-items: start;
+}
+
+.secret-panel {
+  max-width: 560px;
+  margin: 0 0 var(--s4);
+}
+
+.secret-panel .field {
+  margin-bottom: var(--s3);
+}
+
+.secret-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s4);
+  margin: 0 0 var(--s3);
+}
+
+.secret-actions .field-help {
+  min-height: 1em;
+}
+
+.secret-section {
+  max-width: 560px;
+}
+
+.incident-table .c-monitor,
+.channel-table .c-name,
+.delivery-table .c-created,
+.delivery-table .c-sent {
+  overflow-wrap: anywhere;
+}
+
+.incident-table .c-duration,
+.incident-table .c-opened,
+.delivery-table .c-created,
+.delivery-table .c-sent {
+  white-space: nowrap;
+}
+
+.channel-table .c-sends {
+  overflow-wrap: anywhere;
+}
+
+.delivery-table .c-error {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  .incident-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s6);
+  }
+}
+
+@media (max-width: 760px) {
+  .chip {
+    min-height: 44px;
+  }
+
+  .action-panel {
+    padding: var(--s4);
+  }
+
+  .incident-table,
+  .incident-table tbody,
+  .channel-table,
+  .channel-table tbody,
+  .delivery-table,
+  .delivery-table tbody {
+    display: block;
+  }
+
+  .incident-table thead,
+  .channel-table thead,
+  .delivery-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .incident-table tr,
+  .channel-table tr,
+  .delivery-table tr {
+    display: grid;
+    justify-content: stretch;
+    gap: var(--s1) var(--s3);
+    padding: var(--s3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .incident-table td,
+  .channel-table td,
+  .delivery-table td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .incident-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'status duration'
+      'monitor monitor'
+      'project project'
+      'cause opened';
+  }
+
+  .incident-table .c-status {
+    grid-area: status;
+  }
+
+  .incident-table .c-duration {
+    grid-area: duration;
+    color: var(--ink-2);
+    text-align: right;
+  }
+
+  .incident-table .c-monitor {
+    grid-area: monitor;
+    font-size: 16px;
+  }
+
+  .incident-table .c-project {
+    grid-area: project;
+    color: var(--ink-2);
+  }
+
+  .incident-table .c-cause {
+    grid-area: cause;
+    overflow-wrap: anywhere;
+  }
+
+  .incident-table .c-opened {
+    grid-area: opened;
+    color: var(--ink-3);
+    text-align: right;
+  }
+
+  .channel-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name state'
+      'sends sends'
+      'type project';
+  }
+
+  .channel-table .c-name {
+    grid-area: name;
+    font-size: 16px;
+  }
+
+  .channel-table .c-state {
+    grid-area: state;
+    text-align: right;
+  }
+
+  .channel-table .c-sends {
+    grid-area: sends;
+    color: var(--ink-2);
+  }
+
+  .channel-table .c-type {
+    grid-area: type;
+  }
+
+  .channel-table .c-project {
+    grid-area: project;
+    color: var(--ink-3);
+    text-align: right;
+  }
+
+  .delivery-table tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'status created'
+      'event attempts'
+      'error error'
+      'sent sent';
+  }
+
+  .delivery-table .c-status {
+    grid-area: status;
+  }
+
+  .delivery-table .c-created {
+    grid-area: created;
+    color: var(--ink-3);
+    text-align: right;
+  }
+
+  .delivery-table .c-event {
+    grid-area: event;
+  }
+
+  .delivery-table .c-attempts {
+    grid-area: attempts;
+    color: var(--ink-3);
+    text-align: right;
+  }
+
+  .delivery-table .c-error {
+    grid-area: error;
+    color: var(--ink-2);
+  }
+
+  .delivery-table .c-error:empty {
+    display: none;
+  }
+
+  .delivery-table .c-sent {
+    grid-area: sent;
+    color: var(--ink-3);
+  }
+
+  .delivery-table .c-attempts::before {
+    content: 'Attempts ';
+    font-family: var(--font-ui);
+  }
+
+  .delivery-table .c-sent::before {
+    content: 'Sent ';
+    font-family: var(--font-ui);
+  }
+}
+
+/* F4 visual adjustments */
+.state.st-paused {
+  color: var(--paused);
+}
+
+/* A select looks like the inputs, in both themes: own arrow drawn with gradients (no inline style, no image) */
+.select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 40px;
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink-2) 50%),
+    linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
+  background-position:
+    calc(100% - 20px) 50%,
+    calc(100% - 14px) 50%;
+  background-size:
+    6px 6px,
+    6px 6px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+}
+
+/* Recipient editor: the same space under the hint and between rows */
+.headers.recipients > .field-help {
+  margin-bottom: var(--s3);
+}
+
+.recipient-row .field {
+  margin-bottom: var(--s3);
+}
+
+/* The configuration of a channel is two rows: it does not need the whole width */
+.channel-sections .guides {
+  max-width: 520px;
+}

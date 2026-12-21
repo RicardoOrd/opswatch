@@ -7,6 +7,9 @@ describe('can', () => {
     ORGANIZATION_DELETE: { OWNER: true, ADMIN: false, MEMBER: false, VIEWER: false },
     PROJECT_WRITE: { OWNER: true, ADMIN: true, MEMBER: false, VIEWER: false },
     MONITOR_WRITE: { OWNER: true, ADMIN: true, MEMBER: true, VIEWER: false },
+    INCIDENT_ACKNOWLEDGE: { OWNER: true, ADMIN: true, MEMBER: true, VIEWER: false },
+    CHANNEL_READ: { OWNER: true, ADMIN: true, MEMBER: true, VIEWER: false },
+    CHANNEL_WRITE: { OWNER: true, ADMIN: true, MEMBER: false, VIEWER: false },
   };
 
   for (const [permission, roles] of Object.entries(matrix) as [Permission, Record<Role, boolean>][]) {
@@ -20,6 +23,8 @@ describe('can', () => {
   it('gives nothing to a role that is not known yet', () => {
     expect(can(null, 'MONITOR_WRITE')).toBe(false);
     expect(can(undefined, 'PROJECT_WRITE')).toBe(false);
+    expect(can(null, 'CHANNEL_READ')).toBe(false);
+    expect(can(undefined, 'INCIDENT_ACKNOWLEDGE')).toBe(false);
   });
 
   it('recognizes the four roles', () => {

@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación) y OW-053 (las pantallas de organizaciones, proyectos y monitores) también; sigue OW-054 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores) y OW-054 (las de incidentes y canales) también; sigue OW-055 ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1667,16 +1667,16 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** el README mueve a Implemented lo que ya está en `main`; el registro de la F3 en el plan; la galería revisada por Ricardo.
 
 ### OW-054 · Pantallas de incidentes y canales de notificación
-`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`feature` · P2 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F4 del [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), la segunda mitad del recorrido de la demo. Los huecos que encontraron las maquetas no entran en la v1.0.0: el nombre del proyecto de un incidente y el incidente activo de un monitor se resuelven en el cliente con lo que ya devuelve la API (la lista de proyectos, y los filtros `monitorId` y `status` de los incidentes). Los enlaces de los emails a los destinatarios, con el token en el fragmento, necesitan sus dos páginas públicas.
 - **Objective:** ver y atender los incidentes, y configurar y probar los canales de aviso, hasta cerrar el recorrido de la demo de punta a punta.
 - **Tasks:**
-  - [ ] Incidentes: lista con filtros, detalle con su timeline y acknowledge con nota.
-  - [ ] Canales: email con sus destinatarios (confirmados, pendientes y dados de baja) y reenvío de las confirmaciones, webhook, prueba del canal y entregas. Sin guardar secretos en el cliente.
-  - [ ] Páginas públicas de destinatarios, sin sesión: `/notification-recipients/confirm` y `/notification-recipients/unsubscribe`, que leen el token del fragmento y limpian la URL.
-  - [ ] E2E del recorrido completo (`tester`): registro, email en Mailpit, verificación, login, organización, proyecto, monitor contra un destino local que cae, incidente y acknowledge.
-  - [ ] Galería de capturas comparada con las maquetas de A.
+  - [x] Incidentes: lista con filtros, detalle con su timeline y acknowledge con nota.
+  - [x] Canales: email con sus destinatarios (confirmados, pendientes y dados de baja) y reenvío de las confirmaciones, webhook, prueba del canal y entregas. Sin guardar secretos en el cliente.
+  - [x] Páginas públicas de destinatarios, sin sesión: `/notification-recipients/confirm` y `/notification-recipients/unsubscribe`, que leen el token del fragmento y limpian la URL.
+  - [x] E2E del recorrido completo (`tester`): registro, email en Mailpit, verificación, login, organización, proyecto, monitor contra un destino local que cae, incidente y acknowledge.
+  - [x] Galería de capturas comparada con las maquetas de A.
 - **Acceptance Criteria:**
   - el recorrido de la demo funciona de punta a punta en el E2E;
   - una nota de acknowledge como `<img src=x onerror=alert(1)>` se ve literal, sin ejecutarse y sin violación de CSP;

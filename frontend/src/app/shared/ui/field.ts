@@ -41,6 +41,7 @@ let nextId = 0;
           [type]="password() && revealed() ? 'text' : type()"
           [attr.autocomplete]="autocomplete()"
           [attr.placeholder]="placeholder() || null"
+          [attr.maxlength]="maxlength() ?? null"
           [attr.aria-invalid]="error() ? 'true' : null"
           [attr.aria-describedby]="describedBy()"
           [attr.spellcheck]="type() === 'text' && !mono() ? null : 'false'"
@@ -97,6 +98,8 @@ export class Field {
   /** Data (a URL, a number) is set in the monospace face. */
   readonly mono = input(false);
   readonly multiline = input(false);
+  /** The `maxlength` of the box (the browser stops the typing; the page still validates). */
+  readonly maxlength = input<number>();
   /** Message by validator key (`required`, `email`, `minlength`…). */
   readonly messages = input<Readonly<Record<string, string>>>({});
   /** True once the form was submitted: errors show even in an untouched field. */

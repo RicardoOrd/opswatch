@@ -13,6 +13,7 @@ import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { debounceTime, map } from 'rxjs';
 import { DirectoryService } from '../../core/directory/directory.service';
+import { ActiveIncidents, IncidentApi } from '../../core/incidents/incident-api';
 import {
   EMPTY_VALUE,
   formatAgo,
@@ -34,6 +35,7 @@ import { injectNow, injectVisibleRefresh } from '../../core/timers/page-timers';
 import { Icon } from '../../shared/icons/icon';
 import { ProblemAlert } from '../../shared/ui/problem-alert';
 import { Status, StatusGlyph, kindOf, labelOf } from '../../shared/ui/status';
+import { MAX_NOTICES, ProjectIncidentNotices } from '../incidents/incident-notices';
 
 /** The order of the summary tiles: the one that asks for action first. */
 export const SUMMARY_STATUSES: readonly MonitorStatus[] = [
@@ -56,7 +58,15 @@ type Data = { readonly summary: MonitorSummary; readonly monitors: readonly Moni
  */
 @Component({
   selector: 'ow-monitors-page',
-  imports: [RouterLink, ReactiveFormsModule, ProblemAlert, Icon, Status, StatusGlyph],
+  imports: [
+    RouterLink,
+    ReactiveFormsModule,
+    ProblemAlert,
+    Icon,
+    Status,
+    StatusGlyph,
+    ProjectIncidentNotices,
+  ],
   template: `
     <div class="container page">
       <header class="page-header">
@@ -101,6 +111,15 @@ type Data = { readonly summary: MonitorSummary; readonly monitors: readonly Moni
             }
           </section>
         } @else {
+          @if (notices(); as active) {
+            <ow-project-incident-notices
+              [orgId]="orgId()"
+              [projectId]="projectId()"
+              [incidents]="active.items"
+              [total]="active.total"
+              [now]="now()"
+            />
+          }
           <div class="tiles" role="group" aria-label="Filter by status">
             @for (status of statuses; track status) {
               <button
@@ -206,7 +225,8 @@ export class MonitorsPage {
   private readonly router = inject(Router);
   private readonly api = inject(MonitoringApi);
   private readonly directory = inject(DirectoryService);
-  private readonly now = injectNow();
+  protected readonly now = injectNow();
+  private readonly incidents = inject(IncidentApi);
 
   protected readonly statuses = SUMMARY_STATUSES;
   protected readonly skeletonRows = [1, 2, 3, 4];
@@ -245,7 +265,10 @@ export class MonitorsPage {
   protected readonly search = new FormControl('', { nonNullable: true });
   protected readonly data = signal<Data | null>(null);
   protected readonly problem = signal<Problem | null>(null);
+  /** The active incidents of the project, for the notices above the tiles. */
+  protected readonly notices = signal<ActiveIncidents | null>(null);
   private generation = 0;
+  private noticeGeneration = 0;
   private lastProject: string | null = null;
 
   constructor() {
@@ -283,7 +306,10 @@ export class MonitorsPage {
     });
 
     injectVisibleRefresh(() => void this.load('refresh'));
-    inject(DestroyRef).onDestroy(() => this.generation++);
+    inject(DestroyRef).onDestroy(() => {
+      this.generation++;
+      this.noticeGeneration++;
+    });
   }
 
   private async load(mode: 'initial' | 'filter' | 'refresh'): Promise<void> {
@@ -292,7 +318,10 @@ export class MonitorsPage {
     if (mode === 'initial') {
       this.data.set(null);
       this.problem.set(null);
+      this.notices.set(null);
     }
+    // The search and the status filter do not change the incidents of the project.
+    if (mode !== 'filter') void this.loadNotices();
     try {
       const [summary, monitors] = await Promise.all([
         this.api.summary(projectId),
@@ -310,6 +339,19 @@ export class MonitorsPage {
       if (mode !== 'refresh' || this.data() === null) {
         this.problem.set(toProblem(error));
       }
+    }
+  }
+
+  /** Best effort: a notice that cannot be read is left out, and the page works without it. */
+  private async loadNotices(): Promise<void> {
+    const generation = ++this.noticeGeneration;
+    const orgId = this.orgId();
+    const projectId = this.projectId();
+    try {
+      const active = await this.incidents.active(orgId, { projectId }, MAX_NOTICES);
+      if (generation === this.noticeGeneration) this.notices.set(active);
+    } catch {
+      // Keep what is on screen; the next reload tries again.
     }
   }
 

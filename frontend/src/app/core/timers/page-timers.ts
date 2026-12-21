@@ -41,6 +41,33 @@ export function injectVisibleRefresh(refresh: () => void, everyMs = 30_000): voi
   });
 }
 
+/**
+ * Like `injectVisibleRefresh`, but the wait is asked again each second, so it can change while the
+ * page is open (the deliveries reload every 5 s while one is pending, and every 30 s otherwise).
+ * Only runs while the tab is visible; coming back to a tab that waited longer than the current
+ * interval reloads at once. Call it in an injection context.
+ */
+export function injectAdaptiveRefresh(refresh: () => void, everyMs: () => number): void {
+  const document = inject(DOCUMENT);
+  let last = Date.now();
+  const due = () => document.visibilityState === 'visible' && Date.now() - last >= everyMs();
+  const run = () => {
+    last = Date.now();
+    refresh();
+  };
+  const timer = setInterval(() => {
+    if (due()) run();
+  }, 1000);
+  const onVisible = () => {
+    if (due()) run();
+  };
+  document.addEventListener('visibilitychange', onVisible);
+  inject(DestroyRef).onDestroy(() => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisible);
+  });
+}
+
 /** Whether the viewport is a phone (up to 760 px); `false` where `matchMedia` does not exist. */
 export function injectCompact(): Signal<boolean> {
   const view = inject(DOCUMENT).defaultView;

@@ -9,6 +9,7 @@ import {
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { ChartCheck } from '../../core/chart/chart';
 import { DirectoryService } from '../../core/directory/directory.service';
+import { ActiveIncident, IncidentApi } from '../../core/incidents/incident-api';
 import {
   EMPTY_VALUE,
   formatCheckTime,
@@ -40,6 +41,7 @@ import { Icon } from '../../shared/icons/icon';
 import { ConfirmDialog } from '../../shared/ui/confirm-dialog';
 import { ProblemAlert } from '../../shared/ui/problem-alert';
 import { Status, labelOf } from '../../shared/ui/status';
+import { MonitorIncidentNotice } from '../incidents/incident-notices';
 import { ResponseChart } from './response-chart';
 
 const WINDOWS: readonly StatsWindow[] = ['24h', '7d', '30d'];
@@ -57,7 +59,16 @@ type Mode = 'initial' | 'refresh';
  */
 @Component({
   selector: 'ow-monitor-detail-page',
-  imports: [RouterLink, ProblemAlert, ConfirmDialog, ShellNotFound, Status, Icon, ResponseChart],
+  imports: [
+    RouterLink,
+    ProblemAlert,
+    ConfirmDialog,
+    ShellNotFound,
+    Status,
+    Icon,
+    ResponseChart,
+    MonitorIncidentNotice,
+  ],
   template: `
     @if (notFound()) {
       <ow-shell-not-found title="Monitor not found" />
@@ -89,8 +100,14 @@ type Mode = 'initial' | 'refresh';
                 }
               </p>
             </div>
-            @if (canWrite()) {
-              <div class="page-actions">
+            <div class="page-actions">
+              <a
+                class="btn btn-secondary"
+                [routerLink]="historyLink()"
+                [queryParams]="historyQuery()"
+                >Incident history</a
+              >
+              @if (canWrite()) {
                 @if (current.state?.status === 'PAUSED') {
                   <button
                     type="button"
@@ -120,8 +137,8 @@ type Mode = 'initial' | 'refresh';
                   <ow-icon name="trash" />
                   <span>Delete</span>
                 </button>
-              </div>
-            }
+              }
+            </div>
           </header>
 
           <p class="target">
@@ -133,6 +150,8 @@ type Mode = 'initial' | 'refresh';
             </span>
           </p>
 
+          <ow-monitor-incident-notice [orgId]="orgId" [entry]="incident()" />
+
           @if (actionProblem(); as failure) {
             <ow-problem-alert [problem]="failure" />
           }
@@ -142,7 +161,9 @@ type Mode = 'initial' | 'refresh';
               <div class="panel-head">
                 <h2 class="section-title" id="chart-heading">Response time</h2>
                 @if (checks(); as recorded) {
-                  <span class="panel-meta">last {{ count(recorded.length) }} checks</span>
+                  <span class="panel-meta"
+                    >last {{ count(recorded.length) }} {{ recorded.length === 1 ? 'check' : 'checks' }}</span
+                  >
                 }
               </div>
               @if (checks(); as recorded) {
@@ -422,6 +443,7 @@ export class MonitorDetailPage {
   private readonly monitorId = this.params.get('monitorId') ?? '';
 
   private readonly api = inject(MonitoringApi);
+  private readonly incidents = inject(IncidentApi);
   private readonly directory = inject(DirectoryService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
@@ -435,6 +457,10 @@ export class MonitorDetailPage {
   protected readonly monitor = signal<Monitor | null>(null);
   protected readonly monitorProblem = signal<Problem | null>(null);
   protected readonly notFound = signal(false);
+
+  /** The active incident of the monitor, if it has one. Best effort: no notice if it cannot be read. */
+  protected readonly incident = signal<ActiveIncident | null>(null);
+  private incidentGeneration = 0;
 
   protected readonly checks = signal<readonly CheckRecord[] | null>(null);
   protected readonly checksProblem = signal<Problem | null>(null);
@@ -507,6 +533,7 @@ export class MonitorDetailPage {
     injectVisibleRefresh(() => void this.loadAll('refresh'));
     inject(DestroyRef).onDestroy(() => {
       this.generation = { monitor: -1, checks: -1, stats: -1 };
+      this.incidentGeneration = -1;
     });
   }
 
@@ -519,7 +546,30 @@ export class MonitorDetailPage {
   }
 
   private loadAll(mode: Mode): Promise<unknown> {
-    return Promise.all([this.loadMonitor(mode), this.loadChecks(mode), this.loadStats(mode)]);
+    return Promise.all([
+      this.loadMonitor(mode),
+      this.loadChecks(mode),
+      this.loadStats(mode),
+      this.loadIncident(),
+    ]);
+  }
+
+  private async loadIncident(): Promise<void> {
+    const generation = ++this.incidentGeneration;
+    try {
+      const active = await this.incidents.active(this.orgId, { monitorId: this.monitorId }, 1);
+      if (generation === this.incidentGeneration) this.incident.set(active.items[0] ?? null);
+    } catch {
+      // Keep what is on screen; the next reload tries again.
+    }
+  }
+
+  protected historyLink(): string[] {
+    return ['/orgs', this.orgId, 'incidents'];
+  }
+
+  protected historyQuery(): Record<string, string> {
+    return { monitorId: this.monitorId };
   }
 
   protected retryAll(): void {
@@ -618,6 +668,8 @@ export class MonitorDetailPage {
     try {
       this.accept(await request());
       this.toast.show(message);
+      // Pausing resolves the active incident of the monitor, and resuming may bring a new one.
+      void this.loadIncident();
     } catch (error) {
       const problem = toProblem(error);
       if (problem.status === 409 && problem.code === 'conflict') {

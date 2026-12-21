@@ -1,10 +1,11 @@
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { describe, expect, it } from 'vitest';
 import {
   fieldMessage,
   fieldMessages,
   isStaleWrite,
   problemMessage,
+  retryMessage,
   showsReference,
   toProblem,
 } from './problem';
@@ -151,5 +152,33 @@ describe('isStaleWrite', () => {
     expect(isStaleWrite({ status: 412, code: 'precondition-failed', errors: [] })).toBe(true);
     expect(isStaleWrite({ status: 409, code: 'concurrent-modification', errors: [] })).toBe(true);
     expect(isStaleWrite({ status: 409, code: 'conflict', errors: [] })).toBe(false);
+  });
+});
+
+describe('Retry-After', () => {
+  const limited = (retryAfter: string | null) =>
+    toProblem(
+      new HttpErrorResponse({
+        status: 429,
+        error: { code: 'rate-limited' },
+        headers: retryAfter === null ? undefined : new HttpHeaders({ 'Retry-After': retryAfter }),
+      }),
+    );
+
+  it('reads the seconds the API asks to wait', () => {
+    expect(limited('42').retryAfterSeconds).toBe(42);
+    expect(limited(null).retryAfterSeconds).toBeUndefined();
+    expect(limited('Wed, 21 Oct 2026 07:28:00 GMT').retryAfterSeconds).toBeUndefined();
+  });
+
+  it('says when to try again in seconds or in minutes', () => {
+    expect(retryMessage(limited('42'))).toBe('Too many requests. Try again in 42 s.');
+    expect(retryMessage(limited('90'))).toBe('Too many requests. Try again in 2 min.');
+    expect(retryMessage(limited('0'))).toBe('Too many requests. Try again in 1 s.');
+  });
+
+  it('leaves the generic message when there is no Retry-After or the problem is not a 429', () => {
+    expect(retryMessage(limited(null))).toBeUndefined();
+    expect(retryMessage(toProblem(new HttpErrorResponse({ status: 500, error: {} })))).toBeUndefined();
   });
 });
