@@ -248,7 +248,7 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
   - OW-052 a **Hecha**; README, roadmap, `ci-cd.md` (job `e2e` en la tabla y en los checks obligatorios), `testing-strategy.md` y `CLAUDE.md` al día.
   - **`e2e` como check obligatorio de `main`:** decidido (ya no está pendiente). Como con `CodeQL` y `openapi-diff` en OW-042, es un ajuste del repositorio y no un fichero: lo añade Ricardo en la protección de la rama, ligado a GitHub Actions (`app_id` 15368).
 
-### F3 · Monitores, organizaciones y proyectos (OW-053, en curso desde el 2026-12-19)
+### F3 · Monitores, organizaciones y proyectos (OW-053, 2026-12-19 y 2026-12-21)
 
 - **Rama `feat/ow-053-monitor-pages`**, desde `bee67b8`. Dos ejecutores en paralelo, en worktrees separados:
   - `frontend` en `.claude/worktrees/f3-frontend` (rama `ow-053-frontend-tmp`);
@@ -267,10 +267,49 @@ Las issues OW-051 a OW-055 se añaden al backlog (milestone v1.0.0) al aprobar e
 - **Interrumpida el 2026-12-19 porque Ricardo apagó la PC.** Los dos ejecutores se detuvieron a medias, y su avance quedó en un commit en cada rama temporal:
   - `0ad7ad2`, frontend: `problem.ts`, `core/chart`, `core/format` y `core/permissions`;
   - `f77f0b8`, E2E: `start-app.sh`, `target-server.mjs`, los helpers, las specs nuevas y la galería.
-- **Al retomar:**
-  - relanzar los dos encargos (los del transcript de la sesión, con el contrato) sobre esos commits;
-  - arrancar antes PostgreSQL y Mailpit;
-  - el frontend dejó ficheros con CRLF, que Git normaliza al hacer commit.
+- **Retomada el 2026-12-21** en sesión nueva. Los dos encargos se relanzaron desde el transcript, sobre esos commits. El último fichero del `tester` (la galería de la F3) no había llegado a guardarse y se escribió de nuevo. Las ramas temporales se unieron en `feat/ow-053-monitor-pages` sin conflictos.
+- **Revisión (`revisor`) del frontend**, una pasada. Tres defectos confirmados, corregidos con su prueba:
+  - tras «Replace headers», una fila heredada con el valor vacío se guardaba como `value: ''` y borraba el secreto (un `Authorization`, por ejemplo). Ahora cada cabecera exige valor, en el alta y en la edición;
+  - el buscador ignoraba el mismo texto tras «Clear filters» (`distinctUntilChanged` no veía los `setValue` sin evento);
+  - «No checks yet.» salía dos veces, en el gráfico y en «Recent checks». El gráfico dice ahora «Not enough checks to chart yet…» con 0 o 1 checks.
+- **También de la revisión:**
+  - pausar o reanudar suben la generación del monitor, así que la recarga de 30 s ya no pisa el estado nuevo;
+  - un `409 conflict` en `pause` o `resume` recarga el monitor;
+  - renombrar la organización manda `If-Match` con el `ETag` de `GET /organizations/{orgId}` (el ejecutor creía que no existía ese `GET`);
+  - la tabla de monitores lleva roles ARIA explícitos, porque bajo 760 px se apila con `display:grid` y Safari pierde la semántica de tabla.
+- **Quedan sin cambiar, a propósito:**
+  - el valor de una cabecera se escribe en un campo de texto, no de contraseña;
+  - las páginas de detalle, formulario y ajustes leen `snapshot.paramMap` una vez (por la interfaz no se llega a cambiar de parámetro con el mismo componente);
+  - `/orgs/B/projects/<proyecto de A>` muestra un instante los monitores de A antes del «Project not found».
+- **E2E sobre la rama unida.**
+  - Un defecto de la interfaz: axe `label-content-name-mismatch` en las fichas de resumen (`aria-label="1 Down"` con dos `span` sin espacio). Ahora el nombre sale del contenido, con un espacio real.
+  - Ajustes de las specs:
+    - el radio `HEAD` se elige por su etiqueta;
+    - el gráfico se espera con dos checks que respondan;
+    - `expectSignedIn` espera `networkidle`, porque sin eso WebKit registraba «Importing a module script failed» con un `page.goto` justo tras el login.
+- **Ajustes visuales tras comparar la galería con las maquetas**, todos en el detalle:
+  - la etiqueta de la racha de fallos encima de la banda («19 timeouts in a row», que pide la tabla de tipografía de `docs/design/README.md`);
+  - el gráfico a la altura de la maqueta, con horas cada 30 min;
+  - un halo del color del papel en «Degraded above», que chocaba con las marcas;
+  - la tabla de estadísticas más compacta.
+- **Añadidos del `frontend` fuera del contrato:**
+  - `Keep current headers` junto a `Replace headers`;
+  - una sección `Details` en los ajustes de organización y proyecto;
+  - un aviso para quien abre por URL un alta o una edición sin permiso.
+- **El menú `Projects` del shell solo aparece con un proyecto en la URL** (como en la F2). En `/orgs/:orgId/projects` no está; el contrato no lo fijaba.
+- **Verificación final (`0886d9b` y la documentación):**
+  - Vitest: 344 pruebas en 26 ficheros; `lint`, `build` y `api:check` en verde; el jar con la interfaz sale con `./mvnw -B -DskipTests package`.
+  - E2E (F2 y F3):
+    - `chromium`: 72 de 72;
+    - `webkit-iphone`: 67, con 5 saltadas, las de `infrastructure.spec.ts`, que solo valen en escritorio;
+    - `chromium-ng-serve`: 2 de 2.
+  - Galería: 48 de 48.
+  - `verify` completo con los IT: lo corre el CI del PR. El código Java no cambia en esta fase.
+- **Galería** en el artifact «Galería de la F3 de OpsWatch»: 15 pantallas, en claro y oscuro y en escritorio y iPhone, junto a las maquetas `overview`, `monitor` y `new-monitor`.
+- **Trampas para las fases siguientes:**
+  - Playwright 1.66.1 pide chromium 1260 y webkit 2413. En esta máquina no estaban: `npx playwright install chromium webkit` en `e2e/`.
+  - Para correr los E2E en otros puertos, además de `E2E_APP_PORT`, hace falta `E2E_APP_URL`. Sin ella, `globalSetup` busca el 8080.
+  - `playwright.gallery.config.ts` pasa `strictDiagnostics` en `use` sin tipo: un `tsc` sobre `e2e/` lo marca (viene de la F2; `e2e/` no tiene script de typecheck).
 
 ## Pendiente de decidir
 
