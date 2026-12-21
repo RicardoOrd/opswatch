@@ -1,5 +1,5 @@
-import { Browser, Page, TestInfo, expect } from '@playwright/test';
-import { Account } from './api';
+import { Browser, Locator, Page, TestInfo, expect } from '@playwright/test';
+import { Account, Role } from './api';
 import { Diagnostics, expectNoSeriousViolations, watchContext } from './fixtures';
 
 /** The fragment of the current URL: the pages that read a token from it must leave it empty. */
@@ -180,4 +180,78 @@ export async function collectAxe(page: Page, label: string, failures: string[]):
 /** Everything in `localStorage` and `sessionStorage`, keys and values, as one text: for "this secret is not in there". */
 export async function storageText(page: Page): Promise<string> {
   return page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state]));
+}
+
+// --- Members, invitations, audit log and account (OW-055) ---
+
+/** Display names that are HTML: the interface shows them as text (OW-055). */
+export const HOSTILE_OWNER = '<img src=x onerror=alert(1)>';
+export const HOSTILE_MEMBER = '<img src=x onerror=alert(2)>';
+
+export const membersPath = (organizationId: string, suffix = '') => `/orgs/${organizationId}/members${suffix}`;
+export const auditLogPath = (organizationId: string, query = '') => `/orgs/${organizationId}/audit-log${query}`;
+
+/** The label that the interface gives to a role (`labelOf`). */
+export const ROLE_LABEL: Record<Role, string> = { OWNER: 'Owner', ADMIN: 'Admin', MEMBER: 'Member', VIEWER: 'Viewer' };
+
+/** The row of the table `aria-label="Members"` of the member with this name. */
+export function memberRow(page: Page, displayName: string) {
+  return page.getByRole('table', { name: 'Members', exact: true }).getByRole('row').filter({ hasText: displayName });
+}
+
+/** The row of the table `aria-label="Invitations"` of the invitation to this address. */
+export function invitationRow(page: Page, email: string) {
+  return page.getByRole('table', { name: 'Invitations', exact: true }).getByRole('row').filter({ hasText: email });
+}
+
+/** The rows of the table `aria-label="Audit log"` that have this text (an action code, a name...). */
+export function auditRows(page: Page, text: string | RegExp) {
+  return page.getByRole('table', { name: 'Audit log', exact: true }).getByRole('row').filter({ hasText: text });
+}
+
+/** Picks a role in the radio group `Role` of a form or a dialog (the radios are hidden: the label text is clicked). */
+export async function chooseRole(scope: Page | Locator, role: Role): Promise<void> {
+  const group = scope.getByRole('group', { name: 'Role', exact: true });
+  const label = ROLE_LABEL[role];
+  await group.getByText(label, { exact: true }).first().click();
+  await expect(group.getByRole('radio', { name: new RegExp(`^${label}\\b`) })).toBeChecked();
+}
+
+/** The radio group `Role` offers exactly these roles, no more and no fewer. */
+export async function expectRolesOffered(scope: Page | Locator, offered: Role[]): Promise<void> {
+  const group = scope.getByRole('group', { name: 'Role', exact: true });
+  await expect(group).toBeVisible();
+  for (const role of Object.keys(ROLE_LABEL) as Role[]) {
+    await expect(
+      group.getByRole('radio', { name: new RegExp(`^${ROLE_LABEL[role]}\\b`) }),
+      `${ROLE_LABEL[role]} ${offered.includes(role) ? 'is' : 'is not'} offered`,
+    ).toHaveCount(offered.includes(role) ? 1 : 0);
+  }
+}
+
+/** The URLs of the requests the page makes that are not navigations (the API calls): for "this secret never travels". */
+export function watchRequestUrls(page: Page): string[] {
+  const urls: string[] = [];
+  page.on('request', (request) => {
+    if (!request.isNavigationRequest()) {
+      urls.push(request.url());
+    }
+  });
+  return urls;
+}
+
+/** A secret that the page must not show in its URL (fragment included), in its storage or in the history state. */
+export async function expectNotKept(page: Page, secret: string): Promise<void> {
+  expect(page.url(), 'the address of the page').not.toContain(secret);
+  expect(await storageText(page), 'localStorage, sessionStorage and history.state').not.toContain(secret);
+}
+
+/** The pages with a `dialog` event (alert, confirm...) fail the test that collects them: nothing in the data may run. */
+export function collectDialogs(page: Page): string[] {
+  const dialogs: string[] = [];
+  page.on('dialog', async (dialog) => {
+    dialogs.push(dialog.message());
+    await dialog.dismiss();
+  });
+  return dialogs;
 }

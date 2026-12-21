@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InvitationToken } from '../invitations/invitation-token';
 import { authInterceptor } from './auth.interceptor';
 import { SessionService } from './session.service';
 
@@ -155,5 +156,86 @@ describe('SessionService', () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
     expect(session.accessToken()).toBe('shared');
+  });
+  it('whenKnown resolves at once when no recovery ever ran', async () => {
+    await expect(session.whenKnown()).resolves.toBeUndefined();
+  });
+
+  it('whenKnown waits for the recovery of the start-up', async () => {
+    const restoring = session.restore();
+    let known = false;
+    void session.whenKnown().then(() => (known = true));
+    await Promise.resolve();
+    expect(known).toBe(false);
+
+    (await request('/api/v1/auth/refresh')).flush({ accessToken: 't1' });
+    (await request('/api/v1/me')).flush(ME);
+    await restoring;
+    await session.whenKnown();
+
+    expect(known).toBe(true);
+    expect(session.authenticated()).toBe(true);
+  });
+
+  it('endLocal forgets the session without calling the server and goes where it is told', async () => {
+    const login = session.login('ana@example.com', 'a long enough password');
+    (await request('/api/v1/auth/login')).flush({ accessToken: 't1' });
+    (await request('/api/v1/me')).flush(ME);
+    await login;
+
+    await session.endLocal('/login?reason=password-changed');
+
+    expect(session.authenticated()).toBe(false);
+    expect(session.user()).toBeNull();
+    expect(TestBed.inject(Router).url).toBe('/login?reason=password-changed');
+    http.expectNone('/api/v1/auth/logout');
+  });
+
+  it('setProfile changes the account that the menu shows', async () => {
+    const login = session.login('ana@example.com', 'a long enough password');
+    (await request('/api/v1/auth/login')).flush({ accessToken: 't1' });
+    (await request('/api/v1/me')).flush(ME);
+    await login;
+
+    session.setProfile({ id: 'u1', email: 'ana@example.com', displayName: 'Ana M.' });
+
+    expect(session.user()?.displayName).toBe('Ana M.');
+  });
+
+  async function signIn(): Promise<void> {
+    const login = session.login('ana@example.com', 'a long enough password');
+    (await request('/api/v1/auth/login')).flush({ accessToken: 't1' });
+    (await request('/api/v1/me')).flush(ME);
+    await login;
+  }
+
+  it('expire keeps the fragment of the page out of the returnUrl, and forgets the invitation token', async () => {
+    await signIn();
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/invitations/accept#token=oit_secret');
+    TestBed.inject(InvitationToken).keep('oit_secret');
+
+    session.expire();
+    await vi.waitFor(() => expect(router.url).toContain('/login'));
+
+    expect(router.url).toBe('/login?returnUrl=%2Finvitations%2Faccept');
+    expect(TestBed.inject(InvitationToken).token).toBeNull();
+  });
+
+  it('logout forgets the invitation token unless it is told to keep it', async () => {
+    const store = TestBed.inject(InvitationToken);
+    await signIn();
+    store.keep('oit_a');
+    const first = session.logout();
+    (await request('/api/v1/auth/logout')).flush(null, { status: 204, statusText: 'No Content' });
+    await first;
+    expect(store.token).toBeNull();
+
+    await signIn();
+    store.keep('oit_b');
+    const second = session.logout('/login', { keepInvitationToken: true });
+    (await request('/api/v1/auth/logout')).flush(null, { status: 204, statusText: 'No Content' });
+    await second;
+    expect(store.token).toBe('oit_b');
   });
 });

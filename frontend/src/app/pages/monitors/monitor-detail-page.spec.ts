@@ -1,11 +1,11 @@
 import { HttpRequest } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastService } from '../../core/toast/toast.service';
 import { AppHarness, Role, startApp } from '../../testing/app-harness';
 import { button, byName, heading, link, text } from '../../testing/dom';
-import { acknowledgedIncident, checks, incidentSummary, monitor, stats } from '../../testing/fixtures';
+import { NOW, acknowledgedIncident, checks, incidentSummary, monitor, stats } from '../../testing/fixtures';
 
 const MONITOR = '/api/v1/monitors/m1';
 const CHECKS = `${MONITOR}/checks?limit=200`;
@@ -61,6 +61,13 @@ const POST = (path: string) => (request: HttpRequest<unknown>) =>
   request.method === 'POST' && request.url === `${MONITOR}/${path}`;
 
 describe('MonitorDetailPage', () => {
+  // The relative times ("Checked 21 s ago", "Next check in 38 s") are read against the instant of the fixtures, not the wall clock.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('shows the header, the four sections and the breadcrumb', async () => {
     const app = await openDetail('OWNER');
 

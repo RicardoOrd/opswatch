@@ -1,8 +1,9 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Router, UrlTree } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type { components } from '../../api/schema';
+import { InvitationToken } from '../invitations/invitation-token';
 import { withRefreshLock } from './refresh-lock';
 
 type AccessTokenResponse = components['schemas']['AccessTokenResponse'];
@@ -26,16 +27,32 @@ export type Recovery = 'retry' | 'expired' | 'failed';
 export class SessionService {
   private readonly http = inject(HttpClient);
   private readonly router = inject(Router);
+  private readonly invitation = inject(InvitationToken);
   private readonly token = signal<string | null>(null);
   private readonly profile = signal<UserProfile | null>(null);
   private inflight: Promise<boolean> | null = null;
+  private restoring: Promise<void> | null = null;
 
   readonly accessToken = this.token.asReadonly();
   readonly user = this.profile.asReadonly();
   readonly authenticated = computed(() => this.token() !== null);
 
   /** At start-up: asks for a new access token with the cookie, and loads the account if it works. */
-  async restore(): Promise<void> {
+  restore(): Promise<void> {
+    this.restoring = this.runRestore();
+    return this.restoring;
+  }
+
+  /**
+   * Resolves once the start-up recovery has finished, so a page that must know whether there is a
+   * session (the invitation link, which is public) does not decide before the cookie answered.
+   * Where no recovery ever ran, it resolves at once.
+   */
+  async whenKnown(): Promise<void> {
+    await this.restoring;
+  }
+
+  private async runRestore(): Promise<void> {
     try {
       if (await this.refresh()) {
         await this.loadProfile();
@@ -61,15 +78,35 @@ export class SessionService {
     }
   }
 
-  /** Closes the session on the server (best effort), forgets it here and goes to the login page. */
-  async logout(): Promise<void> {
+  /**
+   * Closes the session on the server (best effort), forgets it here and goes to the login page
+   * (or to `to`, for a page that wants the user back after signing in with another account).
+   * The token of an invitation link held in memory goes with the session, unless the caller keeps it.
+   */
+  async logout(
+    to: string | UrlTree = '/login',
+    options: { keepInvitationToken?: boolean } = {},
+  ): Promise<void> {
+    if (!options.keepInvitationToken) this.invitation.forget();
     try {
       await firstValueFrom(this.http.post<void>('/api/v1/auth/logout', {}));
     } catch {
       // The cookie may already be gone or the server unreachable: the local session ends anyway.
     }
     this.clearLocal();
-    await this.router.navigateByUrl('/login');
+    await this.router.navigateByUrl(to);
+  }
+
+  /** The server already ended the session (a password change revokes it): only forget it here and go to `to`. */
+  async endLocal(to: string | UrlTree): Promise<void> {
+    this.invitation.forget();
+    this.clearLocal();
+    await this.router.navigateByUrl(to);
+  }
+
+  /** The account changed in this tab (a new display name): the menu of the shell follows without a reload. */
+  setProfile(profile: UserProfile): void {
+    this.profile.set(profile);
   }
 
   /**
@@ -114,7 +151,9 @@ export class SessionService {
     if (this.token() === null) {
       return;
     }
-    const here = this.router.url;
+    // Never the fragment: it may hold a token (`/invitations/accept#token=…`) that must not reach the address.
+    const here = this.router.url.split('#')[0];
+    this.invitation.forget();
     this.clearLocal();
     void this.router.navigate(['/login'], {
       queryParams: here && here !== '/' ? { returnUrl: here } : {},

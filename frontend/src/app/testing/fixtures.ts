@@ -1,6 +1,7 @@
 /** Bodies of the API as the pages receive them, for the component tests. */
 
-const NOW = Date.now();
+/** The instant the fixtures are dated from. A test that checks a relative time in seconds freezes `Date` on it. */
+export const NOW = Date.now();
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
 
 export const monitor = (changes: Record<string, unknown> = {}) => ({
@@ -151,5 +152,48 @@ export const delivery = (changes: Record<string, unknown> = {}) => ({
   lastError: null,
   createdAt: ago(300),
   sentAt: ago(298),
+  ...changes,
+});
+
+/** A member as `GET …/members` gives it. Ana Ruiz (`u1`) is the signed-in user in the harness. */
+export const member = (changes: Record<string, unknown> = {}) => ({
+  userId: 'u1',
+  displayName: 'Ana Ruiz',
+  email: 'ana@example.com',
+  role: 'OWNER',
+  joinedAt: '2026-11-02T10:00:00Z',
+  version: 0,
+  ...changes,
+});
+
+/** The four people most of the tests of members use: an owner (the user), an admin, a member and a viewer. */
+export const MEMBERS = [
+  member(),
+  member({ userId: 'u2', displayName: 'Luis Vega', email: 'luis@example.com', role: 'ADMIN', version: 1 }),
+  member({ userId: 'u3', displayName: 'Marta Soto', email: 'marta@example.com', role: 'MEMBER', version: 2 }),
+  member({ userId: 'u4', displayName: 'Iker Pons', email: 'iker@example.com', role: 'VIEWER', version: 3 }),
+];
+
+export const invitation = (changes: Record<string, unknown> = {}) => ({
+  id: 'inv1',
+  organizationId: 'o1',
+  email: 'nora@example.com',
+  role: 'VIEWER',
+  status: 'PENDING',
+  invitedBy: 'u1',
+  createdAt: '2026-12-10T10:00:00Z',
+  expiresAt: '2026-12-17T10:00:00Z',
+  ...changes,
+});
+
+/** An entry of the audit log. */
+export const auditEntry = (changes: Record<string, unknown> = {}) => ({
+  id: 'e1',
+  occurredAt: '2026-12-12T10:06:00Z',
+  action: 'member.role_changed',
+  actor: { id: 'u1', displayName: 'Ana Ruiz' },
+  target: { type: 'member', id: 'u3' },
+  details: { from: 'MEMBER', to: 'ADMIN' },
+  requestId: '5c0e8f3a-0000-4000-8000-000000000001',
   ...changes,
 });

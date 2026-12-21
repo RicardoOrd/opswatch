@@ -2,6 +2,10 @@
   <h1 class="form-title">Sign in</h1>
   <p class="form-lede">Use the email you registered with.</p>
 
+  @if (passwordChanged) {
+    <p class="notice" role="status">Your password was changed. Sign in with the new one.</p>
+  }
+
   @if (resend() === 'sent') {
     <p class="notice" role="status">
       If this account needs verification, we have sent a new link. Open it, then sign in.

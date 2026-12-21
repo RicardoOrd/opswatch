@@ -7,6 +7,7 @@ describe('safeReturnUrl', () => {
     '/orgs/123/incidents',
     '/orgs/1/projects/2/monitors?page=2&q=api',
     '/account#section',
+    '/invitations/accept',
   ])('keeps the internal path %s', (url) => {
     expect(safeReturnUrl(url)).toBe(url);
   });

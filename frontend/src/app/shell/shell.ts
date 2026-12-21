@@ -110,6 +110,10 @@ export class Shell implements OnDestroy {
     const channels: readonly NavItem[] = can(this.activeOrg()?.myRole, 'CHANNEL_READ')
       ? [{ label: 'Notification channels', link: ['/orgs', orgId, 'channels'] }]
       : [];
+    // The audit log is for owners and admins, like the channels above: no tab for the others.
+    const audit: readonly NavItem[] = can(this.activeOrg()?.myRole, 'AUDIT_READ')
+      ? [{ label: 'Audit log', link: ['/orgs', orgId, 'audit-log'] }]
+      : [];
     return [
       {
         label: 'Monitors',
@@ -118,7 +122,7 @@ export class Shell implements OnDestroy {
       { label: 'Incidents', link: ['/orgs', orgId, 'incidents'] },
       ...channels,
       { label: 'Members', link: ['/orgs', orgId, 'members'] },
-      { label: 'Audit log', link: ['/orgs', orgId, 'audit-log'] },
+      ...audit,
     ];
   });
 
