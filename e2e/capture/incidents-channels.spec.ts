@@ -269,8 +269,9 @@ test.describe('gallery of the notification channels', () => {
 
     await type.getByText('Webhook', { exact: true }).click();
     await page.getByLabel('Name', { exact: true }).fill('Incident bridge');
-    await page.getByLabel('URL', { exact: true }).fill('http://hooks.example.com/opswatch');
+    await page.getByLabel('URL', { exact: true }).fill('https://localhost:8443/hook');
     await page.getByRole('button', { name: 'Create channel', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'target-not-allowed' })).toBeVisible();
     await expect(page.getByLabel('URL', { exact: true })).toHaveAttribute('aria-invalid', 'true');
     await shot(page, diagnostics, testInfo, 'channel-new-webhook-rejected');
 
