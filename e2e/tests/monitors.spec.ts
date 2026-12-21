@@ -62,7 +62,9 @@ flow.describe('monitors', () => {
     const checks = page.getByRole('table', { name: 'Recent checks', exact: true }).getByRole('row');
     await expect.poll(() => checks.count(), { timeout: CHECK_TIMEOUT, intervals: [1000] }).toBeGreaterThan(1);
     await expect(page.getByText('No checks yet.')).toBeHidden();
-    await expect(page.getByRole('img', { name: /^Response time of the latest/ })).toBeVisible();
+    // The chart needs two checks that got an answer: the second one comes one interval (30 s) after the first
+    await expect.poll(() => checks.count(), { timeout: CHECK_TIMEOUT, intervals: [1000] }).toBeGreaterThan(2);
+    await expect(page.getByRole('img', { name: /^Response time of the latest/ })).toBeVisible({ timeout: 40_000 });
 
     // And the list shows the same monitor with the answer of the target
     await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Monitors' }).click();
@@ -118,7 +120,10 @@ flow.describe('monitors', () => {
     await expect(heading(page, 'New monitor')).toBeVisible();
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByLabel('URL', { exact: true }).fill(`${TARGET_URL}/ok`);
-    await page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'HEAD', exact: true }).check();
+    // The radio itself is visually hidden: the user clicks its label
+    const method = page.getByRole('group', { name: 'Method' });
+    await method.getByText('HEAD', { exact: true }).click();
+    await expect(method.getByRole('radio', { name: 'HEAD', exact: true })).toBeChecked();
     await page.getByRole('button', { name: 'Add header', exact: true }).click();
     await page.getByLabel('Header 1 name', { exact: true }).fill('X-E2E');
     await page.getByLabel('Header 1 value', { exact: true }).fill('first-value');

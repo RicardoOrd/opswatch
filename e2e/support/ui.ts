@@ -22,6 +22,9 @@ export async function signIn(page: Page, account: Pick<Account, 'email' | 'passw
 /** The shell with a session: the account menu is there. */
 export async function expectSignedIn(page: Page): Promise<void> {
   await expect(page.getByRole('banner').getByRole('button', { name: /account menu$/i })).toBeVisible();
+  // Loaded for good: a `page.goto` that cancels a load in progress makes WebKit log the module script as failed, an
+  // error that the diagnostics of the test would blame on the application
+  await page.waitForLoadState('networkidle');
 }
 
 export async function openAccountMenu(page: Page): Promise<void> {
