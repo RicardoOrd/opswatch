@@ -236,6 +236,23 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <!-- /actuator/info da la versión del pom (OW-056). Solo artifact y version: ni el grupo, ni el nombre, ni la
+                         hora de build, que con el outputTimestamp fijo del parent siempre sería la misma (1980) -->
+                    <execution>
+                        <id>build-info</id>
+                        <goals>
+                            <goal>build-info</goal>
+                        </goals>
+                        <configuration>
+                            <excludeInfoProperties>
+                                <infoProperty>group</infoProperty>
+                                <infoProperty>name</infoProperty>
+                                <infoProperty>time</infoProperty>
+                            </excludeInfoProperties>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
 
             <!-- Warnings del compilador tratados como errores desde el primer commit. Sin "serial": las excepciones

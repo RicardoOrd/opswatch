@@ -1,0 +1,74 @@
+# Caddy, el único servicio que publica puertos (80 y 443): TLS, HSTS y el reparto entre staging y producción. Un proyecto
+# aparte de los entornos, porque atiende a los dos (docs/devops/docker.md#producción).
+#
+# En el servidor, install.sh lo deja en /opt/opswatch/caddy/. Se levanta después de los entornos, que crean las redes
+# edge a las que se une:
+#
+#   cd /opt/opswatch/caddy
+#   docker compose --env-file caddy.env up -d --wait
+name: opswatch-caddy
+
+services:
+  caddy:
+    # Fijada por el digest del índice multiplataforma. Dependabot la actualiza
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEPLOY_PROD_DOMAIN: ${DEPLOY_PROD_DOMAIN:?}
+      DEPLOY_STAGING_DOMAIN: ${DEPLOY_STAGING_DOMAIN:?}
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificados y cuenta ACME: perderlos obliga a pedirlos de nuevo, con los límites de Let's Encrypt
+      - caddy-data:/data
+      - caddy-config:/config
+    secrets:
+      - staging-key
+    networks:
+      # Las IP son las del contrato: la aplicación de cada entorno solo acepta X-Forwarded-For de ella
+      # (SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES en deploy/env/<entorno>.env)
+      prod-edge:
+        ipv4_address: 172.30.61.2
+      staging-edge:
+        ipv4_address: 172.30.62.2
+    healthcheck:
+      # La API de administración escucha solo dentro del contenedor
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Escuchar en 80 y 443
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+networks:
+  prod-edge:
+    name: opswatch-prod-edge
+    external: true
+  staging-edge:
+    name: opswatch-staging-edge
+    external: true
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  staging-key:
+    file: ${CADDY_STAGING_KEY_FILE:?}

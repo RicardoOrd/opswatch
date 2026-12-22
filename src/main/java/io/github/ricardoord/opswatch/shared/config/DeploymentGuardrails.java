@@ -3,7 +3,10 @@ package io.github.ricardoord.opswatch.shared.config;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
@@ -24,6 +27,7 @@ public class DeploymentGuardrails implements SmartInitializingSingleton {
     static final String DEPLOYED = "deployed";
     static final String PRODUCTION = "production";
     static final int MIN_BCRYPT_STRENGTH = 12;
+    static final String STARTTLS_REQUIRED = "mail.smtp.starttls.required";
 
     private final Environment environment;
 
@@ -121,7 +125,24 @@ public class DeploymentGuardrails implements SmartInitializingSingleton {
             if (StringUtils.hasText(environment.getProperty("opswatch.egress.allowed-private-cidrs"))) {
                 violations.add("opswatch.egress.allowed-private-cidrs must be empty in production");
             }
+            // Credentials and emails would cross the network in the clear if the server did not offer STARTTLS. Not in
+            // staging: the ZAP scan sends to Mailpit, which has no TLS
+            if (!smtpRequiresStartTls()) {
+                violations.add("spring.mail.properties.[" + STARTTLS_REQUIRED + "] must be true in production");
+            }
         }
         return violations;
+    }
+
+    /**
+     * Binds the map as {@code MailProperties} does: the key has dots, which the bracket syntax of a YAML file
+     * ({@code "[mail.smtp.starttls.required]"}) and an environment variable write differently, and
+     * {@code Environment.getProperty} with the dotted name would find only one of them.
+     */
+    private boolean smtpRequiresStartTls() {
+        Map<String, String> properties = Binder.get(environment)
+                .bind("spring.mail.properties", Bindable.mapOf(String.class, String.class))
+                .orElseGet(Map::of);
+        return Boolean.parseBoolean(properties.get(STARTTLS_REQUIRED));
     }
 }

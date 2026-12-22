@@ -1,0 +1,37 @@
+# SMTP de pruebas con STARTTLS obligatorio y autenticación, como el de Resend (deploy/test/run.sh). Se une a las redes
+# edge de los dos entornos, que ya existen cuando se levanta.
+name: opswatch-test
+
+services:
+  mailpit:
+    # El mismo digest que docker-compose.yml
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    environment:
+      MP_SMTP_TLS_CERT: /certs/tls.crt
+      MP_SMTP_TLS_KEY: /certs/tls.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      # usuario:contraseña. La contraseña es la de spring.mail.password de esta ejecución
+      MP_SMTP_AUTH: resend:${TEST_SMTP_PASSWORD:?}
+    volumes:
+      - ${TEST_CERTS_DIR:?}:/certs:ro
+    ports:
+      # La interfaz web y su API, para que los checks lean los emails
+      - "127.0.0.1:18025:8025"
+    networks:
+      - prod-edge
+      - staging-edge
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_interval: 1s
+      start_period: 10s
+
+networks:
+  prod-edge:
+    name: opswatch-prod-edge
+    external: true
+  staging-edge:
+    name: opswatch-staging-edge
+    external: true

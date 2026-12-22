@@ -14,8 +14,13 @@ services:
       # staging no importa .env como local: la base de datos llega por entorno
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-opswatch}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
-      # Mailpit sin STARTTLS ni usuario (el Spring Boot por defecto no los pide). SPRING_MAIL_HOST ya viene del base
+      # Mailpit sin STARTTLS ni usuario. SPRING_MAIL_HOST ya viene del base. application-deployed.yml pide auth y
+      # STARTTLS obligatorio (OW-056): aquí se apagan. SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH enlaza con la clave
+      # mail.smtp.auth del mapa spring.mail.properties, y los timeouts de application.yml siguen valiendo
       SPRING_MAIL_PORT: "1025"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "false"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "false"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_REQUIRED: "false"
       OPSWATCH_MAIL_FROM: OpsWatch <alerts@opswatch.test>
       # DeploymentGuardrails: issuer https y proxies en CIDR. Nadie resuelve el dominio .invalid: solo es el valor
       # del claim iss, que firma y comprueba la propia aplicación

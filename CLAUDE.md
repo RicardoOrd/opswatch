@@ -103,7 +103,10 @@ Estrategia general: [docs/testing/testing-strategy.md](docs/testing/testing-stra
 - **`@Parameter` de cabecera o de cookie.** Necesita `schema`. Sin él la especificación no es válida y ZAP no la importa entera (importaba 3 URLs de 42 rutas); el job de ZAP falla si importa menos URLs que rutas.
 - **CodeQL no modela `JdbcClient`** (Spring 6.1 en adelante). El modelo propio de `.github/codeql/extensions/opswatch-java-models/` hace que `JdbcClient.sql(String)` cuente como destino de una inyección SQL: no lo borres ni lo muevas, o `java/sql-injection` dejará de ver el SQL del repositorio sin avisar. Detalle: [CI/CD](docs/devops/ci-cd.md#otros-workflows).
 
+- **`deploy/` no se prueba en Docker Desktop.** Los secretos son `0400` del UID 10001, y en un montaje de Windows no hay dueños ni modos. `deploy/test/run.sh` corre en el runner (`deploy-check`) o, en local, dentro de un contenedor Linux privilegiado con su propio Docker (`docker:dind`) y el repo **copiado**, no montado.
+- **Token en la URL y registro de Caddy.** La baja de un clic lleva `?token=` (RFC 8058). El `log` del `Caddyfile` borra ese parámetro: uno nuevo que sirva para actuar tiene que añadirse ahí.
 - **Emails.** `spring.mail.host` y `opswatch.mail.from` son obligatorias en todo perfil (`shared.mail`).
+  - `staging` y `production` exigen STARTTLS y autenticación (`application-deployed.yml`). `Environment.getProperty` no encuentra las claves escritas con corchetes en el YAML (`"[mail.smtp.starttls.required]"`): se leen con `Binder`.
   - JavaMail pone el nombre de la máquina en el `EHLO` y en el `Message-ID`, y en Windows resolverlo tarda segundos por email. Los perfiles `local` y `test` lo evitan con `mail.smtp.localhost` y `mail.from` en `spring.mail.properties`.
   - Un `JavaMailSender` montado a mano en un test necesita lo mismo.
 - **Listeners que envían emails** (`@ApplicationModuleListener`) llevan `@Transactional(propagation = NOT_SUPPORTED)`: el SMTP no debe retener una conexión de la base. Si el envío falla, relanzan la excepción y el reintento de publicaciones se encarga.

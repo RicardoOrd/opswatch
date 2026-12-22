@@ -1,0 +1,77 @@
+# Comprobación del paquete de despliegue (OW-056, docs/devops/ci-cd.md#otros-workflows): shellcheck sobre los scripts de
+# deploy/ y la pila de staging y producción levantada en el runner, detrás de Caddy, con las comprobaciones de
+# deploy/test/checks. Sin secretos del repositorio: los de la prueba se generan en la ejecución. No es un check
+# obligatorio de main todavía: solo corre cuando cambia lo que despliega.
+name: deploy-check
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'Dockerfile'
+      - 'src/main/resources/application*.yml'
+      - 'src/main/java/io/github/ricardoord/opswatch/shared/config/DeploymentGuardrails.java'
+      - '.github/workflows/deploy-check.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'deploy/**'
+      - 'Dockerfile'
+      - 'src/main/resources/application*.yml'
+      - 'src/main/java/io/github/ricardoord/opswatch/shared/config/DeploymentGuardrails.java'
+      - '.github/workflows/deploy-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck viene en la imagen del runner. -x sigue los `source` de las pruebas (lib.sh)
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          find deploy -name '*.sh' -print0 | xargs -0 shellcheck -x
+
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # La imagen se construye aparte y run.sh la recibe hecha. Lee la caché de ci.yml (el mismo Dockerfile) y no guarda
+      # otra: sería la misma dos veces, en los 10 GB que comparten todos los workflows
+      - name: Imagen de la aplicación
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: opswatch:deploy-check
+          cache-from: type=gha
+      # Como root: los secretos son 0400 del UID 10001 y los puertos 80 y 443 son de Caddy. -E conserva la imagen y el
+      # directorio de salida
+      - name: Pila de staging y producción
+        env:
+          OPSWATCH_IMAGE: opswatch:deploy-check
+          DEPLOY_TEST_OUT: ${{ runner.temp }}/deploy-check-out
+        run: sudo -E bash deploy/test/run.sh
+      # run.sh copia aquí la salida de cada check y los logs de los servicios solo si algo falló
+      - name: Salida de las pruebas
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-check-out
+          path: ${{ runner.temp }}/deploy-check-out
+          if-no-files-found: warn

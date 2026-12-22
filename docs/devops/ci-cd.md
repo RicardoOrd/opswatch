@@ -1,6 +1,6 @@
 # CI/CD
 
-Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); despliegue en diseño (Fase 6) · Última revisión: 2026-12-18
+Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); comprobación del paquete de despliegue implementada (OW-056); el resto del despliegue, en diseño (Fase 6) · Última revisión: 2026-12-21
 
 ## Estrategia de ramas
 
@@ -111,7 +111,15 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 | [`codeql.yml`](../../.github/workflows/codeql.yml): CodeQL | `analyze` | PR, push a `main` y los lunes a las 05:30 UTC | Sí (el check `CodeQL` de code scanning) | 5 (OW-042) |
 | [`api-contract.yml`](../../.github/workflows/api-contract.yml): comparación del OpenAPI | `openapi-diff` | PR (también al poner o quitar etiquetas) | Sí | 5 (OW-042) |
 | [`zap.yml`](../../.github/workflows/zap.yml): API scan de ZAP | `zap` | Push a `main`, los lunes a las 05:17 UTC y a mano | No: no corre en los PR | 5 (OW-042) |
+| [`deploy-check.yml`](../../.github/workflows/deploy-check.yml): paquete de despliegue | `shellcheck` y `stack` | PR y push a `main` que cambian `deploy/**`, el `Dockerfile`, `application*.yml`, `DeploymentGuardrails.java` o el propio workflow | No, de momento | 6 (OW-056) |
 | Release (`release.yml`) | — | Tag `v*` | — | 6 |
+
+**`deploy-check`** (`contents: read`, sin secretos del repositorio). Son dos jobs que corren a la vez:
+
+- `shellcheck`: `shellcheck -x` sobre todos los `deploy/**/*.sh`, con los de `deploy/test`.
+- `stack`: construye la imagen con `docker/build-push-action` (lee la caché de `ci` y no guarda otra) y la pasa a `deploy/test/run.sh` ya hecha. `run.sh` instala `deploy/` como en un servidor, levanta staging y producción detrás de Caddy con certificado interno y un Mailpit con STARTTLS y autenticación, y ejecuta los checks de `deploy/test/checks/` a la vez. Si algo falla, sube como artefacto (`deploy-check-out`) la salida de cada check y los logs de los servicios. Detalle: [Docker, prueba en un runner](docker.md#prueba-en-un-runner).
+
+Los checks de hoy son `secrets.sh`, `proxy.sh` y `mail.sh`. Los de OW-057 a OW-059 (`egress.sh`, `backup.sh`, `gate.sh`…) son ficheros nuevos en esa carpeta. `run.sh` usa `sudo`: los secretos son `0400` del UID 10001 y Caddy escucha en el 80 y el 443.
 
 **CodeQL** (`security-events: write` solo en `analyze`; `contents: read` en el resto):
 

@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el frontend de la v1.0.0 — V1 desplegada**, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. Sigue la Fase 6 (despliegue y CD), cuyas issues se crean al refinarla ([v1.0.0](#v100--v1-desplegada)). La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el despliegue de la v1.0.0 — V1 desplegada**, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 a OW-060. Antes fue el frontend, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -60,7 +60,7 @@ Cada fase del roadmap es un milestone. Cerrar un milestone de versión = publica
 | v0.3.0 — Motor de monitoreo | OW-024 a OW-030 | Checks reales, historial, uptime y métricas, sin duplicados con varias instancias |
 | v0.4.0 — Incidentes y notificaciones | OW-032, OW-033, OW-035, OW-036, OW-043 | Una caída = un incidente, un aviso de apertura y uno de resolución |
 | v0.5.0 — Endurecimiento de seguridad | OW-037 a OW-042 y OW-046 a OW-050 | Riesgos aceptados de forma temporal cerrados |
-| v1.0.0 — V1 desplegada | OW-051 a OW-055 (frontend); las del despliegue, al refinar la Fase 6 | V1 con interfaz web, pública, recuperable y con CD |
+| v1.0.0 — V1 desplegada | OW-051 a OW-055 (frontend) y OW-056 a OW-060 (despliegue) | V1 con interfaz web, pública, recuperable y con CD |
 
 La descripción de cada milestone en GitHub repite su objetivo y criterio de cierre del [roadmap](roadmap.md#milestones).
 
@@ -1567,7 +1567,7 @@ Huecos y contradicciones corregidos:
 
 ## v1.0.0 — V1 desplegada
 
-El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051: hecha en #170. Las issues del despliegue (Fase 6) se crean al refinarla, después de decidir el hosting y el proveedor de email.
+El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051: hecha en #170. Después va el despliegue, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 → OW-057 y OW-058 → OW-059 → OW-060. Solo OW-060 necesita el servidor; el resto se prueba en un runner de GitHub. El email sale por Resend (decidido el 2026-12-21) y el hosting sigue abierto.
 
 ### OW-051 · Base del frontend: Angular en el jar, cadena de seguridad y CSP con nonce
 `architecture` `security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
@@ -1715,6 +1715,113 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Security considerations:** token de la invitación en el fragmento (nunca llega al servidor ni al `Referer`) y aceptación solo con la cuenta invitada, que el servidor comprueba. Los nombres y los `details` del audit log son datos de la API: se muestran por interpolación, sin `innerHTML`.
 - **Dependencies:** OW-054 y la API de OW-038, OW-040 y OW-045.
 - **Definition of Done:** el README mueve a Implemented la interfaz completa; el registro de la F5 en el plan; la galería revisada por Ricardo. Después sigue la Fase 6 (despliegue), cuyas issues se crean al refinarla.
+
+### OW-056 · Paquete de despliegue: Compose de producción, Caddy, secretos y versión
+`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
+
+- **Context:** F1 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El hosting se elige más adelante, así que la pila de producción se construye y se prueba en un runner de GitHub: es un Linux con systemd e `iptables` reales, lo que Docker Desktop no da.
+- **Objective:** todo lo que hace falta para levantar `staging` y `production` en un servidor Linux con Docker, probado en CI antes de tener servidor.
+- **Tasks:**
+  - [x] `build-info` en el `pom.xml`: `/actuator/info` da la versión, sin romper el jar reproducible.
+  - [x] SMTP con autenticación y STARTTLS obligatorios en `application-deployed.yml`; `compose.zap.yml` los apaga para Mailpit. **Añadido:** `DeploymentGuardrails` impide arrancar `production` sin STARTTLS obligatorio.
+  - [x] `deploy/compose.yml`, un proyecto por entorno: imagen por digest, redes `edge` y `data`, IP fija de Caddy, `dns:` explícito, límites de recursos y rotación de logs.
+  - [x] `deploy/caddy/`: TLS, HSTS, `/actuator/health/readiness` como única ruta de management y staging cerrado con una clave. El registro de accesos no guarda ni esa clave ni el token de la baja de un clic, que viaja en la URL.
+  - [x] `gen-secrets.sh` (genera los secretos de un entorno en el servidor y nunca sobrescribe) e `install.sh` (idempotente).
+  - [x] `deploy/test/run.sh` y el workflow `deploy-check`, con `shellcheck` y las comprobaciones de secretos, de proxy y, añadida, de correo (STARTTLS y autenticación).
+  - [x] ADR-015 (Compose, Caddy, SSH con comando forzado y copias con age y R2).
+- **Acceptance Criteria:**
+  - `deploy-check` levanta los dos entornos a la vez detrás de Caddy y los dos quedan listos;
+  - con un `X-Forwarded-For` falso, el límite de login sigue contando la IP real;
+  - ningún secreto aparece en `docker inspect` ni en el entorno del proceso, y sus ficheros son `0400` del UID 10001;
+  - `/actuator/info` y `/actuator/prometheus` no responden a través de Caddy;
+  - con el perfil `staging` o `production`, un SMTP sin STARTTLS no recibe ningún email.
+- **Testing:**
+  - Integración: la versión en `/actuator/info` y el STARTTLS obligatorio.
+  - `deploy/test/checks/secrets.sh`, `proxy.sh` y `mail.sh` en `deploy-check`, cada una probada también en rojo rompiendo lo que vigila; el escaneo de ZAP sobre la rama.
+- **Security considerations:** T-08 (permisos de la clave JWT en el host). Las claves de cada entorno se generan en el servidor y nunca se copian de `secrets/`. PostgreSQL queda en una red `internal`.
+- **Dependencies:** OW-055.
+- **Definition of Done:** `docker.md`, `environments.md`, `ci-cd.md` y `versioning.md` al día.
+
+### OW-057 · Firewall de salida (capa 6 de SSRF)
+`security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F2 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). Es la única capa de la [protección SSRF](../security/ssrf-protection.md#capa-6-red-infraestructura) que falta. Si las demás fallaran por un bug, la red debe seguir impidiendo lo peor.
+- **Objective:** desde los contenedores de la aplicación no se alcanza la metadata, las redes privadas ni el propio host, aunque se salte la aplicación.
+- **Tasks:**
+  - [ ] `egress-firewall.sh`, idempotente: reglas en `DOCKER-USER` para el tráfico reenviado y en `INPUT` para el que va al host.
+  - [ ] Unidad systemd ligada a `docker.service`, para que las reglas vuelvan tras un reinicio.
+  - [ ] `deploy/test/checks/egress.sh` en `deploy-check`.
+- **Acceptance Criteria:**
+  - desde el contenedor de la aplicación no responden `169.254.169.254`, el gateway de su red ni un contenedor de otra red;
+  - sí responden internet, PostgreSQL y el DNS;
+  - lo mismo después de reiniciar Docker.
+- **Testing:** `egress.sh` comprueba antes de aplicar las reglas que la metadata del runner responde: sin eso, la prueba pasaría aunque las reglas no hicieran nada.
+- **Security considerations:** T-20. Límite aceptado: OpsWatch no puede vigilar sitios de su propio servidor, porque tras el DNAT el destino es una dirección privada.
+- **Dependencies:** OW-056.
+- **Definition of Done:** `ssrf-protection.md`, T-20 en el threat model y R-05 en el registro de riesgos al día.
+
+### OW-058 · Copias de seguridad cifradas y restauración probada
+`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F2 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El [diseño de la base de datos](../database/database-design.md#12-copias-de-seguridad-fase-6) pide una copia diaria cifrada fuera del servidor, 7 diarias y 4 semanales, y una restauración probada.
+- **Objective:** poder recuperar la base en otra máquina, y enterarse si una copia deja de hacerse o de servir.
+- **Tasks:**
+  - [ ] `backup.sh`: `pg_dump`, cifrado con age para dos destinatarios (el servidor y Ricardo) y subida con rclone.
+  - [ ] `restore.sh` y `restore-check.sh`: la segunda restaura la última copia en una base desechable y comprueba el historial de Flyway y los recuentos.
+  - [ ] Timers de systemd: copia diaria, prueba de restauración semanal y disco por encima del 80 %, con aviso a un vigilante externo.
+  - [ ] `deploy/test/checks/backup.sh` en `deploy-check`, con un remoto local en lugar de R2.
+- **Acceptance Criteria:**
+  - el ciclo copia, subida, descarga y restauración devuelve los mismos datos;
+  - el objeto subido no se abre sin una de las dos claves;
+  - una copia cortada hace fallar la prueba de restauración y avisa;
+  - la retención conserva 7 diarias y 4 semanales.
+- **Testing:** `backup.sh` en `deploy-check`. La restauración desde R2 en otra máquina se prueba en OW-060.
+- **Security considerations:** la copia lleva datos personales y headers cifrados. El token de R2 solo alcanza su bucket. Sin las claves de cifrado, una copia no sirve entera: el paquete de secretos se guarda cifrado fuera del servidor.
+- **Dependencies:** OW-056.
+- **Definition of Done:** `database-design.md`, `docker.md` y R-17 en el registro de riesgos al día.
+
+### OW-059 · CD: release por tag, smoke tests y rollback
+`devops` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
+
+- **Context:** F3 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). La imagen se promociona y no se reconstruye: la etapa de ejecución corre `apk upgrade`, y un build nuevo en el tag daría una imagen distinta de la que pasó las pruebas.
+- **Objective:** un tag `vX.Y.Z` llega a producción sin más paso manual que la aprobación, y un despliegue malo vuelve solo a la versión anterior.
+- **Tasks:**
+  - [ ] `gate` (comando forzado de la clave SSH, una por entorno) y `deploy.sh`: copia previa en producción, espera a que la versión nueva quede lista, comprobación de la versión y vuelta atrás.
+  - [ ] `release.yml`: exige `ci` en verde para el commit del tag, pone `X.Y.Z` y `X.Y` sobre el mismo digest, genera el SBOM CycloneDX, despliega en staging y, tras la aprobación, en producción.
+  - [ ] `workflow_dispatch` para desplegar un `sha-<7>` de `main` solo en staging.
+  - [ ] `e2e/smoke/`: interfaz, login, lectura de una organización, cabeceras y rutas de management cerradas.
+- **Acceptance Criteria:**
+  - una versión que no arranca deja en marcha la anterior y el workflow en rojo;
+  - si falla la copia previa, o si `deploy/` instalado no coincide con el del tag, no cambia nada;
+  - la clave SSH no da shell, ni reenvía puertos, ni sirve para el otro entorno;
+  - la v0.5.0 arranca con la base de la v1.0.0, y también con una migración futura en el historial de Flyway.
+- **Testing:** `gate.sh` y `deploy.sh` en `deploy-check`; el smoke contra la pila del runner.
+- **Security considerations:** el pipeline no puede cambiar Compose, Caddy ni los scripts del servidor. Los secretos de la aplicación nunca pasan por GitHub.
+- **Dependencies:** OW-056 y OW-058.
+- **Definition of Done:** `ci-cd.md` y `versioning.md` describen el pipeline real.
+
+### OW-060 · Servidor, dominio, email y runbook
+`devops` `documentation` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
+
+- **Context:** F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). Necesita el hosting, que Ricardo elige antes de esta issue ([decisiones abiertas](../architecture/open-decisions.md)).
+- **Objective:** `staging` y `production` en marcha en `opswatch-staging.kovasoftware.dev` y `opswatch.kovasoftware.dev`, con email real, copias y vigilancia externa.
+- **Tasks:**
+  - [ ] ADR-016 (hosting) y alta del servidor: SSH solo con clave, actualizaciones automáticas y puertos 22, 80 y 443.
+  - [ ] DNS sin proxy y Resend con SPF, DKIM y DMARC, con un cupo propio.
+  - [ ] Bucket y token de R2; paquete de secretos cifrado fuera del servidor.
+  - [ ] Environments de GitHub, revisor de `production` y ruleset de los tags `v*`.
+  - [ ] Monitor externo de la URL pública y avisos de copia, restauración y disco.
+  - [ ] `docs/devops/runbook.md`: alta, despliegue, rollback, restauración, rotación de claves e incidentes.
+- **Acceptance Criteria:**
+  - los controles de `egress.sh`, repetidos en el servidor, pasan;
+  - una copia de R2 se restaura en otra máquina;
+  - el rollback funciona en staging;
+  - calificación A en un test público de TLS;
+  - un email de verificación llega a Gmail con SPF, DKIM y DMARC en `pass`.
+- **Testing:** manual, con el resultado anotado en el registro del plan, y el recorrido de la demo desde un iPhone.
+- **Security considerations:** T-08 y T-20 se cierran aquí, sobre el servidor real. El repositorio es público: ni IP, ni usuarios, ni rutas de otros servicios en la documentación.
+- **Dependencies:** OW-057, OW-058 y OW-059.
+- **Definition of Done:** README con la URL de la demo; threat model y registro de riesgos al día. La release v1.0.0 va en su propia issue.
 
 ### Candidatos para después de la 1.0.0, sin issue
 
