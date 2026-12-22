@@ -48,6 +48,9 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+          # Solo la lee. Este job acaba antes que `build` y, si la guardara, dejaría una caché sin los plugins de test: con
+          # la clave ya ocupada nadie la completa, y cada job los volvería a pedir a Maven Central (429)
+          cache-read-only: true
       # Sin input extra: la CLI recoge sola los model packs de .github/codeql/extensions (ahí, el modelo de JdbcClient,
       # que CodeQL 2.27.7 no trae y sin el cual java/sql-injection no ve las consultas armadas con JdbcClient.sql)
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
