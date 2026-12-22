@@ -437,3 +437,4 @@
         </profile>
     </profiles>
 </project>
+<!-- Temporal: cambia la clave de la caché de Maven para probar quién la guarda -->
