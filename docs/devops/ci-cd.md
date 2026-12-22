@@ -78,6 +78,7 @@ Decisiones:
 | `persist-credentials: false` en los checkouts | El token no queda en `.git/config`, al alcance de los pasos siguientes |
 | Permisos por job, `contents: read` por defecto | Cada job tiene solo lo que usa |
 | `cancel-in-progress` solo en los PR | En un PR, un push nuevo cancela la ejecución anterior. En `main` no se cancela: cada merge publica su imagen |
+| Solo `build` guarda la caché de Maven; `e2e` y CodeQL la leen (`cache-read-only`) | La guarda el primer job que termina, y nadie la completa después. CodeQL solo compila y acababa antes: la dejaba sin Surefire, cada job lo volvía a pedir a Maven Central y a veces caía con un `429` |
 | Comentarios de gitleaks desactivados | Pedirían `pull-requests: write`. El resultado se ve en el check |
 | Etiquetas OCI `source` y `revision` | Enlazan el paquete de GHCR con el repositorio y con el commit |
 | Los jobs no tienen `name:` | El id del job es el nombre del check obligatorio. Cambiarlo rompería la protección de `main` |

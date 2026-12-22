@@ -27,6 +27,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          # Este job es el único que guarda la caché de Maven: `verify` baja todos los plugins. e2e y CodeQL solo la leen
           cache: maven
       # Solo para npm audit y la caché de ~/.npm: el Node que ejecuta el build es el que instala frontend-maven-plugin
       # (mismo número, fijado en frontend/.node-version), y su npm ci reutiliza esta caché
@@ -77,6 +78,8 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+          # Solo la lee: la guarda `build`, que baja más plugins que este `package`
+          cache-read-only: true
       # El Node del sistema corre Playwright y `ng serve`; el del build del jar lo instala frontend-maven-plugin
       # (frontend/.node-version y e2e/.node-version llevan el mismo número)
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
