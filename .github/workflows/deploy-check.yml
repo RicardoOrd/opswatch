@@ -60,13 +60,13 @@ jobs:
           load: true
           tags: opswatch:deploy-check
           cache-from: type=gha
-      # Como root: los secretos son 0400 del UID 10001 y los puertos 80 y 443 son de Caddy. -E conserva la imagen y el
-      # directorio de salida
+      # Como root: los secretos son 0400 del UID 10001 y los puertos 80 y 443 son de Caddy. Las variables van por `env`: el
+      # sudo del runner ignora -E
       - name: Pila de staging y producción
         env:
           OPSWATCH_IMAGE: opswatch:deploy-check
           DEPLOY_TEST_OUT: ${{ runner.temp }}/deploy-check-out
-        run: sudo -E bash deploy/test/run.sh
+        run: sudo env OPSWATCH_IMAGE="${OPSWATCH_IMAGE}" DEPLOY_TEST_OUT="${DEPLOY_TEST_OUT}" bash deploy/test/run.sh
       # run.sh copia aquí la salida de cada check y los logs de los servicios solo si algo falló
       - name: Salida de las pruebas
         if: failure()

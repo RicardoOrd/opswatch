@@ -249,8 +249,8 @@ Las claves de cada entorno se generan en su servidor y no se copian de `secrets/
 
 ```bash
 docker build -t opswatch:deploy-check .
-sudo OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh          # todo, y limpia al terminar
-sudo OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh up       # solo levantar la pila
+sudo env OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh          # todo, y limpia al terminar
+sudo env OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh up       # solo levantar la pila
 sudo bash deploy/test/run.sh checks                                        # solo los checks, con la pila en pie
 sudo bash deploy/test/run.sh down                                          # quitar todo lo de la prueba
 ```
