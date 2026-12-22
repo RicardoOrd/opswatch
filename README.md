@@ -156,14 +156,14 @@ Más detalle en [Visión general](docs/architecture/overview.md) y [Módulos](do
 
 ## Stack
 
-**Stack actual:** el esqueleto compila y pasa `./mvnw verify` con Java 25 (Temurin 25.0.4), Spring Boot 4.2.0 y Spring Modulith 2.2.0. Arranca contra PostgreSQL 18 con Flyway, todavía sin migraciones. Lo demás de la tabla está planificado.
+**Stack actual:** el esqueleto compila y pasa `./mvnw verify` con Java 25 (Temurin 25.0.4), Spring Boot 4.2.1 y Spring Modulith 2.2.0. Arranca contra PostgreSQL 18 con Flyway, todavía sin migraciones. Lo demás de la tabla está planificado.
 
 ### V1 (planificado, fases 0 a 6 y el frontend)
 
 | Tecnología | Por qué está | Decisión |
 |---|---|---|
 | Java 25 (LTS) | Records, sealed types y virtual threads. Desde el JDK 24, un `synchronized` ya no fija el virtual thread a su hilo portador (JEP 491) | [ADR-007](docs/adr/ADR-007-http-client-and-concurrency.md) |
-| Spring Boot 4.2.x (4.2.0) | Base de la aplicación. Línea estable con soporte gratuito hasta el 31-12-2027; la 4.1 lo pierde el 31-07-2027 y la 4.0 el 31-12-2026 | — |
+| Spring Boot 4.2.x (4.2.1) | Base de la aplicación. Línea estable con soporte gratuito hasta el 31-12-2027; la 4.1 lo pierde el 31-07-2027 y la 4.0 el 31-12-2026 | — |
 | Spring Modulith | Límites de módulo verificados y eventos internos con registro de publicación | [ADR-003](docs/adr/ADR-003-spring-modulith.md) |
 | Spring Security + OAuth2 Resource Server | Validación estándar de JWT sin filtros escritos a mano | [ADR-004](docs/adr/ADR-004-security-strategy.md) |
 | Spring Data JPA / Hibernate | Persistencia del modelo de dominio | — |
