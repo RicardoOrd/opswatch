@@ -99,6 +99,11 @@ services:
       # (DeploymentGuardrails exige la notación CIDR)
       SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: ${DEPLOY_CADDY_IP:?}/32
       # Sin límites de velocidad aquí: los de application.yml valen igual en staging que en producción
+    # Sin IPv6 del todo. Las redes ya van sin IPv6, pero hubo versiones de Docker (CVE-2024-32473, en la 26.0) que dejaban
+    # una dirección fe80:: en ellas: con ella se llega al host sin pasar por ninguna regla del firewall de salida, que solo
+    # es IPv4
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
     secrets:
       # El nombre de cada fichero es la propiedad (spring.config.import: configtree:/run/secrets/). Los cuatro primeros
       # los genera gen-secrets.sh; la contraseña del SMTP la pone una persona

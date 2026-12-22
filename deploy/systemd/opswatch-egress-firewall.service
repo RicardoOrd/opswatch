@@ -6,6 +6,13 @@
 #
 #   systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service
 #
+# Falla cerrada: docker.service la REQUIERE. Si `apply` falla, Docker no arranca (y tampoco por docker.socket), en vez de
+# subir los contenedores sin reglas. El efecto contrario también vale: parar o reiniciar esta unidad para o reinicia
+# Docker. Para volver a aplicar las reglas a mano se usa `/opt/opswatch/bin/egress-firewall.sh apply`, no `systemctl
+# restart`. Si Docker no arranca por esto: `journalctl -u opswatch-egress-firewall`, arreglar la causa, y
+# `systemctl reset-failed docker docker.socket opswatch-egress-firewall && systemctl start docker` (docker.socket también
+# queda en fallo).
+#
 # Sin ExecStop: al parar Docker o el servidor las reglas se quedan, que es lo seguro. Para quitarlas, a propósito:
 # `/opt/opswatch/bin/egress-firewall.sh remove`.
 [Unit]
@@ -25,5 +32,6 @@ RemainAfterExit=yes
 ExecStart=/opt/opswatch/bin/egress-firewall.sh apply
 
 [Install]
-# Arrancar Docker lo arrastra, también cuando lo despierta docker.socket
-WantedBy=docker.service
+# Docker la requiere (docker.service.requires/): arrancarlo la arrastra, también cuando lo despierta docker.socket, y si
+# falla, no arranca
+RequiredBy=docker.service

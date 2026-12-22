@@ -83,6 +83,7 @@ down() {
   if ((had_state)); then
     bash "${ROOT}/deploy/bin/egress-firewall.sh" remove > /dev/null 2>&1
   fi
+  # Las dos redes edge las crean los entornos, pero Caddy y Mailpit las usan: si algo las dejó, se quitan
   rm -rf "${STATE}"
   return 0
 }

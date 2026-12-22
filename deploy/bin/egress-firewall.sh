@@ -3,7 +3,7 @@
 # fallo de la aplicación se lo pidiera. La documentación está en docs/security/ssrf-protection.md.
 #
 #   egress-firewall.sh apply    deja las reglas puestas (idempotente)
-#   egress-firewall.sh check    sale con error, y dice qué falta, si las reglas no están o no mandan
+#   egress-firewall.sh check    sale con error, y dice qué falta, si las reglas no están, no mandan o no cubren una red
 #   egress-firewall.sh remove   las quita
 #   egress-firewall.sh ranges   los rangos bloqueados, uno por línea
 #
@@ -21,14 +21,17 @@
 # deploy/compose.yml no tienen IPv6.
 #
 # La unidad systemd (deploy/systemd/opswatch-egress-firewall.service) lo ejecuta antes de que arranque Docker y cada vez
-# que se reinicia. `check` es lo que el despliegue comprueba antes de levantar una versión.
+# que se reinicia, y Docker no arranca si falla. `check` es lo que el despliegue comprueba antes de levantar una versión:
+# además de las reglas, que `FORWARD` pase primero por `DOCKER-USER` y que cada red de Docker de OpsWatch que exista use
+# el bridge que las reglas esperan.
 #
-# Variables, para las pruebas: OPSWATCH_FIREWALL_LOCK (/run/opswatch-egress-firewall.lock).
+# Variables, para las pruebas: OPSWATCH_FIREWALL_LOCK (/run/opswatch-egress-firewall.lock) y OPSWATCH_DOCKER (docker).
 set -euo pipefail
 
 readonly FORWARD_CHAIN=OPSWATCH-FORWARD
 readonly INPUT_CHAIN=OPSWATCH-INPUT
 readonly DOCKER_CHAIN=DOCKER-USER
+readonly DOCKER=${OPSWATCH_DOCKER:-docker}
 # Los bridges de los dos entornos (nombres de hasta 15 caracteres: ow-staging-edge los usa todos)
 readonly BRIDGES=(ow-prod-edge ow-prod-data ow-staging-edge ow-staging-data)
 
@@ -220,15 +223,45 @@ check_jump() {
   fi
 }
 
+# Las redes de Docker de OpsWatch que existen usan el bridge que las reglas esperan. Una red sin su
+# `com.docker.network.bridge.name` recibe un bridge automático (br-…) y queda fuera de las reglas sin que nada lo diga.
+# Las que todavía no existen no son un fallo: las reglas valen por interfaz y esperan
+check_networks() {
+  local networks bridge network got
+  if ! command -v "${DOCKER}" > /dev/null; then
+    problems+=("no encuentro ${DOCKER}: no se puede comprobar el bridge de las redes de Docker")
+    return
+  fi
+  if ! networks=$(timeout 20 "${DOCKER}" network ls --format '{{.Name}}' 2> /dev/null); then
+    problems+=("Docker no responde: no se puede comprobar el bridge de las redes de Docker")
+    return
+  fi
+  for bridge in "${BRIDGES[@]}"; do
+    network=opswatch-${bridge#ow-}
+    grep -qxF -- "${network}" <<< "${networks}" || continue
+    got=$(timeout 20 "${DOCKER}" network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "${network}" 2> /dev/null || true)
+    if [[ ${got} != "${bridge}" ]]; then
+      problems+=("la red ${network} usa el bridge '${got:-automático}' y no ${bridge}: sus contenedores quedan fuera de las reglas. Recréala desde deploy/compose.yml: para el entorno, \`docker compose down\` y \`up -d\`")
+    fi
+  done
+}
+
 check() {
+  local forward_positions=()
   check_chain "${FORWARD_CHAIN}" forward_rules
   check_chain "${INPUT_CHAIN}" input_rules
   check_jump "${DOCKER_CHAIN}" "${FORWARD_CHAIN}"
   check_jump INPUT "${INPUT_CHAIN}"
-  # Sin este salto, DOCKER-USER no ve nada: es lo que pasa con el backend nftables de Docker, que no usa iptables
-  if ! iptables -w -C FORWARD -j "${DOCKER_CHAIN}" 2> /dev/null; then
+  # Sin este salto, DOCKER-USER no ve nada: es lo que pasa con el backend nftables de Docker, que no usa iptables. Y tiene
+  # que ser la primera regla de FORWARD: un ACCEPT anterior (ufw, firewalld, un script) deja pasar el tráfico sin llegar
+  # a nuestras reglas
+  mapfile -t forward_positions < <(jump_positions FORWARD "${DOCKER_CHAIN}")
+  if ((${#forward_positions[@]} == 0)); then
     problems+=("FORWARD no pasa por ${DOCKER_CHAIN}: Docker no usa el backend de iptables o no ha arrancado, y las reglas de salida no se aplican")
+  elif ((forward_positions[0] != 1)); then
+    problems+=("el salto de FORWARD a ${DOCKER_CHAIN} está en la posición ${forward_positions[0]}: otra regla decide antes y se salta el firewall. Reiniciar Docker lo vuelve a poner el primero; si vuelve a pasar, hay que quitar la regla que se adelanta (iptables -S FORWARD)")
   fi
+  check_networks
   if ((${#problems[@]} > 0)); then
     echo "Firewall de salida incorrecto:" >&2
     printf '  - %s\n' "${problems[@]}" >&2

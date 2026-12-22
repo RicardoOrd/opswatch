@@ -8,10 +8,16 @@
 #   - los rangos del script son los de IpRangeClassifier;
 #   - aplicar dos veces deja las mismas reglas, y `check` falla si falta una regla o un salto, si el salto no es el
 #     primero o si sobra una regla;
+#   - `check` también falla si DOCKER-USER no es la primera regla de FORWARD, si una red de Docker de OpsWatch no usa el
+#     bridge que las reglas esperan (se prueba con un `docker` de pega, sin tocar las redes de la pila) y si Docker no
+#     responde;
 #   - tras `systemctl restart docker`, y con las reglas quitadas antes, la unidad las pone otra vez antes de que dockerd
-#     arranque, así que ningún contenedor con `restart: unless-stopped` arranca sin ellas.
-# Va solo porque quita las reglas, reinicia Docker y deja la pila parada unos segundos. Termina con las reglas puestas y
-# la pila arriba, como la encontró.
+#     arranque, así que ningún contenedor con `restart: unless-stopped` arranca sin ellas;
+#   - falla cerrada: con la unidad rota, Docker no arranca (ni reiniciándolo ni por docker.socket) y no corre ningún
+#     contenedor; al arreglarla, vuelve todo con las reglas puestas;
+#   - los contenedores de la aplicación no tienen ninguna dirección IPv6, ni en `lo`.
+# Va solo porque quita las reglas, reinicia Docker dos veces y deja la pila parada unos segundos. Termina, aunque se
+# corte a la mitad, con Docker arrancado, las reglas puestas y la pila arriba, como la encontró.
 # Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0. Las funciones que solo llaman wait_for o
 # el trap (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar
 # shellcheck disable=SC2015,SC2317,SC2329
@@ -45,19 +51,26 @@ cleanup() {
   for pid in "${bg_pids[@]}"; do
     kill "${pid}" 2> /dev/null
   done
-  # Con la unidad parada no se quitan las reglas (no tiene ExecStop); se dejan puestas para el siguiente paso de run.sh
-  systemctl stop "${UNIT}" > /dev/null 2>&1
-  rm -f "${UNIT_PATH}" "/run/systemd/system/docker.service.wants/${UNIT}"
+  # La unidad es Requires de docker.service: romperla o pararla para Docker. Primero se quitan el parche que la rompe, la
+  # unidad y su enlace, y se recarga systemd; después se ponen las reglas y solo entonces se arranca Docker, si la prueba
+  # lo dejó parado, para que ningún contenedor suba sin ellas
+  rm -rf "${UNIT_PATH}.d"
+  rm -f "${UNIT_PATH}" "/run/systemd/system/docker.service.requires/${UNIT}" "/run/systemd/system/docker.service.wants/${UNIT}"
   systemctl daemon-reload > /dev/null 2>&1
+  systemctl reset-failed docker docker.socket "${UNIT}" > /dev/null 2>&1
+  bash "${FIREWALL}" apply > /dev/null 2>&1
+  systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1
+  # Sin ExecStop: parar la unidad no quita las reglas, que se quedan puestas para el siguiente paso de run.sh
+  systemctl stop "${UNIT}" > /dev/null 2>&1
   docker rm -f "${OTHER_CONTAINER}" > /dev/null 2>&1
   docker network rm "${OTHER_NET}" > /dev/null 2>&1
   ip link del "${NS_HOST_IF}" > /dev/null 2>&1
   ip netns del "${NS}" > /dev/null 2>&1
   rm -rf "${work}"
-  bash "${FIREWALL}" apply > /dev/null 2>&1
   true
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 app_of() {
   container_of "$1" app
@@ -234,12 +247,15 @@ other_network() {
   done
 }
 
-no_global_ipv6() {
-  local environment container global
+# Ninguna dirección IPv6, ni la ::1 de lo ni una fe80:: de enlace local: con una de ellas se llega al host sin pasar por
+# ninguna regla (el firewall es IPv4). Lo apaga el sysctl del servicio app en deploy/compose.yml
+no_ipv6() {
+  local environment container count
   for environment in "${ENVIRONMENTS[@]}"; do
     container=$(app_of "${environment}")
-    global=$(docker exec "${container}" cat /proc/net/if_inet6 | awk '$4 == "00"' | wc -l)
-    [[ ${global} == 0 ]] && ok "${environment}: el contenedor no tiene IPv6 global" || bad "${environment}: el contenedor tiene ${global} dirección(es) IPv6 global"
+    count=$(docker exec "${container}" cat /proc/net/if_inet6 | wc -l)
+    [[ ${count} == 0 ]] && ok "${environment}: el contenedor de la aplicación no tiene ninguna dirección IPv6" \
+      || bad "${environment}: el contenedor de la aplicación tiene ${count} dirección(es) IPv6 (¿falta el sysctl disable_ipv6?)"
   done
 }
 
@@ -263,7 +279,7 @@ probe_all after
 expect_all after closed
 other_network
 positives
-no_global_ipv6
+no_ipv6
 
 check_begin "apply es idempotente y check vigila"
 snapshot() {
@@ -303,6 +319,44 @@ breaks "otra regla va antes en INPUT" "no en la primera" iptables -w -I INPUT 1 
 iptables -w -D INPUT -p tcp --dport 65001 -j ACCEPT
 breaks "falta la cadena OPSWATCH-FORWARD" "falta la cadena OPSWATCH-FORWARD" bash -c 'iptables -w -D DOCKER-USER -j OPSWATCH-FORWARD && iptables -w -F OPSWATCH-FORWARD && iptables -w -X OPSWATCH-FORWARD'
 breaks "DOCKER-USER salta dos veces" "salta 2 veces" iptables -w -A DOCKER-USER -j OPSWATCH-FORWARD
+# Una regla ajena antes del salto a DOCKER-USER en FORWARD: apply no la toca (no es suya), así que se quita a mano
+iptables -w -I FORWARD 1 -p tcp --dport 65002 -j ACCEPT
+if output=$("${FIREWALL}" check 2>&1); then
+  bad "check no ve que otra regla vaya antes de DOCKER-USER en FORWARD"
+elif [[ ${output} == *"el salto de FORWARD a DOCKER-USER está en la posición 2"* && ${output} == *"Reiniciar Docker"* ]]; then
+  ok "check falla si otra regla va antes de DOCKER-USER en FORWARD, y dice cómo arreglarlo"
+else
+  bad "check falla si otra regla va antes de DOCKER-USER en FORWARD, pero no lo dice: ${output}"
+fi
+iptables -w -D FORWARD -p tcp --dport 65002 -j ACCEPT
+"${FIREWALL}" check > /dev/null 2>&1 || bad "quitando la regla ajena, check sigue fallando"
+
+# Un `docker` de pega que delega en el de verdad, salvo en lo que se le pida: así se prueban las redes y un Docker que no
+# responde sin tocar las de la pila. Las comillas simples son a propósito: el script de pega expande sus variables al correr
+# shellcheck disable=SC2016
+{
+  echo '#!/usr/bin/env bash'
+  echo 'case ${WRAP_MODE:-} in'
+  echo '  down) exit 1 ;;'
+  echo '  nobridge) [[ $1 == network && $2 == inspect ]] && exit 0 ;;'
+  echo 'esac'
+  echo "exec $(command -v docker) \"\$@\""
+} > "${work}/docker"
+chmod 0755 "${work}/docker"
+check_with() {
+  local description=$1 expected=$2 mode=$3 output
+  if output=$(WRAP_MODE=${mode} OPSWATCH_DOCKER="${work}/docker" "${FIREWALL}" check 2>&1); then
+    bad "check no ve que ${description}"
+  elif [[ ${output} == *"${expected}"* ]]; then
+    ok "check falla si ${description}"
+  else
+    bad "check falla si ${description}, pero no lo dice (esperaba «${expected}»): ${output}"
+  fi
+}
+check_with "una red de OpsWatch no tiene el nombre de bridge esperado" "usa el bridge 'automático' y no ow-prod-edge" nobridge
+check_with "Docker no responde" "Docker no responde" down
+WRAP_MODE=none OPSWATCH_DOCKER="${work}/docker" "${FIREWALL}" check > /dev/null 2>&1 \
+  && ok "con el docker de pega sin cambios, check pasa (la prueba no está vacía)" || bad "el docker de pega rompe check por sí solo"
 iptables -w -C FORWARD -j DOCKER-USER > /dev/null 2>&1 && ok "FORWARD pasa por DOCKER-USER (Docker usa el backend de iptables)" || bad "FORWARD no pasa por DOCKER-USER"
 [[ $(snapshot) == "${rules_before}" ]] && ok "tras romperlas y volver a aplicar, quedan las mismas reglas" || bad "las reglas no son las de antes"
 
@@ -316,12 +370,15 @@ fi
 # La unidad de verdad, con la ruta de la instalación de prueba en lugar de /opt/opswatch, en /run para no dejar nada
 sed "s#/opt/opswatch#${PREFIX}#g" "${ROOT}/deploy/systemd/${UNIT}" > "${UNIT_PATH}"
 chmod 0644 "${UNIT_PATH}"
-verify=$(systemd-analyze verify "${UNIT_PATH}" 2>&1)
-[[ -z ${verify} ]] && ok "systemd-analyze verify no dice nada" || bad "systemd-analyze verify: ${verify}"
+# Con docker.service a la vez: es la única forma de que salga un ciclo de orden. Solo cuentan las líneas que nombran
+# nuestra unidad: en un runner avisa también de unidades ajenas (walinuxagent, xfs_scrub…)
+verify=$(systemd-analyze verify "${UNIT_PATH}" docker.service 2>&1 | grep -F "${UNIT}")
+[[ -z ${verify} ]] && ok "systemd-analyze verify (con docker.service) no dice nada de la unidad" || bad "systemd-analyze verify: ${verify}"
 systemctl daemon-reload
 systemctl enable --runtime --now "${UNIT}" > /dev/null 2>&1 && ok "la unidad se activa con enable --now" || bad "enable --now falló"
 [[ $(systemctl is-active "${UNIT}") == active ]] && ok "la unidad queda activa (RemainAfterExit)" || bad "la unidad no queda activa"
-[[ -L /run/systemd/system/docker.service.wants/${UNIT} ]] && ok "docker.service la arrastra al arrancar (WantedBy)" || bad "docker.service no la tiene en sus Wants"
+[[ -L /run/systemd/system/docker.service.requires/${UNIT} ]] && ok "docker.service la requiere (RequiredBy)" || bad "docker.service no la tiene en sus Requires"
+[[ " $(systemctl show -p Requires --value docker.service) " == *" ${UNIT} "* ]] && ok "docker.service no arranca sin ella" || bad "docker.service no depende de la unidad"
 
 # El orden, tal como lo ve systemd: antes de docker.service (si no, en un arranque dockerd podría lanzar contenedores
 # antes que las reglas) y atada a él (reiniciar Docker la reinicia)
@@ -359,6 +416,40 @@ probe_all restart
 expect_all restart closed
 other_network
 positives
-no_global_ipv6
+no_ipv6
+
+# ---------------------------------------------------------------- falla cerrada
+
+check_begin "Si la unidad falla, Docker no arranca"
+# Un parche en /run que hace fallar ExecStart, y sin reglas: si Docker arrancara igual, los contenedores subirían sin ellas
+# (Antes, que sí hay contenedores corriendo: sin esto, la búsqueda de más abajo pasaría aunque no encontrara nada)
+pgrep -f 'containerd-shim-runc-v2 -namespace' > /dev/null && ok "con Docker arriba hay contenedores corriendo" || bad "no se ven los contenedores en marcha: la búsqueda de procesos no sirve"
+"${FIREWALL}" remove > /dev/null
+mkdir -p "${UNIT_PATH}.d"
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "${UNIT_PATH}.d/fail.conf"
+systemctl daemon-reload
+systemctl restart docker > /dev/null 2>&1 && bad "systemctl restart docker salió bien con la unidad rota" || ok "systemctl restart docker falla con la unidad rota"
+[[ $(systemctl is-active docker) != active ]] && ok "Docker queda parado" || bad "Docker arrancó con la unidad rota"
+pgrep -x dockerd > /dev/null && bad "dockerd está corriendo" || ok "no hay ningún dockerd"
+pgrep -f 'containerd-shim-runc-v2 -namespace' > /dev/null && bad "queda algún contenedor corriendo" || ok "no corre ningún contenedor"
+# Un `docker info` despierta a docker.socket, que lo intenta y no puede
+timeout 30 docker info > /dev/null 2>&1 && bad "docker info responde con la unidad rota" || ok "docker info no responde: docker.socket no lo despierta"
+pgrep -x dockerd > /dev/null && bad "docker.socket arrancó dockerd con la unidad rota" || ok "tras el intento de docker.socket, sigue sin haber dockerd"
+"${FIREWALL}" check > /dev/null 2>&1 && bad "check da por buenas unas reglas que no están" || ok "las reglas no están (y ningún contenedor las necesita)"
+
+# Salir de ahí, como lo dice la documentación: quitar la causa y reset-failed de los tres, que fallan juntos (docker.socket
+# por el límite de activaciones)
+rm -rf "${UNIT_PATH}.d"
+systemctl daemon-reload
+systemctl reset-failed docker docker.socket "${UNIT}" > /dev/null 2>&1
+systemctl start docker > /dev/null 2>&1 && ok "systemctl start docker levanta Docker al arreglar la unidad" || bad "systemctl start docker falló tras arreglar la unidad"
+wait_for 120 docker_up && ok "Docker volvió" || bad "Docker no volvió tras arreglar la unidad"
+"${FIREWALL}" check > /dev/null 2>&1 && ok "las reglas están puestas" || bad "las reglas no volvieron: $("${FIREWALL}" check 2>&1)"
+dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+wait_for 240 stack_ready && ok "los dos entornos vuelven a estar listos a través de Caddy" || bad "la pila no volvió tras arreglar la unidad"
+probe_all recovered
+expect_all recovered closed
+positives
+no_ipv6
 
 finish
