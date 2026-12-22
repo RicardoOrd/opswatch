@@ -14,8 +14,12 @@
 # se marcan con `# deploy-check: alone` y corren después, solos. Un check que falla no detiene a los demás: al final hay
 # un resumen y la salida de los que fallaron. Sale con 0 solo si todo pasó.
 #
-# Necesita root, Docker con Compose, openssl, curl, jq, flock y los puertos 80 y 443 libres. Al empezar se niega a
-# seguir si ya hay proyectos de Compose con los nombres de los entornos: no pisa una instalación de verdad.
+# `up` aplica el firewall de salida (deploy/bin/egress-firewall.sh) antes de levantar los entornos, y `down` lo quita:
+# todos los checks corren con él puesto, igual que en el servidor.
+#
+# Necesita root, Docker con Compose, openssl, curl, jq, flock, iptables, python3, ip y los puertos 80 y 443 libres. Al
+# empezar se niega a seguir si ya hay proyectos de Compose con los nombres de los entornos o las reglas del firewall de
+# salida: no pisa una instalación de verdad.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,7 +53,9 @@ die() {
 
 down() {
   log "Apagando y borrando lo de esta prueba"
+  local had_state=0
   if [[ -f ${STATE}/env.sh ]]; then
+    had_state=1
     # shellcheck disable=SC1091  # Lo escribe `up`
     source "${STATE}/env.sh"
     # shellcheck source=deploy/test/lib.sh
@@ -72,6 +78,11 @@ down() {
     # shellcheck disable=SC2086
     [[ -z ${ids} ]] || docker network rm ${ids} > /dev/null 2>&1
   done
+  # Solo si esta prueba lo puso (up escribe env.sh antes): `down` no quita el firewall de un servidor de verdad. Va al
+  # final, con los contenedores ya fuera
+  if ((had_state)); then
+    bash "${ROOT}/deploy/bin/egress-firewall.sh" remove > /dev/null 2>&1
+  fi
   # Las dos redes edge las crean los entornos, pero Caddy y Mailpit las usan: si algo las dejó, se quitan
   rm -rf "${STATE}"
   return 0
@@ -82,7 +93,7 @@ down() {
 check_requirements() {
   local missing=() tool
   [[ $(id -u) -eq 0 ]] || missing+=("root")
-  for tool in docker openssl curl jq flock sha256sum; do
+  for tool in docker openssl curl jq flock sha256sum iptables iptables-restore python3 ip; do
     command -v "${tool}" > /dev/null || missing+=("${tool}")
   done
   docker compose version > /dev/null 2>&1 || missing+=("docker compose")
@@ -98,6 +109,9 @@ check_requirements() {
     existing=$(docker ps -aq --filter "label=com.docker.compose.project=${project}")
     [[ -z ${existing} ]] || die "ya hay contenedores del proyecto ${project}: esto no es un servidor de pruebas"
   done
+  if iptables -w -n -L OPSWATCH-FORWARD > /dev/null 2>&1 || iptables -w -n -L OPSWATCH-INPUT > /dev/null 2>&1; then
+    die "ya están las reglas del firewall de salida: esto no es un servidor de pruebas"
+  fi
   local port
   for port in 80 443; do
     if (exec 3<> "/dev/tcp/127.0.0.1/${port}") 2> /dev/null; then
@@ -198,6 +212,13 @@ up() {
 
   # shellcheck source=deploy/test/lib.sh
   source "${TESTDIR}/lib.sh"
+
+  # Antes que los entornos, como en el servidor: ningún contenedor arranca sin las reglas
+  log "Firewall de salida"
+  bash "${PREFIX_BIN}/egress-firewall.sh" apply > "${STATE}/out/egress-firewall.log" 2>&1 || {
+    cat "${STATE}/out/egress-firewall.log"
+    die "el firewall de salida no se aplicó"
+  }
 
   log "Entornos"
   local environment pids=()

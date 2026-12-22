@@ -1,6 +1,6 @@
-# Comprobación de disco cada hora.
+# Comprobación del disco y del firewall de salida, cada hora.
 [Unit]
-Description=Comprobación horaria del disco de OpsWatch
+Description=Comprobación horaria del disco y del firewall de salida de OpsWatch
 
 [Timer]
 OnCalendar=hourly

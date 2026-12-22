@@ -1,0 +1,37 @@
+# Firewall de salida (OW-057, docs/devops/docker.md#firewall-de-salida). Aplica las reglas antes de que Docker arranque
+# los contenedores, y otra vez cada vez que Docker se reinicia: sin ellas, un contenedor con `restart: unless-stopped`
+# arrancaría sin protección.
+#
+# La activa una persona, una vez, antes de levantar los entornos:
+#
+#   systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service
+#
+# Falla cerrada: docker.service la REQUIERE. Si `apply` falla, Docker no arranca (y tampoco por docker.socket), en vez de
+# subir los contenedores sin reglas. El efecto contrario también vale: parar o reiniciar esta unidad para o reinicia
+# Docker. Para volver a aplicar las reglas a mano se usa `/opt/opswatch/bin/egress-firewall.sh apply`, no `systemctl
+# restart`. Si Docker no arranca por esto: `journalctl -u opswatch-egress-firewall`, arreglar la causa, y
+# `systemctl reset-failed docker docker.socket opswatch-egress-firewall && systemctl start docker` (docker.socket también
+# queda en fallo).
+#
+# Sin ExecStop: al parar Docker o el servidor las reglas se quedan, que es lo seguro. Para quitarlas, a propósito:
+# `/opt/opswatch/bin/egress-firewall.sh remove`.
+[Unit]
+Description=Firewall de salida de OpsWatch (SSRF, capa 6)
+Documentation=file:///opt/opswatch/bin/egress-firewall.sh
+# Antes que Docker: cuando dockerd empieza a arrancar contenedores, las reglas ya están
+Before=docker.service
+# Y después de lo que carga las reglas del servidor en el arranque: vacían INPUT o cargan un juego entero, y se llevarían las
+# de aquí. Las que no estén instaladas no estorban
+After=network-pre.target ufw.service netfilter-persistent.service nftables.service firewalld.service
+# Reiniciar o parar Docker lo reinicia a él (y vuelve a aplicar las reglas)
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/opswatch/bin/egress-firewall.sh apply
+
+[Install]
+# Docker la requiere (docker.service.requires/): arrancarlo la arrastra, también cuando lo despierta docker.socket, y si
+# falla, no arranca
+RequiredBy=docker.service

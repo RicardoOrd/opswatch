@@ -61,10 +61,14 @@ services:
       - /run/postgresql
     security_opt:
       - no-new-privileges:true
-    # El arranque de la imagen corre como root: lee el secreto, ajusta el dueño del volumen y baja a UID 70 con gosu
+    # El arranque de la imagen corre como root: lee el secreto, ajusta el dueño del volumen y baja a UID 70 con gosu.
+    # DAC_READ_SEARCH: el `find "$PGDATA" ! -user postgres` de ese arranque recorre un directorio 0700 de postgres. Sin
+    # ella, la primera vez (volumen vacío, de root) pasa, y en cualquier reinicio del contenedor, de Docker o del servidor
+    # falla con `Permission denied` y PostgreSQL no vuelve
     cap_drop:
       - ALL
     cap_add:
+      - DAC_READ_SEARCH
       - CHOWN
       - FOWNER
       - SETGID
@@ -95,6 +99,11 @@ services:
       # (DeploymentGuardrails exige la notación CIDR)
       SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: ${DEPLOY_CADDY_IP:?}/32
       # Sin límites de velocidad aquí: los de application.yml valen igual en staging que en producción
+    # Sin IPv6 del todo. Las redes ya van sin IPv6, pero hubo versiones de Docker (CVE-2024-32473, en la 26.0) que dejaban
+    # una dirección fe80:: en ellas: con ella se llega al host sin pasar por ninguna regla del firewall de salida, que solo
+    # es IPv4
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
     secrets:
       # El nombre de cada fichero es la propiedad (spring.config.import: configtree:/run/secrets/). Los cuatro primeros
       # los genera gen-secrets.sh; la contraseña del SMTP la pone una persona
@@ -142,6 +151,10 @@ networks:
   edge:
     name: opswatch-${DEPLOY_ENV}-edge
     enable_ipv6: false
+    driver_opts:
+      # Nombre fijo del bridge (15 caracteres como máximo): las reglas del firewall de salida casan por interfaz y valen
+      # aunque la red todavía no exista (deploy/bin/egress-firewall.sh). Si lo cambias, cámbialo allí
+      com.docker.network.bridge.name: ow-${DEPLOY_ENV}-edge
     ipam:
       config:
         # La mitad alta es para lo que Compose reparte solo. Sin esto, la aplicación se quedaba con la .2 antes de que
@@ -153,6 +166,9 @@ networks:
     name: opswatch-${DEPLOY_ENV}-data
     internal: true
     enable_ipv6: false
+    driver_opts:
+      # Por el gateway de esta red también se llega al host: el firewall de salida lo cubre en INPUT
+      com.docker.network.bridge.name: ow-${DEPLOY_ENV}-data
     ipam:
       config:
         - subnet: ${DEPLOY_DATA_SUBNET:?}

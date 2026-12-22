@@ -205,6 +205,18 @@ cfg_disk_and_pings() {
   rc=$?
   [[ ${rc} -ne 0 && $(pings_since "${m}" disk) == "start fail" ]] && fail_body_since "${m}" disk | grep -q 'disco por encima del 1 %' \
     && ok "con el umbral al 1 %: falla y avisa a /fail con el motivo" || bad "disk-check.sh con el umbral al 1 %: rc ${rc}, «$(pings_since "${m}" disk)»"
+  # El firewall de salida: si otro programa quita su salto, avisa y dice qué falta. No lo repone él
+  d=${W}/etc-disco-ok
+  m=$(mark)
+  iptables -w -D DOCKER-USER -j OPSWATCH-FORWARD
+  OPSWATCH_ETC="${d}" bash "${BIN}/disk-check.sh" > "${W}/out/disco-firewall.log" 2>&1
+  rc=$?
+  [[ ${rc} -ne 0 && $(pings_since "${m}" disk) == "start fail" ]] && fail_body_since "${m}" disk | grep -q 'DOCKER-USER no salta a OPSWATCH-FORWARD' \
+    && ok "sin una regla del firewall de salida: falla y avisa a /fail con cuál es" || bad "disk-check.sh sin el firewall: rc ${rc}, «$(pings_since "${m}" disk)»"
+  bash "${BIN}/egress-firewall.sh" apply > /dev/null 2>&1
+  OPSWATCH_ETC="${d}" bash "${BIN}/disk-check.sh" > "${W}/out/disco-firewall-ok.log" 2>&1 && grep -q 'Firewall de salida correcto' "${W}/out/disco-firewall-ok.log" \
+    && ok "con las reglas otra vez puestas, vuelve a pasar" || bad "disk-check.sh sigue fallando con el firewall puesto: $(tail -n 3 "${W}/out/disco-firewall-ok.log")"
+  d=${W}/etc-disco-lleno
   # Rojo por las otras dos rutas: el directorio de las copias que no existe no es un fallo, y OPSWATCH_BACKUPS sí se respeta
   OPSWATCH_ETC="${d}" OPSWATCH_BACKUPS="${W}/no-hay-copias" bash "${BIN}/disk-check.sh" > "${W}/out/disco-sincopias.log" 2>&1
   grep -q 'no existe .*no-hay-copias' "${W}/out/disco-sincopias.log" && ok "respeta OPSWATCH_BACKUPS" || bad "disk-check.sh no respeta OPSWATCH_BACKUPS"

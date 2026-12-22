@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Avisa si pasa del 80 % el sistema de ficheros de /, el de los datos de Docker o el de las copias (OW-058). Lo lanza
-# opswatch-disk-check.timer cada hora y avisa al vigilante de HC_DISK_URL.
+# Avisa si pasa del 80 % el sistema de ficheros de /, el de los datos de Docker o el de las copias (OW-058), y si faltan las
+# reglas del firewall de salida (OW-057). Lo lanza opswatch-disk-check.timer cada hora y avisa al vigilante de HC_DISK_URL.
 #
 #   disk-check.sh
 #
 # Con un sistema de ficheros por encima del umbral, sale con 1 y manda /fail con cuál es. El umbral es BACKUP_DISK_THRESHOLD
 # (80 por defecto, en backup.env). No necesita age ni rclone: sigue funcionando con la configuración de las copias a medias.
+#
+# El firewall va aquí porque es lo único que corre cada hora: otro programa puede quitar sus reglas con el servidor en marcha
+# (recargar firewalld, vaciar iptables), y sin esto nadie se enteraría hasta el siguiente despliegue. Solo avisa, no las repone.
 set -euo pipefail
 
 SCRIPT_NAME=disk-check
@@ -49,10 +52,22 @@ for i in "${!paths[@]}"; do
   fi
 done
 
+problems=()
 if ((${#over[@]} > 0)); then
-  die "disco por encima del ${threshold} %: $(
+  problems+=("disco por encima del ${threshold} %: $(
     IFS=,
     echo "${over[*]}"
+  )")
+fi
+if firewall=$("$(dirname "${BASH_SOURCE[0]}")/egress-firewall.sh" check 2>&1); then
+  log "${firewall}"
+else
+  problems+=("${firewall//$'\n  -'/ -}")
+fi
+if ((${#problems[@]} > 0)); then
+  die "$(
+    IFS=';'
+    echo "${problems[*]}"
   )"
 fi
 ping_ok

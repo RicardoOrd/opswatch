@@ -1,6 +1,6 @@
 # Docker
 
-Estado: implementado (OW-004, OW-009, OW-051 y OW-056) · Última revisión: 2026-12-21
+Estado: implementado (OW-004, OW-009, OW-051 y OW-056 a OW-058) · Última revisión: 2026-12-22
 
 Ficheros: [`Dockerfile`](../../Dockerfile), [`.dockerignore`](../../.dockerignore), [`docker-compose.yml`](../../docker-compose.yml) y, para los servidores, [`deploy/`](../../deploy) ([Producción](#producción)). Este documento explica sus decisiones. Si difieren, manda el código.
 
@@ -133,7 +133,7 @@ Cada uno entra en su fase, con un profile de Compose para que no arranque si no 
 
 ## Producción
 
-Estado: implementado en OW-056. Quedan para OW-057 a OW-060 el firewall de salida, las copias, el despliegue por SSH y el alta del servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
+Estado: implementado en OW-056, con el firewall de salida de OW-057 y las copias de OW-058. Quedan para OW-059 y OW-060 el despliegue por SSH y el alta del servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
 
 Ficheros, todos en [`deploy/`](../../deploy):
 
@@ -143,10 +143,11 @@ Ficheros, todos en [`deploy/`](../../deploy):
 | `env/staging.env`, `env/prod.env`, `env/caddy.env` | Lo que cambia entre entornos, sin secretos |
 | `caddy/compose.yml`, `caddy/Caddyfile` | Caddy, el único que publica puertos |
 | `bin/install.sh`, `bin/gen-secrets.sh`, `bin/deploy-hash.sh` | Instalar en el servidor, generar secretos y calcular el hash de `deploy/` |
-| `bin/backup.sh`, `bin/restore.sh`, `bin/restore-check.sh`, `bin/disk-check.sh` | Copia cifrada, restauración, prueba de restauración y aviso de disco ([copias de seguridad](#copias-de-seguridad)) |
+| `bin/egress-firewall.sh`, `systemd/opswatch-egress-firewall.service` | El firewall de salida y la unidad que lo aplica ([más abajo](#firewall-de-salida)) |
+| `bin/backup.sh`, `bin/restore.sh`, `bin/restore-check.sh`, `bin/disk-check.sh` | Copia cifrada, restauración, prueba de restauración y aviso de disco y de firewall ([copias de seguridad](#copias-de-seguridad)) |
 | `bin/install-tools.sh`, `bin/backup-lib.sh` | Instalar age y rclone con la suma fijada, y las funciones comunes de los cuatro anteriores |
 | `env/backup.env.example` | La configuración de las copias, sin valores reales. `install.sh` no la instala |
-| `systemd/` | Las unidades y los timers de las copias, de la prueba de restauración y del disco |
+| `systemd/` | Además de la del firewall, las unidades y los timers de las copias, de la prueba de restauración y del disco |
 | `test/run.sh`, `test/checks/*.sh` | La prueba en un runner ([más abajo](#prueba-en-un-runner)) |
 
 ### El servidor
@@ -163,10 +164,10 @@ Ficheros, todos en [`deploy/`](../../deploy):
 | `/etc/opswatch/caddy/staging-key` | La clave que abre staging | `0400`, root |
 | `/etc/opswatch/backup.env` | Remoto de las copias, claves públicas de age y avisos (OW-058) | `0400`, root |
 | `/etc/opswatch/backup.agekey` | La clave privada de age del servidor (OW-058) | `0400`, root |
-| `/opt/opswatch/systemd/` | Las unidades de systemd, que se activan con `systemctl link` | root |
+| `/opt/opswatch/systemd/` | Las unidades de systemd: el [firewall de salida](#firewall-de-salida) y las [copias](#copias-de-seguridad). Las activa una persona | root |
 | `/var/backups/opswatch/<entorno>/` | Copias locales, ya cifradas (OW-058) | `0700`, root |
 
-Es idempotente: con los mismos ficheros no cambia nada, y retira lo que ya no está en `deploy/`. Comprueba antes Docker 25, Compose 2.20 y root, y los lista todos si faltan.
+Es idempotente: con los mismos ficheros no cambia nada, y retira lo que ya no está en `deploy/`. Comprueba antes Docker 25, Compose 2.20 y root, y los lista todos si faltan. Si cambió alguna unidad de systemd, recarga systemd (`daemon-reload`), pero no activa ninguna: el [firewall de salida](#firewall-de-salida) lo activa una persona.
 
 **El hash.** `deploy-hash.sh` suma el SHA-256 de cada fichero de `deploy/` (sin `test/`) y de su ruta, en orden de bytes. No cuenta fechas, permisos ni el fin de línea: sale igual desde un checkout de Windows o de Linux. El despliegue (OW-059) lo compara con el del tag y se detiene si difieren.
 
@@ -175,6 +176,9 @@ Puesta en marcha de un entorno, con la imagen en `image.env`:
 ```bash
 # Caddy se une a las redes de los dos entornos: se levantan los dos antes que él
 sudo bash deploy/bin/install.sh
+# El firewall de salida, una vez y antes de levantar nada: sin él, un contenedor arrancaría sin protección
+sudo systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service
+sudo /opt/opswatch/bin/egress-firewall.sh check
 sudo /opt/opswatch/bin/gen-secrets.sh staging       # y prod
 # La API key de Resend, a mano: se pega, sin Intro, y se cierra con Ctrl+D. El script le deja el dueño y el modo
 sudo sh -c 'umask 077; cat > /etc/opswatch/staging/secrets/spring.mail.password'
@@ -188,8 +192,8 @@ cd /opt/opswatch/caddy && sudo docker compose --env-file caddy.env up -d --wait
 
 - **Imagen por digest, sin `build`.** `OPSWATCH_IMAGE` viene de `image.env`. Sin ella, Compose no arranca.
 - **Sin puertos publicados**, ni la aplicación ni PostgreSQL. Solo Caddy escucha fuera (80 y 443).
-- **Endurecida como `app` de `docker-compose.yml`:** `read_only` con `tmpfs: /tmp`, `cap_drop: ALL`, `no-new-privileges` y `stop_grace_period: 40s`. PostgreSQL añade las cuatro capacidades que necesita el arranque de su imagen (`CHOWN`, `FOWNER`, `SETUID` y `SETGID`).
-- **Dos redes por entorno, sin IPv6.** `edge` (Caddy y aplicación, con salida a internet) y `data` (aplicación y PostgreSQL, `internal: true`).
+- **Endurecida como `app` de `docker-compose.yml`:** `read_only` con `tmpfs: /tmp`, `cap_drop: ALL`, `no-new-privileges` y `stop_grace_period: 40s`. PostgreSQL añade las cinco capacidades que necesita el arranque de su imagen (`CHOWN`, `FOWNER`, `SETUID`, `SETGID` y `DAC_READ_SEARCH`). Esta última es para el `find` del arranque sobre un directorio de datos que ya es de `postgres` y `0700`: sin ella, el primer arranque pasa (el volumen vacío es de root) y cualquier reinicio del contenedor, de Docker o del servidor deja a PostgreSQL en un bucle de `Permission denied`.
+- **Dos redes por entorno, sin IPv6.** `edge` (Caddy y aplicación, con salida a internet) y `data` (aplicación y PostgreSQL, `internal: true`). Cada una tiene un **bridge con nombre fijo** (`ow-<entorno>-edge` y `ow-<entorno>-data`, 15 caracteres como máximo: `ow-staging-edge` los usa todos): el firewall de salida casa por interfaz.
 
   | | `edge` | `data` |
   |---|---|---|
@@ -198,7 +202,7 @@ cd /opt/opswatch/caddy && sudo docker compose --env-file caddy.env up -d --wait
 
   La mitad alta de cada `edge` (`ip_range`) es para lo que Compose reparte solo, así que la `.2` queda libre para Caddy aunque la aplicación arranque antes.
 - **`SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES` es la IP de Caddy con `/32`** (`DEPLOY_CADDY_IP` en el `.env` del entorno). `DeploymentGuardrails` exige la notación CIDR.
-- **`dns:` a resolvedores públicos** (1.1.1.1 y 9.9.9.9). Si el DNS del servidor es una dirección de enlace local, la regla de salida que bloquea la metadata (OW-057) dejaría a la aplicación sin resolver nombres.
+- **`dns:` a resolvedores públicos** (1.1.1.1 y 9.9.9.9), en la aplicación y en Caddy. Si el DNS del servidor es una dirección de enlace local o privada, la regla de salida que bloquea la metadata ([OW-057](#firewall-de-salida)) dejaría a la aplicación sin resolver nombres y a Caddy sin renovar certificados.
 - **Secretos como ficheros en `/run/secrets/`**, con el nombre de la propiedad (`configtree`). Nada va en variables de entorno: ni `docker inspect` ni `/proc/<pid>/environ` los muestran.
 - **Healthcheck de readiness**, cada 2 s mientras arranca (`start_interval`) y cada 30 s después.
 - **`restart: unless-stopped`, logs en JSON con rotación** (10 MB y 5 ficheros) y límites de memoria para un servidor de 4 GB:
@@ -250,6 +254,42 @@ Las claves de cada entorno se generan en su servidor y no se copian de `secrets/
 - **Sin HTTP/3:** solo se publica el 443 de TCP.
 - **Contenedor:** `read_only`, `cap_drop: ALL` más `NET_BIND_SERVICE`, y 128 MB. La imagen está fijada por el digest del índice multiplataforma.
 
+### Firewall de salida
+
+Capa 6 de la [protección SSRF](../security/ssrf-protection.md#capa-6-red-infraestructura) (OW-057): aunque un fallo de la aplicación dejara pasar una petición a una dirección no pública, la red la descarta. Aplica a los dos entornos y a las dos redes de cada uno.
+
+| Tráfico | Dónde se controla | Qué se hace |
+|---|---|---|
+| Reenviado (a internet, a otras máquinas, a otras redes de Docker) | `DOCKER-USER` → `OPSWATCH-FORWARD` | Lo establecido y lo que no sale del bridge pasan; lo que va a un rango no público se descarta |
+| Hacia el propio host (SSH, un servicio en `0.0.0.0`; también por el gateway de `data`) | `INPUT` → `OPSWATCH-INPUT` | Solo pasan las respuestas; lo demás se descarta |
+
+Los rangos son los de `IpRangeClassifier` (IPv4): `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16` (la metadata de la nube), `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.88.99/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4` y `240/4`.
+
+```bash
+sudo /opt/opswatch/bin/egress-firewall.sh apply    # pone las reglas (idempotente)
+sudo /opt/opswatch/bin/egress-firewall.sh check    # sale con error, y dice qué falta, si no están, no mandan o no cubren una red
+sudo /opt/opswatch/bin/egress-firewall.sh remove   # las quita (solo para diagnosticar)
+```
+
+- **Cómo se activa.** Una vez, antes de levantar los entornos: `systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service`. `install.sh` no la activa.
+- **La unidad** es `oneshot` con `RemainAfterExit`, va `Before=` de `docker.service`, es `PartOf=` de él y se instala con `RequiredBy=docker.service`. Así las reglas se aplican antes de que Docker arranque ningún contenedor (también cuando lo despierta `docker.socket`) y otra vez cada vez que Docker se reinicia. Va además `After=` de lo que carga las reglas del servidor en el arranque (`ufw`, `netfilter-persistent`, `nftables` y `firewalld`, los que no estén instalados no estorban), que vaciarían o reemplazarían las suyas. No tiene `ExecStop`: parar Docker o el servidor deja las reglas puestas.
+- **Falla cerrada.** Como `docker.service` la requiere, si `apply` falla Docker no arranca, ni reiniciándolo ni cuando lo despierta `docker.socket`: no sube ningún contenedor sin reglas. `docker.socket` también queda en fallo, así que un `docker ps` da «cannot connect». El efecto contrario también vale: **parar o reiniciar la unidad para o reinicia Docker**. Para volver a aplicar las reglas a mano se usa `egress-firewall.sh apply`, no `systemctl restart`.
+- **Si Docker no arranca por el firewall:**
+  1. `systemctl status opswatch-egress-firewall` y `journalctl -u opswatch-egress-firewall -b` dicen por qué falló `apply` (falta `iptables`, otra ejecución colgada del `flock`, el módulo `ip_tables`…).
+  2. Se arregla la causa y se prueba con `sudo /opt/opswatch/bin/egress-firewall.sh apply` y `check`.
+  3. `sudo systemctl reset-failed docker docker.socket opswatch-egress-firewall && sudo systemctl start docker`. Sin el `reset-failed`, `docker.socket` se queda cerrado por su límite de activaciones y Docker no vuelve.
+  4. Quitar la unidad de la ecuación (`systemctl disable`) deja Docker arrancar sin reglas: solo para una emergencia, y con los entornos parados.
+- **Solo toca lo suyo:** las cadenas `OPSWATCH-FORWARD` y `OPSWATCH-INPUT` y un salto a cada una en la primera posición de `DOCKER-USER` y de `INPUT`. Las carga de golpe con `iptables-restore --noflush`, con `iptables -w` y bajo un `flock`. Si `DOCKER-USER` aún no existe (el servidor arranca antes que Docker), la crea.
+- **`check`** exige:
+  - las cadenas con exactamente sus reglas, y un único salto en la primera posición de `DOCKER-USER` y de `INPUT`;
+  - que `FORWARD` pase por `DOCKER-USER` **y que ese salto sea su primera regla**: un `ACCEPT` anterior (ufw, firewalld, un script) deja pasar el tráfico sin llegar a las reglas. Con el backend nftables de Docker no hay salto, y `check` falla. Reiniciar Docker vuelve a poner el salto el primero (comprobado con Docker 29);
+  - que cada red `opswatch-<staging|prod>-<edge|data>` que exista use el bridge esperado (`ow-<entorno>-<edge|data>`). Una red creada sin esa opción recibe un bridge automático y queda fuera de las reglas sin que nada lo diga; se arregla recreándola desde `deploy/compose.yml`. Las redes que todavía no existen no son un fallo;
+  - que Docker responda: si no, `check` falla y lo dice.
+
+  Lo ejecuta cada hora `disk-check.sh`, que avisa al vigilante externo si falla ([copias de seguridad](#copias-de-seguridad)). OW-059 lo ejecutará además antes de cada despliegue.
+- **IPv6.** El servicio `app` lo apaga del todo (`sysctls: net.ipv6.conf.all.disable_ipv6`): hubo versiones de Docker (CVE-2024-32473, en la 26.0) que dejaban una dirección `fe80::` en redes sin IPv6, y con ella se llega al host sin pasar por ninguna regla.
+- **Límites:** solo IPv4 (sin reglas de `ip6tables`); recargar `firewalld` o vaciar `iptables` a mano quita las reglas; y OpsWatch no puede vigilar sitios de su propio servidor. Detalle y razones: [capa 6](../security/ssrf-protection.md#capa-6-red-infraestructura).
+
 ### Prueba en un runner
 
 `deploy/test/run.sh` levanta lo anterior en un Linux limpio con Docker: instala `deploy/` con `install.sh` bajo un directorio de pruebas, genera los secretos con `gen-secrets.sh`, arranca los dos entornos a la vez detrás de Caddy (certificado interno) y un Mailpit con STARTTLS y autenticación obligatorios. Después ejecuta `deploy/test/checks/*.sh` a la vez y resume el resultado.
@@ -263,6 +303,7 @@ sudo bash deploy/test/run.sh down                                          # qui
 ```
 
 - La imagen llega construida: es un paso aparte del workflow, con caché.
+- `up` aplica el firewall de salida antes de levantar los entornos y `down` lo quita, así que todos los checks corren con él puesto. Necesita además `iptables`, `python3` e `ip`, y se niega a empezar si ya existen las cadenas `OPSWATCH-*`.
 - Se niega a empezar si ya hay proyectos de Compose con los nombres de los entornos o algo escucha en el 80 o el 443. No es para un servidor de verdad.
 - Los checks corren en paralelo, cada uno con su salida en `$DEPLOY_TEST_STATE/out/` (por defecto `/tmp/opswatch-deploy-test`). Uno que cambie algo global (reiniciar Docker, por ejemplo) lleva `# deploy-check: alone` en sus primeras líneas y corre solo y al final. Un check nuevo es un fichero nuevo en `checks/`.
 - Espera por condición (`--wait`, healthchecks y consultas repetidas), nunca por tiempo fijo.
@@ -272,7 +313,8 @@ sudo bash deploy/test/run.sh down                                          # qui
 | `secrets.sh` | Ficheros `0400` del UID 10001 y con el formato que acepta la aplicación; `gen-secrets.sh` no sobrescribe; la aplicación los lee desde `/run/secrets/`; ningún secreto en `docker inspect` ni en el entorno de la aplicación o de PostgreSQL |
 | `proxy.sh` | Readiness a través de Caddy; ningún puerto publicado; HTTP a HTTPS y HSTS; `/actuator/*` cerrado; la clave de staging (cabecera, cookie y `/__access`); que ni ella ni el token de la baja de un clic quedan en el registro; la IP de Caddy coincide con la que acepta la aplicación; con un `X-Forwarded-For` falso el límite de login sigue contando la IP real, y un cliente con otra IP real no queda limitado |
 | `mail.sh` | Un registro en cada entorno entrega el email de verificación a un SMTP con STARTTLS obligatorio y autenticación |
-| `backup.sh` | Corre solo y al final: restaura sobre staging. Copia con escrituras en marcha, subida, descarga y restauración con los mismos datos; el objeto subido solo lo abren las claves del servidor y de Ricardo; una copia cortada, alterada o vieja hace fallar `restore-check.sh` y avisa; retención de 7, 4 y 5 sin tocar ficheros ajenos; una subida que falla no borra nada; ningún volcado en claro en disco; las unidades de systemd |
+| `egress.sh` (corre sola) | Los rangos de `egress-firewall.sh` son los de `IpRangeClassifier`. Sin las reglas, desde la aplicación de cada entorno responden la metadata (la real si el runner la tiene, y si no una simulada en `169.254.169.254`), el gateway de `edge` y el de `data` (con un servicio escuchando en el host) y una red privada (un `ip netns` con un par veth y una IP `10.x`); con ellas, ninguno, y tampoco otra red de Docker (a un contenedor suyo lo para Docker antes; al resto de esa red, una IP sin contenedor, lo descarta la regla de OpsWatch, y su contador sube). Siguen funcionando internet, DNS, PostgreSQL, el SMTP de prueba y la readiness a través de Caddy. `apply` dos veces deja las mismas reglas, y `check` falla si se rompe cada cosa que vigila. Repite todo tras `systemctl restart docker`, con la unidad instalada de verdad y las reglas quitadas antes: la unidad las pone otra vez antes de que arranque `dockerd`. Con la unidad rota (un parche en `/run` que hace fallar `ExecStart`), Docker no arranca ni reiniciándolo ni por `docker.socket`, no corre ningún contenedor, y al arreglarla vuelve todo con las reglas puestas. `check` falla con una regla ajena delante de `DOCKER-USER` en `FORWARD`, con una red sin su bridge y con Docker caído (con un `docker` de pega, sin tocar las redes de la pila). Los contenedores de la aplicación no tienen ninguna dirección IPv6, tampoco en `lo` |
+| `backup.sh` (corre solo) | Restaura sobre staging, así que no comparte la pila con nadie. Copia con escrituras en marcha, subida, descarga y restauración con los mismos datos; el objeto subido solo lo abren las claves del servidor y de Ricardo; una copia cortada, alterada o vieja hace fallar `restore-check.sh` y avisa; retención de 7, 4 y 5 sin tocar ficheros ajenos; una subida que falla no borra nada; ningún volcado en claro en disco; las unidades de systemd; y `disk-check.sh` avisa si faltan las reglas del firewall de salida |
 
 Límites de la prueba: no comprueba que Let's Encrypt emita (usa la CA interna), ni que `smtp.resend.com` acepte el correo, ni el comportamiento con el DNS real del servidor. Eso es de la F4.
 
@@ -290,7 +332,7 @@ Estado: implementado en OW-058, probado en un runner con un remoto local. R2, el
 - **Un solo trabajo a la vez por entorno** (`flock`): una copia `predeploy` que llega mientras corre la diaria espera hasta 15 minutos. Cualquier fallo sale con un código distinto de cero: OW-059 llamará a `backup.sh prod predeploy` y detendrá el despliegue si falla.
 - **Dos copias en el mismo segundo.** El nombre es la hora UTC al segundo, y dos copias seguidas son legítimas (la diaria y una lanzada a mano). Con el candado tomado, si el nombre ya existe en esa clase, en local o en el remoto, `backup.sh` espera al segundo siguiente (hasta 15 s; `BACKUP_STEM_WAIT_SECONDS`) y nunca pisa una copia: `rclone copyto --immutable` rechaza sobrescribir. El formato del nombre no cambia.
 - `restore-check.sh <entorno>`: baja la última copia diaria completa y la restaura en un PostgreSQL desechable (la misma imagen, por digest, que `compose.yml`; `--network none`; no toca la base real; se borra siempre al acabar). Falla si la copia tiene más de 48 h, está cortada o alterada, no se abre con la clave del servidor, `pg_restore` falla, el historial de Flyway no está completo o tiene migraciones fallidas, o los recuentos no coinciden con el manifiesto.
-- `disk-check.sh`: avisa si pasa del 80 % (`BACKUP_DISK_THRESHOLD`) el sistema de ficheros de `/`, el de los datos de Docker o el de las copias.
+- `disk-check.sh`: avisa si pasa del 80 % (`BACKUP_DISK_THRESHOLD`) el sistema de ficheros de `/`, el de los datos de Docker o el de las copias, y también si `egress-firewall.sh check` falla: otro programa puede quitar las [reglas de salida](#firewall-de-salida) con el servidor en marcha. No las repone: el aviso dice qué falta, y `egress-firewall.sh apply` las vuelve a poner.
 - **Avisos** al estilo de Healthchecks.io, una URL por trabajo (`HC_BACKUP_URL`, `HC_RESTORE_CHECK_URL`, `HC_DISK_URL`): `<url>/start` al empezar, `<url>` al acabar bien y `<url>/fail` con el motivo si falla. El motivo no lleva secretos ni lo que dice rclone, y la URL no sale en los registros. Un aviso que no sale no hace fallar un trabajo que fue bien: queda en el registro. Sin URL, los scripts funcionan y lo dicen.
 
 **Cifrado.** Dos destinatarios, y los scripts se niegan a seguir con menos: la clave del servidor (`/etc/opswatch/backup.agekey`, para que `restore-check.sh` abra las copias) y la de Ricardo (la privada en su gestor de contraseñas, nunca en el servidor). Cada script comprueba además que la clave del servidor es una de las destinatarias: una copia que el servidor no pudiera abrir no se hace. Las claves son las clásicas (`age1…`, con `age-keygen -pq=false`): age 1.4 genera por defecto claves poscuánticas (`age1pq1…`), que las versiones antiguas de `age` no abren, y no deja mezclar las dos familias en un fichero.
@@ -335,7 +377,7 @@ systemctl list-timers 'opswatch-*'
 |---|---|---|
 | `opswatch-backup@prod.timer` | Cada día a las 03:15 UTC (`Persistent`) | `backup.sh prod daily` |
 | `opswatch-restore-check@prod.timer` | Los domingos a las 05:00 UTC (`Persistent`) | `restore-check.sh prod` |
-| `opswatch-disk-check.timer` | Cada hora | `disk-check.sh` |
+| `opswatch-disk-check.timer` | Cada hora | `disk-check.sh` (disco y firewall de salida) |
 
 Los tres servicios corren con `UMask=0077`. Tras un cambio en las unidades (`install.sh` las actualiza en `/opt/opswatch/systemd/`), `sudo systemctl daemon-reload`. El registro de una ejecución: `journalctl -u 'opswatch-backup@prod'`.
 
