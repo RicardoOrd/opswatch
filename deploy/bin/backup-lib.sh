@@ -58,7 +58,8 @@ ping_send() {
   local args=(--config - --silent --show-error --fail --max-time 20 --retry 2 --retry-delay 2 --retry-connrefused)
   if [[ -n ${body} ]]; then
     # Sin caracteres de control y corto: Healthchecks.io guarda los primeros kilobytes
-    body=$(printf '%s' "${body}" | tr -d '\000-\010\013-\037' | head -c 500)
+    body=$(printf '%s' "${body:0:2000}" | tr -d '\000-\010\013-\037')
+    body=${body:0:500}
     args+=(--data-raw "${body}")
   fi
   # La URL entra por la entrada estándar: ni en `ps` ni en el registro
@@ -107,16 +108,97 @@ job_begin() {
   trap 'exit 143' TERM
 }
 
+# El aviso de fallo es lo que importa: sale aunque el `cleanup` del script falle (una variable sin definir, un fichero que ya
+# no está). Por eso el `cleanup` corre en un subshell, sin `set -eu`, y su fallo solo se anota
 on_exit() {
   local rc=$?
   trap - EXIT
+  set +eu
   if declare -F cleanup > /dev/null; then
-    cleanup || true
+    (
+      set +eu
+      cleanup
+    ) || warn "la limpieza final terminó con error (código $?)"
   fi
   if ((rc != 0)); then
     ping_fail "${FAIL_REASON:-${SCRIPT_NAME}: error inesperado (código ${rc}, ${ERR_AT:-sin línea})}"
   fi
   exit "${rc}"
+}
+
+# ------------------------------------------------------------------ sesión de snapshot de PostgreSQL
+
+# backup.sh necesita una sesión de psql que siga abierta mientras dura el volcado, para que el snapshot exportado no caduque.
+# Es un coproc: bash BORRA SNAP y SNAP_PID en cuanto el proceso termina, y con `set -u` leerlos después mata el script. Por eso
+# se copian el pid y los dos descriptores a snap_pid, snap_r y snap_w justo después de crearlo y no se vuelve a leer SNAP*.
+# Escribir en una sesión muerta da SIGPIPE: se hace en un subshell que lo ignora, y es un error normal (return 1).
+snap_pid=""
+snap_r=""
+snap_w=""
+SNAP_OUT=""
+
+# snapshot_open <comando…>: el comando es la sesión (docker exec -i … psql). Devuelve 1 si no se pudo abrir
+snapshot_open() {
+  snap_pid=""
+  snap_r=""
+  snap_w=""
+  coproc SNAP { "$@"; }
+  snap_pid=${SNAP_PID:-}
+  local out=${SNAP[0]:-} in=${SNAP[1]:-}
+  [[ -n ${out} && -n ${in} ]] || return 1
+  { exec {snap_w}>&"${in}" {snap_r}<&"${out}"; } 2> /dev/null || { snapshot_release; return 1; }
+}
+
+# snapshot_query <SQL>: la respuesta, sin el centinela, en SNAP_OUT. Devuelve 1 si la sesión se cortó o no respondió
+# (SNAP_TIMEOUT segundos, 600 por defecto)
+snapshot_query() {
+  local line
+  SNAP_OUT=""
+  [[ -n ${snap_w} && -n ${snap_r} ]] || return 1
+  (
+    trap '' PIPE
+    printf '%s\nSELECT %s;\n' "$1" "'__fin__'" >&"${snap_w}"
+  ) 2> /dev/null || return 1
+  while IFS= read -r -t "${SNAP_TIMEOUT:-600}" line <&"${snap_r}"; do
+    [[ ${line} != __fin__ ]] || return 0
+    SNAP_OUT+=${line}$'\n'
+  done
+  return 1
+}
+
+# Cierra la sesión: COMMIT y \q, y espera a que termine. Devuelve 1 si ya estaba cerrada (nadie leía su entrada)
+snapshot_close() {
+  local alive=1
+  if [[ -n ${snap_w} ]]; then
+    (
+      trap '' PIPE
+      printf 'COMMIT;\n\\q\n' >&"${snap_w}"
+    ) 2> /dev/null || alive=0
+  else
+    alive=0
+  fi
+  [[ -z ${snap_pid} ]] || wait "${snap_pid}" 2> /dev/null || true
+  snapshot_release
+  ((alive == 1))
+}
+
+# Suelta los descriptores y, si hace falta, mata la sesión (la limpieza de un fallo)
+snapshot_abort() {
+  [[ -z ${snap_pid} ]] || kill "${snap_pid}" 2> /dev/null || true
+  snapshot_release
+}
+
+snapshot_release() {
+  if [[ -n ${snap_w} ]]; then
+    exec {snap_w}>&-
+  fi
+  if [[ -n ${snap_r} ]]; then
+    exec {snap_r}<&-
+  fi
+  snap_pid=""
+  snap_r=""
+  snap_w=""
+  return 0
 }
 
 # ------------------------------------------------------------------ configuración
@@ -221,7 +303,7 @@ take_lock() {
 # El contenedor en marcha de un servicio de un entorno (vacío si no hay)
 compose_container() {
   docker ps --quiet --filter "label=com.docker.compose.project=opswatch-$1" \
-    --filter "label=com.docker.compose.service=$2" --filter status=running | head -n 1
+    --filter "label=com.docker.compose.service=$2" --filter status=running | sed -n 1p
 }
 
 # psql contra una base del PostgreSQL de un contenedor, por el socket (confianza local, como el healthcheck de Compose)
@@ -300,10 +382,10 @@ apply_retention() {
   local dir=$1 keep=$2 protected=$3 names newest="" stem name ext
   local -a kept=()
   names=$(list_names "${dir}") || die "no se pudo listar ${dir} para aplicar la retención"
-  mapfile -t kept < <(complete_stems <<< "${names}" | head -n "${keep}")
+  mapfile -t kept < <(complete_stems <<< "${names}" | sed -n "1,${keep}p")
   kept+=("${protected}")
   # Los ficheros sueltos más nuevos que la copia más nueva conservada no se tocan: pueden ser de una ejecución en curso
-  newest=$(printf '%s\n' "${kept[@]}" | LC_ALL=C sort -r | head -n 1)
+  newest=$(printf '%s\n' "${kept[@]}" | LC_ALL=C sort -r | sed -n 1p)
   # El manifiesto primero: una copia a medio borrar se queda sin manifiesto, que es lo mismo que no existir
   for ext in json dump; do
     while IFS= read -r name; do
@@ -324,7 +406,7 @@ latest_remote_copy() {
   local kind stem best="" best_kind="" names
   for kind in "$@"; do
     names=$(list_names "${REMOTE_ENV}/${kind}") || die "no se pudo listar ${REMOTE_ENV}/${kind}"
-    stem=$(complete_stems <<< "${names}" | head -n 1)
+    stem=$(complete_stems <<< "${names}" | sed -n 1p)
     [[ -n ${stem} ]] || continue
     if [[ -z ${best} || ${stem} > ${best} ]]; then
       best=${stem}

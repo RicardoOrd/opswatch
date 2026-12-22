@@ -96,7 +96,9 @@ else
   stem=${wanted}
   for candidate in daily predeploy weekly; do
     names=$(list_names "${REMOTE_ENV}/${candidate}") || die "no se pudo listar ${REMOTE_ENV}/${candidate}"
-    if complete_stems <<< "${names}" | grep -qx "${stem}"; then
+    complete=$(complete_stems <<< "${names}")
+    # Sin grep -q en una tubería: con pipefail, un grep que cierra antes de tiempo hace morir al productor y daría un falso «no existe»
+    if [[ $'\n'${complete}$'\n' == *$'\n'"${stem}"$'\n'* ]]; then
       kind=${candidate}
       break
     fi

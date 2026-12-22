@@ -44,7 +44,7 @@ take_lock restore-check 0
 # La imagen de PostgreSQL es la de producción: la que instaló install.sh en el entorno, por digest
 compose_file=${BACKUP_PREFIX}/${ENVIRONMENT}/compose.yml
 [[ -f ${compose_file} ]] || die "no existe ${compose_file}: ¿se ejecutó install.sh?"
-pg_image=$(grep -E '^[[:space:]]+image: postgres:' "${compose_file}" | head -n 1 | awk '{print $2}')
+pg_image=$(awk '/^[[:space:]]+image: postgres:/ {print $2; exit}' "${compose_file}")
 [[ ${pg_image} =~ ^postgres:[^@]+@sha256:[0-9a-f]{64}$ ]] || die "no se encontró la imagen de PostgreSQL por digest en ${compose_file}"
 
 latest_remote_copy daily

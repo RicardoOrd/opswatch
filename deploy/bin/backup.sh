@@ -9,6 +9,8 @@
 #   1. pg_dump -Fc dentro del contenedor de PostgreSQL, en streaming a age: ningún volcado sin cifrar toca el disco.
 #   2. El volcado y los recuentos de filas salen del mismo snapshot (pg_export_snapshot en una sesión REPEATABLE READ que
 #      sigue abierta mientras dura el volcado): la base recibe escrituras mientras se copia.
+#      Si esa sesión se corta antes de que pg_dump importe el snapshot, pg_dump falla y no hay copia; si se corta después, la
+#      copia es válida (los recuentos ya se habían leído) y, si la sesión ya había terminado al cerrarla, queda un aviso en el registro.
 #   3. Se guardan, en /var/backups/opswatch/<entorno>/<clase>/, dos ficheros cifrados con los destinatarios de
 #      BACKUP_AGE_RECIPIENTS: <AAAAMMDDTHHMMSSZ>.dump.age y <AAAAMMDDTHHMMSSZ>.json.age, el manifiesto (versión de Flyway,
 #      filas por tabla, SHA-256 del volcado cifrado y digest de la imagen desplegada).
@@ -44,30 +46,12 @@ require_key_in_recipients "${AGE_KEY_DEFAULT}"
 take_lock backup 900
 
 partials=()
-SNAP_PID=""
 
 cleanup() {
-  [[ -z ${SNAP_PID} ]] || kill "${SNAP_PID}" 2> /dev/null || true
+  snapshot_abort
   if ((${#partials[@]} > 0)); then
     rm -f -- "${partials[@]}"
   fi
-}
-
-# La sesión que exporta el snapshot sigue abierta (coproc) mientras dura el volcado. Lo que se le manda es SQL; para saber
-# dónde acaba cada respuesta se pide después un valor centinela
-start_snapshot() {
-  coproc SNAP { docker exec -i "${pg}" psql -X -q -A -t -v ON_ERROR_STOP=1 -U opswatch -d opswatch; }
-}
-
-snap_query() {
-  local line
-  SNAP_OUT=""
-  printf '%s\nSELECT %s;\n' "$1" "'__fin__'" >&"${SNAP[1]}" || return 1
-  while IFS= read -r -t 600 line <&"${SNAP[0]}"; do
-    [[ ${line} != __fin__ ]] || return 0
-    SNAP_OUT+=${line}$'\n'
-  done
-  return 1
 }
 
 last_line() {
@@ -77,13 +61,37 @@ last_line() {
 pg=$(compose_container "${ENVIRONMENT}" postgres)
 [[ -n ${pg} ]] || die "no hay un contenedor de PostgreSQL en marcha para ${COMPOSE_PROJECT}"
 
-stem=$(date -u +%Y%m%dT%H%M%SZ)
-created_at=$(date -u +%FT%TZ)
 local_dir=${ENV_BACKUPS}/${kind}
 install -d -m 0700 "${local_dir}"
 # Restos de una ejecución cortada
 find "${ENV_BACKUPS}" -maxdepth 2 -type f -regextype posix-extended -regex '.*/[0-9]{8}T[0-9]{6}Z\.(dump|json)\.age\.partial' -delete
-[[ ! -e ${local_dir}/${stem}.dump.age ]] || die "ya existe una copia ${stem} en ${local_dir}"
+
+# El nombre de la copia es la hora UTC, al segundo. Dos copias seguidas son legítimas (la diaria y una lanzada a mano, o una de
+# predeploy justo después), y en una máquina rápida caen en el mismo segundo. Con el candado ya tomado, nadie más está
+# escribiendo en esta clase: si el nombre ya existe, en local o en el remoto, se espera al segundo siguiente. Nunca se pisa una
+# copia, y el formato del nombre no cambia
+stem_taken() {
+  local name names
+  for name in "${stem}.dump.age" "${stem}.json.age"; do
+    [[ ! -e ${local_dir}/${name} ]] || return 0
+  done
+  # Con el remoto inalcanzable no se puede mirar allí: se sigue con la copia local (la subida fallará con su motivo, y
+  # `rclone copyto --immutable` nunca pisa un fichero que ya exista)
+  names=$(list_names "${REMOTE_ENV}/${kind}") || {
+    warn "no se pudo listar el remoto para reservar el nombre de la copia"
+    return 1
+  }
+  [[ $'\n'${names}$'\n' == *$'\n'"${stem}.dump.age"$'\n'* || $'\n'${names}$'\n' == *$'\n'"${stem}.json.age"$'\n'* ]]
+}
+stem_deadline=$((SECONDS + ${BACKUP_STEM_WAIT_SECONDS:-15}))
+stem=$(date -u +%Y%m%dT%H%M%SZ)
+while stem_taken; do
+  ((SECONDS < stem_deadline)) || die "no se pudo reservar un nombre de copia: ${stem} sigue ocupado"
+  log "Ya existe una copia ${stem} en ${kind}: se espera al segundo siguiente"
+  sleep 0.2
+  stem=$(date -u +%Y%m%dT%H%M%SZ)
+done
+created_at=${stem:0:4}-${stem:4:2}-${stem:6:2}T${stem:9:2}:${stem:11:2}:${stem:13:2}Z
 dump_file=${local_dir}/${stem}.dump.age
 manifest_file=${local_dir}/${stem}.json.age
 partials=("${dump_file}.partial" "${manifest_file}.partial")
@@ -104,16 +112,18 @@ else
 fi
 
 log "Copia ${kind} de ${ENVIRONMENT}: ${stem}"
-start_snapshot
-snap_query 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();' \
-  || die "no se pudo abrir la sesión del snapshot"
+# BACKUP_SNAPSHOT_APPNAME solo sirve a las pruebas: el nombre con el que reconocer la sesión en pg_stat_activity
+snapshot_open docker exec -i -e "PGAPPNAME=${BACKUP_SNAPSHOT_APPNAME:-opswatch-backup-snapshot}" "${pg}" \
+  psql -X -q -A -t -v ON_ERROR_STOP=1 -U opswatch -d opswatch || die "no se pudo abrir la sesión del snapshot"
+snapshot_query 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();' \
+  || die "la sesión del snapshot se cortó o no respondió (¿se reinició PostgreSQL?)"
 snapshot=$(last_line "${SNAP_OUT}")
 [[ ${snapshot} =~ ^[0-9A-F]+(-[0-9A-F]+)*$ ]] || die "PostgreSQL no devolvió un snapshot válido"
 
-snap_query "${FLYWAY_SQL};" || die "no se pudo leer el historial de Flyway (¿es la base de OpsWatch?)"
+snapshot_query "${FLYWAY_SQL};" || die "no se pudo leer el historial de Flyway (¿es la base de OpsWatch?) o la sesión del snapshot se cortó"
 flyway_version=$(last_line "${SNAP_OUT}")
 [[ -n ${flyway_version} ]] || die "el historial de Flyway no tiene ninguna migración aplicada"
-snap_query "${COUNTS_SQL};" || die "no se pudieron contar las filas de las tablas"
+snapshot_query "${COUNTS_SQL};" || die "no se pudieron contar las filas de las tablas o la sesión del snapshot se cortó"
 tables=$(last_line "${SNAP_OUT}")
 jq -e 'type == "object" and length > 0' <<< "${tables}" > /dev/null 2>&1 || die "los recuentos de filas no tienen la forma esperada"
 
@@ -121,9 +131,10 @@ jq -e 'type == "object" and length > 0' <<< "${tables}" > /dev/null 2>&1 || die 
 log "Volcado cifrado para ${AGE_RECIPIENT_COUNT} destinatarios"
 docker exec "${pg}" pg_dump --format=custom --snapshot="${snapshot}" -U opswatch -d opswatch \
   | age "${AGE_ARGS[@]}" > "${dump_file}.partial" || die "falló el volcado (pg_dump o age)"
-printf 'COMMIT;\n\\q\n' >&"${SNAP[1]}" || true
-wait "${SNAP_PID}" || true
-SNAP_PID=""
+# Con el volcado hecho, la sesión del snapshot ya no hace falta. Si se cortó mientras pg_dump trabajaba, la copia es válida:
+# pg_dump importa el snapshot al empezar y falla (invalid snapshot identifier) si la sesión que lo exportó ya no existe, así
+# que un volcado que terminó bien lo importó, y los recuentos del manifiesto se leyeron en esa misma sesión antes del volcado
+snapshot_close || warn "la sesión del snapshot ya no estaba abierta al terminar el volcado; la copia es válida (pg_dump importó el snapshot)"
 
 [[ -s ${dump_file}.partial ]] || die "el volcado cifrado está vacío"
 # La clave del servidor tiene que abrirlo, y por dentro tiene que ser un volcado de PostgreSQL en formato custom

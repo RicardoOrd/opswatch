@@ -59,7 +59,10 @@ have_age() {
   [[ -x ${dest}/age && -x ${dest}/age-keygen ]] && [[ $("${dest}/age" --version 2> /dev/null) == "v${AGE_VERSION}" ]]
 }
 have_rclone() {
-  [[ -x ${dest}/rclone ]] && [[ $("${dest}/rclone" version 2> /dev/null | head -n 1) == "rclone v${RCLONE_VERSION}" ]]
+  [[ -x ${dest}/rclone ]] || return 1
+  local version
+  version=$("${dest}/rclone" version 2> /dev/null) || return 1
+  [[ ${version%%$'\n'*} == "rclone v${RCLONE_VERSION}" ]]
 }
 
 need=()

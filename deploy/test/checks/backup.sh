@@ -7,9 +7,9 @@
 # Restaura sobre staging (para su aplicación y vuelve a arrancarla), por eso corre solo y al final. El remoto es un
 # directorio local de rclone y los avisos van a un servidor HTTP de python3 que los apunta (deploy/test/ping-server.py).
 # Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0
-# Los checks llaman a sus funciones por trap, en segundo plano o con wait_for (SC2317), miran el código de salida después de
+# Los checks llaman a sus funciones por trap, en segundo plano o con wait_for (SC2317, SC2329), miran el código de salida después de
 # redirigir la salida a un fichero (SC2181) y listan nombres de copia con formato fijo (SC2012, SC2094, SC2143)
-# shellcheck disable=SC2015,SC2317,SC2181,SC2012,SC2094,SC2143
+# shellcheck disable=SC2015,SC2317,SC2329,SC2181,SC2012,SC2094,SC2143
 # shellcheck source=deploy/test/lib.sh
 source "$(dirname "$0")/../lib.sh"
 
@@ -231,6 +231,7 @@ SELECT i, 'Ñandú ' || i || ' ✓ ' || md5(i::text) || E'\n"comillas" y \\ barr
 FROM generate_series(1, 3000) i;
 INSERT INTO backup_probe VALUES (0, '${MARKER}', '\\xdeadbeef', '{}', now());
 CREATE TABLE backup_writes (id bigserial PRIMARY KEY, payload text);
+CREATE TABLE backup_locktest (id int);
 SQL
 [[ $(sql -c 'SELECT count(*) FROM backup_probe') == 3001 ]] && ok "3 001 filas de prueba" || bad "no se crearon las filas de prueba"
 
@@ -241,6 +242,285 @@ latest_flyway() { DB=$1 sql -c 'SELECT version FROM flyway_schema_history WHERE 
 PROBE_HASH=$(table_hash opswatch backup_probe)
 FLYWAY_BEFORE=$(latest_flyway opswatch)
 FLYWAY_ROWS=$(sql -c 'SELECT count(*) FROM flyway_schema_history')
+
+# ------------------------------------------------------------------ la sesión del snapshot: se corta, y no mata el aviso
+
+# Un docker de mentira delante del verdadero, solo para estas pruebas: antes de `exec … pg_dump` corre SNAP_TEST_HOOK y le
+# pone a pg_dump el application_name SNAP_TEST_DUMP_APP, para reconocerlo en pg_stat_activity
+mkdir -p "${W}/bin"
+REAL_DOCKER=$(command -v docker)
+export REAL_DOCKER
+cat > "${W}/bin/docker" << 'WRAPPER'
+#!/usr/bin/env bash
+if [[ ${1-} == exec && " $* " == *" pg_dump "* ]]; then
+  [[ -z ${SNAP_TEST_HOOK:-} ]] || bash "${SNAP_TEST_HOOK}"
+  if [[ -n ${SNAP_TEST_DUMP_APP:-} ]]; then
+    set -- exec -e "PGAPPNAME=${SNAP_TEST_DUMP_APP}" "${@:2}"
+  fi
+fi
+exec "${REAL_DOCKER}" "$@"
+WRAPPER
+chmod +x "${W}/bin/docker"
+# Antes del volcado: espera a que alguien le avise de que la sesión ya está cortada
+cat > "${W}/hook-esperar.sh" << 'HOOK'
+#!/usr/bin/env bash
+for _ in $(seq 1 300); do
+  [[ -e ${SNAP_TEST_FLAG} ]] && exit 0
+  sleep 0.1
+done
+exit 1
+HOOK
+# Antes del volcado: un candado exclusivo en una tabla, para que pg_dump se quede esperando después de importar el snapshot
+cat > "${W}/hook-candado.sh" << 'HOOK'
+#!/usr/bin/env bash
+"${REAL_DOCKER}" exec -e PGAPPNAME=snap_b_locker "${SNAP_TEST_PG}" psql -X -q -U opswatch -d opswatch \
+  -c "BEGIN; LOCK TABLE backup_locktest IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(120)" > /dev/null 2>&1 &
+for _ in $(seq 1 200); do
+  held=$("${REAL_DOCKER}" exec "${SNAP_TEST_PG}" psql -X -At -U opswatch -d opswatch -c \
+    "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE a.application_name = 'snap_b_locker' AND l.granted AND l.mode = 'AccessExclusiveLock'")
+  [[ ${held} == 1 ]] && exit 0
+  sleep 0.1
+done
+exit 1
+HOOK
+export SNAP_TEST_PG=${pg}
+
+terminate_app() { # <application_name>: corta las sesiones con ese nombre y devuelve cuántas cortó
+  docker exec "${pg}" psql -X -At -U opswatch -d opswatch \
+    -c "SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$1') t WHERE true" 2> /dev/null
+}
+active_count() { # <application_name> <condición>
+  docker exec "${pg}" psql -X -At -U opswatch -d opswatch \
+    -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND $2" 2> /dev/null
+}
+
+# (a) La sesión se corta antes del volcado
+snap_cut_before_dump() {
+  check_begin "Sesión del snapshot cortada antes del volcado"
+  local d=${W}/etc-snap-a flag=${W}/snap-a.flag m rc
+  write_config "${d}" "bkt:${W}/remote-snap-a" "${SERVER_PUB} ${RICARDO_PUB}" "HC_BACKUP_URL=\"$(hc snap-a)\""
+  rm -f "${flag}"
+  (
+    until [[ $(terminate_app snap_a_session) -ge 1 ]]; do sleep 0.05; done
+    touch "${flag}"
+  ) &
+  local killer=$!
+  m=$(mark)
+  OPSWATCH_ETC="${d}" OPSWATCH_BACKUPS="${W}/bk-snap-a" PATH="${W}/bin:${PATH}" BACKUP_SNAPSHOT_APPNAME=snap_a_session \
+    SNAP_TEST_HOOK="${W}/hook-esperar.sh" SNAP_TEST_FLAG="${flag}" bash "${BIN}/backup.sh" staging daily > "${W}/out/snap-a.log" 2>&1
+  rc=$?
+  kill "${killer}" 2> /dev/null
+  [[ ${rc} -ne 0 ]] && ok "backup.sh sale con error (${rc})" || bad "backup.sh dio por buena una copia con la sesión cortada antes del volcado"
+  ! grep -qE 'unbound variable|Broken pipe' "${W}/out/snap-a.log" && ok "el error es controlado: sin «unbound variable» ni «Broken pipe»" || bad "error no controlado: $(grep -E 'unbound variable|Broken pipe' "${W}/out/snap-a.log" | head -n 2)"
+  [[ $(pings_since "${m}" snap-a) == "start fail" ]] && ok "avisó a start y a /fail" || bad "avisos: «$(pings_since "${m}" snap-a)»"
+  [[ -n $(fail_body_since "${m}" snap-a) ]] && ok "el aviso lleva un motivo: $(fail_body_since "${m}" snap-a | cut -c1-110)" || bad "el aviso /fail no lleva motivo"
+  [[ -z $(find "${W}/bk-snap-a" "${W}/remote-snap-a" -type f \( -name '*.partial' -o -name '*.age' \) 2> /dev/null) ]] \
+    && ok "ningún .partial ni copia nueva, en local ni en el remoto" || bad "quedaron ficheros: $(find "${W}/bk-snap-a" "${W}/remote-snap-a" -type f ! -name '.*.lock')"
+}
+
+# (b) La sesión se corta durante el volcado: pg_dump ya importó el snapshot (está esperando un candado) y termina bien. La
+# copia es válida: se comprueba que se abre, que es un volcado y que el manifiesto es el de esa sesión
+snap_cut_during_dump() {
+  check_begin "Sesión del snapshot cortada durante el volcado"
+  local d=${W}/etc-snap-b m rc
+  write_config "${d}" "bkt:${W}/remote-snap-b" "${SERVER_PUB} ${RICARDO_PUB}" "HC_BACKUP_URL=\"$(hc snap-b)\""
+  (
+    # Cuando pg_dump (el nuestro, por su application_name) espera el candado, ya tiene su snapshot: se corta la sesión y se
+    # suelta el candado
+    until [[ $(active_count snap_b_dump "wait_event_type = 'Lock'") -ge 1 ]]; do sleep 0.05; done
+    terminate_app snap_b_session > /dev/null
+    terminate_app snap_b_locker > /dev/null
+  ) &
+  local controller=$!
+  m=$(mark)
+  OPSWATCH_ETC="${d}" OPSWATCH_BACKUPS="${W}/bk-snap-b" PATH="${W}/bin:${PATH}" BACKUP_SNAPSHOT_APPNAME=snap_b_session \
+    SNAP_TEST_HOOK="${W}/hook-candado.sh" SNAP_TEST_DUMP_APP=snap_b_dump bash "${BIN}/backup.sh" staging daily > "${W}/out/snap-b.log" 2>&1
+  rc=$?
+  kill "${controller}" 2> /dev/null
+  terminate_app snap_b_locker > /dev/null
+  [[ ${rc} -eq 0 ]] && ok "una sesión cortada con el volcado ya en marcha no tira la copia" || bad "backup.sh falló (${rc}): $(tail -n 5 "${W}/out/snap-b.log")"
+  [[ $(pings_since "${m}" snap-b) == "start ok" ]] && ok "avisó a start y a ok" || bad "avisos: «$(pings_since "${m}" snap-b)»"
+  local stem dump manifest
+  stem=$(find "${W}/bk-snap-b/staging/daily" -name '*.dump.age' -printf '%f\n' 2> /dev/null | sed 's/\.dump\.age$//' | head -n 1)
+  dump=${W}/bk-snap-b/staging/daily/${stem}.dump.age
+  manifest=${W}/bk-snap-b/staging/daily/${stem}.json.age
+  [[ -n ${stem} && -s ${dump} && -s ${manifest} && -s ${W}/remote-snap-b/staging/daily/${stem}.json.age ]] && ok "la copia ${stem} está completa, en local y en el remoto" || bad "falta la copia"
+  [[ $(age -d -i "${W}/server.key" "${dump}" 2> /dev/null | head -c 5) == "${MAGIC}" ]] && ok "se abre y es un volcado de PostgreSQL" || bad "la copia no se abre como volcado"
+  [[ $(age -d -i "${W}/server.key" "${manifest}" 2> /dev/null | jq -r '.tables | has("public.backup_locktest")') == true ]] && ok "el manifiesto trae los recuentos de la sesión cortada" || bad "el manifiesto no es el esperado"
+  [[ -z $(find "${W}/bk-snap-b" -name '*.partial') ]] && ok "ningún .partial" || bad "quedó un .partial"
+}
+
+# La sesión de mentira de las pruebas del coproc: modo normal, cierra-antes (termina tras la 2.ª consulta, antes del \q),
+# muere-pronto (tras la 1.ª) e inmediato (ni arranca)
+cat > "${W}/fake-session.sh" << 'FAKE'
+#!/usr/bin/env bash
+mode=$1
+[[ ${mode} != inmediato ]] || exit 1
+answered=0
+last=""
+while IFS= read -r line; do
+  if [[ ${line} == "SELECT '__fin__';" ]]; then
+    [[ ${last} != *pg_export_snapshot* ]] || echo 00000003-0000001B-1
+    echo __fin__
+    answered=$((answered + 1))
+    [[ ${mode} == muere-pronto && ${answered} -ge 1 ]] && exit 0
+    [[ ${mode} == cierra-antes && ${answered} -ge 2 ]] && exit 0
+  elif [[ ${line} == '\q' ]]; then
+    exit 0
+  fi
+  last=${line}
+done
+FAKE
+# El script de mentira de backup.sh, con set -euo pipefail como el verdadero: abre la sesión, hace dos consultas y la cierra,
+# <vueltas> veces. Cuenta las vueltas terminadas y las que acabaron en un error controlado
+cat > "${W}/snap-harness.sh" << 'HARNESS'
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_NAME=harness
+# shellcheck disable=SC1091
+source "$1/backup-lib.sh"
+mode=$2
+laps=$3
+done_laps=0
+controlled=0
+for ((i = 0; i < laps; i++)); do
+  if snapshot_open bash "$4" "${mode}" && snapshot_query 'BEGIN; SELECT pg_export_snapshot();' \
+    && [[ ${SNAP_OUT} == *00000003-0000001B-1* ]] && snapshot_query 'SELECT 1;'; then
+    # Cerrar una sesión que ya terminó no es un error: devuelve 1 y no mata nada
+    snapshot_close || true
+    done_laps=$((done_laps + 1))
+  else
+    snapshot_abort
+    controlled=$((controlled + 1))
+  fi
+done
+echo "RESULT terminadas=${done_laps} controladas=${controlled}"
+HARNESS
+# El aviso de /fail sale aunque el cleanup del script reviente por una variable sin definir
+cat > "${W}/onexit-harness.sh" << 'HARNESS'
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_NAME=harness
+# shellcheck disable=SC1091
+source "$1/backup-lib.sh"
+HC_X=$2
+job_begin HC_X
+cleanup() {
+  echo "${variable_que_no_existe}"
+}
+ping_start
+if [[ $3 == die ]]; then
+  die "motivo de prueba"
+fi
+false
+HARNESS
+
+snap_unit() {
+  check_begin "Sesión del snapshot: cortes y carreras (sesiones de mentira, 200 vueltas cada modo)"
+  local mode out
+  for mode in normal cierra-antes muere-pronto inmediato; do
+    out=$(bash "${W}/snap-harness.sh" "${BIN}" "${mode}" 200 "${W}/fake-session.sh" 2>&1)
+    case ${mode} in
+      normal | cierra-antes) expected="RESULT terminadas=200 controladas=0" ;;
+      *) expected="RESULT terminadas=0 controladas=200" ;;
+    esac
+    [[ $(tail -n 1 <<< "${out}") == "${expected}" ]] && ok "modo ${mode}: ${expected#RESULT }" || bad "modo ${mode}: «$(tail -n 3 <<< "${out}")»"
+    ! grep -qE 'unbound variable|Broken pipe|Terminated' <<< "${out}" && ok "modo ${mode}: sin errores de bash" || bad "modo ${mode}: $(grep -E 'unbound variable|Broken pipe|Terminated' <<< "${out}" | head -n 2)"
+  done
+  local m
+  for how in die falla; do
+    m=$(mark)
+    bash "${W}/onexit-harness.sh" "${BIN}" "$(hc "onexit-${how}")" "${how}" > "${W}/out/onexit-${how}.log" 2>&1
+    [[ $? -ne 0 && $(pings_since "${m}" "onexit-${how}") == "start fail" ]] && ok "con un cleanup que revienta (${how}), el aviso /fail sale igualmente" \
+      || bad "cleanup que revienta (${how}): «$(pings_since "${m}" "onexit-${how}")»: $(tail -n 3 "${W}/out/onexit-${how}.log")"
+  done
+  fail_body_since "${m}" "onexit-falla" | grep -q 'error inesperado' && ok "sin motivo propio, el aviso dice «error inesperado» con la línea" || bad "el aviso de un fallo inesperado no lleva motivo"
+}
+
+# Dos copias en el mismo segundo: un `date` de mentira devuelve el mismo nombre las primeras veces que backup.sh lo pide, sin
+# depender de lo rápida que sea la máquina. DATE_FIXED es un nombre que ya existe (en local o en el remoto) y
+# DATE_FIXED_CALLS las veces que se devuelve antes de pasar a la hora de verdad
+mkdir -p "${W}/bin-date"
+REAL_DATE=$(command -v date)
+export REAL_DATE
+cat > "${W}/bin-date/date" << 'WRAPPER'
+#!/usr/bin/env bash
+if [[ ${1-} == -u && ${2-} == +%Y%m%dT%H%M%SZ && -n ${DATE_FIXED:-} ]]; then
+  calls=$(cat "${DATE_COUNTER}" 2> /dev/null || echo 0)
+  if ((calls < DATE_FIXED_CALLS)); then
+    echo $((calls + 1)) > "${DATE_COUNTER}"
+    echo "${DATE_FIXED}"
+    exit 0
+  fi
+fi
+exec "${REAL_DATE}" "$@"
+WRAPPER
+chmod +x "${W}/bin-date/date"
+
+# stem_collision <caso> <dónde está ocupado el nombre: local|remoto> <veces que se devuelve> <espera máxima>
+stem_collision_run() {
+  local scn=$1 where=$2 calls=$3 wait_max=$4 d=${W}/etc-col-$1 bk=${W}/bk-col-$1 rem=${W}/remote-col-$1
+  local fixed dir
+  fixed=$("${REAL_DATE}" -u -d '-1 hour' +%Y%m%dT%H%M%SZ)
+  write_config "${d}" "bkt:${rem}" "${SERVER_PUB} ${RICARDO_PUB}" "HC_BACKUP_URL=\"$(hc "col-${scn}")\""
+  if [[ ${where} == local ]]; then dir=${bk}/staging/daily; else dir=${rem}/staging/daily; fi
+  mkdir -p "${dir}"
+  echo ocupado > "${dir}/${fixed}.dump.age"
+  echo ocupado > "${dir}/${fixed}.json.age"
+  : > "${W}/col-${scn}.counter"
+  echo 0 > "${W}/col-${scn}.counter"
+  COL_FIXED=${fixed}
+  COL_DIR=${dir}
+  COL_MARK=$(mark)
+  OPSWATCH_ETC="${d}" OPSWATCH_BACKUPS="${bk}" PATH="${W}/bin-date:${PATH}" DATE_FIXED="${fixed}" DATE_FIXED_CALLS="${calls}" \
+    DATE_COUNTER="${W}/col-${scn}.counter" BACKUP_STEM_WAIT_SECONDS="${wait_max}" bash "${BIN}/backup.sh" staging daily > "${W}/out/col-${scn}.log" 2>&1
+  COL_RC=$?
+}
+
+stem_collision() {
+  check_begin "Dos copias en el mismo segundo"
+  local scn where new
+  for spec in "local-ocupado:local" "remoto-ocupado:remoto"; do
+    scn=${spec%%:*}
+    where=${spec##*:}
+    stem_collision_run "${scn}" "${where}" 3 15
+    [[ ${COL_RC} -eq 0 ]] && ok "${scn}: la segunda copia se hace (rc 0)" || bad "${scn}: rc ${COL_RC}: $(tail -n 4 "${W}/out/col-${scn}.log")"
+    [[ $(< "${W}/col-${scn}.counter") == 3 ]] && grep -q "Ya existe una copia ${COL_FIXED}" "${W}/out/col-${scn}.log" \
+      && ok "${scn}: esperó, por condición, a que el nombre dejara de estar ocupado" || bad "${scn}: no esperó: contador $(< "${W}/col-${scn}.counter")"
+    new=$(find "${W}/bk-col-${scn}/staging/daily" -name '*.json.age' -printf '%f\n' | sed 's/\.json\.age$//' | grep -v "^${COL_FIXED}\$")
+    [[ -n ${new} && ${new} > "${COL_FIXED}" && -s ${W}/remote-col-${scn}/staging/daily/${new}.dump.age ]] \
+      && ok "${scn}: la copia nueva (${new}) tiene otro nombre y está en el remoto" || bad "${scn}: no hay una copia nueva con otro nombre: «${new}»"
+    [[ $(< "${COL_DIR}/${COL_FIXED}.dump.age") == ocupado && $(< "${COL_DIR}/${COL_FIXED}.json.age") == ocupado ]] \
+      && ok "${scn}: la copia que ocupaba el nombre no se tocó" || bad "${scn}: se pisó la copia que ocupaba el nombre"
+    [[ $(pings_since "${COL_MARK}" "col-${scn}") == "start ok" ]] && ok "${scn}: avisó a start y a ok" || bad "${scn}: avisos «$(pings_since "${COL_MARK}" "col-${scn}")»"
+  done
+  # Si el nombre no se libera nunca, falla con un motivo y no pisa nada
+  stem_collision_run siempre-ocupado local 100000 2
+  [[ ${COL_RC} -ne 0 ]] && grep -q 'no se pudo reservar un nombre de copia' "${W}/out/col-siempre-ocupado.log" \
+    && ok "siempre-ocupado: con el nombre siempre ocupado falla al acabar la espera" || bad "siempre-ocupado: rc ${COL_RC}: $(tail -n 3 "${W}/out/col-siempre-ocupado.log")"
+  [[ $(pings_since "${COL_MARK}" col-siempre-ocupado) == "start fail" ]] && fail_body_since "${COL_MARK}" col-siempre-ocupado | grep -q 'nombre de copia' \
+    && ok "siempre-ocupado: avisó a /fail con el motivo" || bad "siempre-ocupado: avisos «$(pings_since "${COL_MARK}" col-siempre-ocupado)»"
+  [[ $(find "${W}/bk-col-siempre-ocupado" "${W}/remote-col-siempre-ocupado" -type f \( -name "*.age" -o -name "*.partial" \) 2> /dev/null | wc -l) -eq 2 ]] \
+    && ok "siempre-ocupado: no se escribió nada más que la copia que ya estaba" || bad "siempre-ocupado: aparecieron ficheros nuevos"
+}
+
+snap_pids=()
+for group in snap_cut_before_dump snap_cut_during_dump snap_unit stem_collision; do
+  ( "${group}" > "${W}/out/grp-snap-${group}.out" 2>&1 ) &
+  snap_pids+=($!)
+done
+
+# Se esperan antes de restaurar: restore.sh corta todas las conexiones de la base
+join_snap_group() {
+  local pid f
+  for pid in "${snap_pids[@]}"; do
+    wait "${pid}"
+  done
+  for f in "${W}"/out/grp-snap-*.out; do
+    cat "${f}"
+    checks_failed=$((checks_failed + $(grep -c '^  FAIL' "${f}")))
+  done
+}
 
 # ------------------------------------------------------------------ la copia, con escrituras en marcha
 
@@ -315,10 +595,28 @@ ricardo_sum=$(age -d -i "${W}/ricardo.key" "${obj}" 2> /dev/null | sha256sum | c
 
 # ------------------------------------------------------------------ segunda copia y prueba de restauración
 
+# Una prueba que no pudo preparar su caso no sigue con datos equivocados: lo dice y se detiene
+abort() {
+  bad "$1: la prueba se detiene, lo que sigue dependía de eso"
+  finish
+}
+rename_copy() { # <directorio> <de> <a>: el volcado y su manifiesto
+  local dir=$1 from=$2 to=$3 ext
+  for ext in dump json; do
+    mv "${dir}/${from}.${ext}.age" "${dir}/${to}.${ext}.age" || return 1
+  done
+}
+copy_intact() { # <volcado> <manifiesto>: la suma del volcado es la que dice el manifiesto
+  [[ $(sha256sum "$1" | cut -d' ' -f1) == "$(age -d -i "${W}/server.key" "$2" 2> /dev/null | jq -r .dump_sha256)" ]]
+}
+stems_in() { # <directorio>: los nombres de copia con volcado, de más viejo a más nuevo
+  find "$1" -maxdepth 1 -name '*.dump.age' -printf '%f\n' 2> /dev/null | sed 's/\.dump\.age$//' | LC_ALL=C sort
+}
+
 check_begin "restore-check.sh con la última copia diaria"
-bash "${BIN}/backup.sh" staging daily > "${W}/out/backup2.log" 2>&1 && ok "segunda copia diaria" || bad "la segunda copia falló: $(tail -n 8 "${W}/out/backup2.log")"
-STEM2=$(ls "${LOCAL}" | sed -n 's/^\(.*\)\.dump\.age$/\1/p' | sort | tail -n 1)
-[[ ${STEM2} > "${STEM1}" ]] && ok "la segunda copia (${STEM2}) es posterior a la primera" || bad "los nombres no están en orden"
+bash "${BIN}/backup.sh" staging daily > "${W}/out/backup2.log" 2>&1 && ok "segunda copia diaria" || abort "la segunda copia falló: $(tail -n 8 "${W}/out/backup2.log")"
+STEM2=$(stems_in "${LOCAL}" | tail -n 1)
+[[ ${STEM2} > "${STEM1}" ]] && ok "la segunda copia (${STEM2}) tiene un nombre posterior al de la primera (${STEM1})" || abort "las dos copias seguidas no tienen nombres distintos y ordenados (${STEM1}, ${STEM2})"
 [[ ! -e ${REMOTE_ENV}/weekly/${STEM2}.dump.age ]] && ok "la segunda de la semana no va a weekly" || bad "la segunda copia de la semana fue a weekly"
 
 restore_check() { # restore_check <log>: deja RC y las marcas de avisos de esa ejecución
@@ -334,46 +632,49 @@ grep -q "daily/${STEM2}" "${W}/out/rc-ok.log" && ok "usó la última copia (${ST
 
 check_begin "restore-check.sh con copias malas"
 obj2=${REMOTE_ENV}/daily/${STEM2}.dump.age
+man2=${REMOTE_ENV}/daily/${STEM2}.json.age
+copy_intact "${obj2}" "${man2}" || abort "la copia ${STEM2} no está intacta antes de dañarla"
 cp -p "${obj2}" "${W}/dump2.good"
-cp -p "${REMOTE_ENV}/daily/${STEM2}.json.age" "${W}/json2.good"
+cp -p "${man2}" "${W}/json2.good"
 size=$(stat -c %s "${obj2}")
 head -c $((size - 4096)) "${W}/dump2.good" > "${obj2}"
+{ [[ $(stat -c %s "${obj2}") -lt ${size} ]] && ! copy_intact "${obj2}" "${man2}"; } || abort "no se pudo cortar la copia ${STEM2}"
+ok "la copia ${STEM2} quedó cortada (comprobado antes de probarla)"
 restore_check "${W}/out/rc-cortada.log"
 [[ ${RC} -ne 0 && $(pings_since "${PM}" restore) == "start fail" ]] && fail_body_since "${PM}" restore | grep -q 'cortada o alterada' \
   && ok "una copia cortada falla y avisa a /fail" || bad "copia cortada: rc ${RC}, «$(pings_since "${PM}" restore)»"
 cp -p "${W}/dump2.good" "${obj2}"
 # Un byte cambiado a la mitad: la suma del manifiesto ya no coincide
 printf '\x00' | dd of="${obj2}" bs=1 seek=$((size / 2)) conv=notrunc 2> /dev/null
+{ [[ $(stat -c %s "${obj2}") -eq ${size} ]] && ! copy_intact "${obj2}" "${man2}"; } || abort "no se pudo alterar la copia ${STEM2}"
 restore_check "${W}/out/rc-alterada.log"
 [[ ${RC} -ne 0 && $(pings_since "${PM}" restore) == "start fail" ]] && ok "una copia alterada falla y avisa a /fail" || bad "copia alterada: rc ${RC}, «$(pings_since "${PM}" restore)»"
-# Alterada y con la suma al día: age la rechaza al descifrar (el cifrado autentica), y la prueba falla igualmente
+# Sin manifiesto, la copia no está completa: se ignora y se usa la anterior
 cp -p "${W}/dump2.good" "${obj2}"
-rm -f "${REMOTE_ENV}/daily/${STEM2}.json.age"
+rm "${man2}" || abort "no se pudo quitar el manifiesto de ${STEM2}"
+[[ ! -e ${man2} && -e ${REMOTE_ENV}/daily/${STEM1}.json.age ]] || abort "el estado de las copias no es el que necesita la prueba del manifiesto ausente"
 restore_check "${W}/out/rc-sinmanifiesto.log"
 [[ ${RC} -eq 0 ]] && grep -q "daily/${STEM1}" "${W}/out/rc-sinmanifiesto.log" && ! grep -q "daily/${STEM2}" "${W}/out/rc-sinmanifiesto.log" \
   && ok "una copia sin manifiesto se ignora: usa la anterior (${STEM1})" || bad "copia sin manifiesto: rc ${RC}: $(tail -n 4 "${W}/out/rc-sinmanifiesto.log")"
-cp -p "${W}/json2.good" "${REMOTE_ENV}/daily/${STEM2}.json.age"
+cp -p "${W}/json2.good" "${man2}"
+copy_intact "${obj2}" "${man2}" || abort "no se pudo restablecer la copia ${STEM2}"
 restore_check "${W}/out/rc-vuelta.log"
 [[ ${RC} -eq 0 ]] && ok "con la copia restablecida vuelve a pasar" || bad "restore-check.sh no se recuperó"
 # Más de 48 horas sin copia nueva: se renombran las dos, con la fecha de hace tres días
 old_a=$(date -u -d '-3 days' +%Y%m%dT%H%M%SZ)
 old_b=$(date -u -d '-3 days +1 min' +%Y%m%dT%H%M%SZ)
-for ext in dump json; do
-  mv "${REMOTE_ENV}/daily/${STEM1}.${ext}.age" "${REMOTE_ENV}/daily/${old_a}.${ext}.age"
-  mv "${REMOTE_ENV}/daily/${STEM2}.${ext}.age" "${REMOTE_ENV}/daily/${old_b}.${ext}.age"
-done
+rename_copy "${REMOTE_ENV}/daily" "${STEM1}" "${old_a}" || abort "no se pudo envejecer la copia ${STEM1}"
+rename_copy "${REMOTE_ENV}/daily" "${STEM2}" "${old_b}" || abort "no se pudo envejecer la copia ${STEM2}"
 restore_check "${W}/out/rc-vieja.log"
 [[ ${RC} -ne 0 && $(pings_since "${PM}" restore) == "start fail" ]] && fail_body_since "${PM}" restore | grep -q 'más de 48 h' \
   && ok "con la última copia de hace tres días falla y avisa" || bad "copia vieja: rc ${RC}, «$(pings_since "${PM}" restore)»"
-for ext in dump json; do
-  mv "${REMOTE_ENV}/daily/${old_a}.${ext}.age" "${REMOTE_ENV}/daily/${STEM1}.${ext}.age"
-  mv "${REMOTE_ENV}/daily/${old_b}.${ext}.age" "${REMOTE_ENV}/daily/${STEM2}.${ext}.age"
-done
+rename_copy "${REMOTE_ENV}/daily" "${old_a}" "${STEM1}" || abort "no se pudo devolver su nombre a ${STEM1}"
+rename_copy "${REMOTE_ENV}/daily" "${old_b}" "${STEM2}" || abort "no se pudo devolver su nombre a ${STEM2}"
 # Sin copias en el remoto
-mv "${REMOTE_ENV}/daily" "${REMOTE_ENV}/daily.apartada"
+mv "${REMOTE_ENV}/daily" "${REMOTE_ENV}/daily.apartada" || abort "no se pudo apartar el directorio de copias"
 restore_check "${W}/out/rc-vacio.log"
 [[ ${RC} -ne 0 && $(pings_since "${PM}" restore) == "start fail" ]] && ok "sin ninguna copia falla y avisa" || bad "remoto sin copias: rc ${RC}"
-mv "${REMOTE_ENV}/daily.apartada" "${REMOTE_ENV}/daily"
+mv "${REMOTE_ENV}/daily.apartada" "${REMOTE_ENV}/daily" || abort "no se pudo devolver el directorio de copias"
 [[ -z $(docker ps -aq --filter "label=opswatch.restore-check=staging") ]] && ok "ninguna de estas ejecuciones dejó un contenedor" || bad "una ejecución fallida dejó un contenedor desechable"
 
 # ------------------------------------------------------------------ retención
@@ -500,36 +801,66 @@ else
   bad "no hay systemd en marcha: el check necesita un Linux con systemd (el runner lo tiene)"
 fi
 
+join_snap_group
+
 # ------------------------------------------------------------------ restauración
 
-check_begin "restore.sh: la confirmación y una copia cortada no tocan nada"
+check_begin "restore.sh: la confirmación y una copia dañada no tocan nada"
 state_of_db() { echo "$(table_hash opswatch backup_probe) $(DB=opswatch sql -c 'SELECT count(*) FROM backup_writes') $(DB=postgres sql -c "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database")"; }
+app_running() { [[ -n $(docker ps -q --filter "id=${app}" --filter status=running) ]]; }
+[[ -z $(DB=postgres sql -c "SELECT datname FROM pg_database WHERE datname LIKE 'opswatch_antes_%'") ]] || abort "ya hay una base opswatch_antes_*: algún caso anterior cambió la base"
 db_state_before=$(state_of_db)
+app_running || abort "la aplicación de staging no está en marcha antes de restaurar"
+
+# `latest` es la copia completa más nueva de daily y de predeploy juntas: la prueba lo comprueba en vez de suponerlo
+newest_daily=$(stems_in "${REMOTE_ENV}/daily" | tail -n 1)
+newest_predeploy=$(stems_in "${REMOTE_ENV}/predeploy" | tail -n 1)
+if [[ ${newest_daily} > "${newest_predeploy}" ]]; then expected_latest=daily/${newest_daily}; else expected_latest=predeploy/${newest_predeploy}; fi
 echo "no" | bash "${BIN}/restore.sh" staging latest --key "${W}/ricardo.key" > "${W}/out/restore-no.log" 2>&1
 [[ $? -ne 0 ]] && grep -q 'cancelado' "${W}/out/restore-no.log" && ok "sin la confirmación escrita no restaura" || bad "restore.sh siguió sin confirmación"
-[[ $(state_of_db) == "${db_state_before}" && -n $(docker ps -q --filter "id=${app}") ]] && ok "y no cambió nada: ni las bases ni la aplicación" || bad "restore.sh cambió algo sin confirmación"
+grep -q "Descargando ${expected_latest}\$" "${W}/out/restore-no.log" && ok "latest es la más nueva de daily y predeploy juntas (${expected_latest})" || bad "latest no eligió ${expected_latest}: $(grep Descargando "${W}/out/restore-no.log")"
+[[ $(state_of_db) == "${db_state_before}" ]] && app_running && ok "y no cambió nada: ni las bases ni la aplicación" || bad "restore.sh cambió algo sin confirmación"
 
-latest_dump=$(ls "${REMOTE_ENV}/daily"/*.dump.age | sort | tail -n 1)
-cp -p "${latest_dump}" "${W}/latest.good"
-head -c $(($(stat -c %s "${latest_dump}") - 2048)) "${W}/latest.good" > "${latest_dump}"
-bash "${BIN}/restore.sh" staging latest --key "${W}/ricardo.key" --yes > "${W}/out/restore-cortada.log" 2>&1
-[[ $? -ne 0 ]] && grep -q 'cortada o alterada' "${W}/out/restore-cortada.log" && ok "una copia cortada se rechaza antes de tocar la base" || bad "restore.sh no rechazó una copia cortada"
-[[ $(state_of_db) == "${db_state_before}" && -n $(docker ps -q --filter "id=${app}") ]] && ok "la base y la aplicación siguen igual" || bad "una copia cortada cambió algo"
-cp -p "${W}/latest.good" "${latest_dump}"
+# La copia que se daña es la que se pide por su nombre, y antes de pedirla se comprueba que está dañada
+cut_stem=${newest_daily}
+cut_obj=${REMOTE_ENV}/daily/${cut_stem}.dump.age
+cut_man=${REMOTE_ENV}/daily/${cut_stem}.json.age
+copy_intact "${cut_obj}" "${cut_man}" || abort "la copia daily/${cut_stem} no está intacta antes de dañarla"
+cp -p "${cut_obj}" "${W}/cut.good"
+cut_size=$(stat -c %s "${cut_obj}")
+head -c $((cut_size - 2048)) "${W}/cut.good" > "${cut_obj}"
+{ [[ $(stat -c %s "${cut_obj}") -lt ${cut_size} ]] && ! copy_intact "${cut_obj}" "${cut_man}"; } || abort "no se pudo cortar la copia daily/${cut_stem}"
+ok "la copia daily/${cut_stem} quedó cortada (comprobado antes de restaurarla)"
+bash "${BIN}/restore.sh" staging "daily/${cut_stem}" --key "${W}/ricardo.key" --yes > "${W}/out/restore-cortada.log" 2>&1
+[[ $? -ne 0 ]] && grep -q 'cortada o alterada' "${W}/out/restore-cortada.log" && grep -q "Descargando daily/${cut_stem}\$" "${W}/out/restore-cortada.log" \
+  && ok "restore.sh rechaza la copia cortada que se le pidió, antes de tocar la base" || bad "restore.sh no rechazó la copia cortada daily/${cut_stem}: $(tail -n 4 "${W}/out/restore-cortada.log")"
+[[ $(state_of_db) == "${db_state_before}" ]] && app_running && ok "la base y la aplicación siguen igual" || bad "una copia cortada cambió algo"
+cp -p "${W}/cut.good" "${cut_obj}"
+printf '\x00' | dd of="${cut_obj}" bs=1 seek=$((cut_size / 2)) conv=notrunc 2> /dev/null
+{ [[ $(stat -c %s "${cut_obj}") -eq ${cut_size} ]] && ! copy_intact "${cut_obj}" "${cut_man}"; } || abort "no se pudo alterar la copia daily/${cut_stem}"
+bash "${BIN}/restore.sh" staging "daily/${cut_stem}" --key "${W}/ricardo.key" --yes > "${W}/out/restore-alterada.log" 2>&1
+[[ $? -ne 0 ]] && grep -q 'cortada o alterada' "${W}/out/restore-alterada.log" && [[ $(state_of_db) == "${db_state_before}" ]] && app_running \
+  && ok "una copia alterada también se rechaza sin tocar nada" || bad "restore.sh no rechazó la copia alterada daily/${cut_stem}"
+cp -p "${W}/cut.good" "${cut_obj}"
+copy_intact "${cut_obj}" "${cut_man}" || abort "no se pudo restablecer la copia daily/${cut_stem}"
+
 bash "${BIN}/restore.sh" staging 19990101T000000Z --yes > "${W}/out/restore-nombre.log" 2>&1
 [[ $? -ne 0 ]] && ok "un nombre que no existe falla" || bad "restore.sh aceptó una copia que no existe"
 bash "${BIN}/restore.sh" staging latest --key "${W}/stranger.key" --yes > "${W}/out/restore-ajena.log" 2>&1
 [[ $? -ne 0 ]] && grep -q 'no se abre con la clave' "${W}/out/restore-ajena.log" && ok "con una clave ajena falla antes de tocar nada" || bad "restore.sh aceptó una clave ajena"
+[[ $(state_of_db) == "${db_state_before}" ]] && app_running && ok "ninguno de estos casos cambió la base" || bad "alguno de estos casos cambió la base"
 
 check_begin "restore.sh: restaura la primera copia con la clave de Ricardo"
 # La copia 1 se hizo con escrituras en marcha: su base tiene SNAP_WRITES filas de backup_writes, y la base viva más
+[[ -z $(DB=postgres sql -c "SELECT datname FROM pg_database WHERE datname LIKE 'opswatch_antes_%'") ]] || abort "ya había una base opswatch_antes_* antes de restaurar"
+copy_intact "${REMOTE_ENV}/daily/${STEM1}.dump.age" "${REMOTE_ENV}/daily/${STEM1}.json.age" || abort "la copia daily/${STEM1} no está intacta"
 writes_live=$(sql -c 'SELECT count(*) FROM backup_writes')
 t0=${SECONDS}
 bash "${BIN}/restore.sh" staging "daily/${STEM1}" --key "${W}/ricardo.key" --yes > "${W}/out/restore.log" 2>&1
 RC=$?
 [[ ${RC} -eq 0 ]] && ok "restore.sh daily/${STEM1} --key (Ricardo) termina bien ($((SECONDS - t0)) s)" || { bad "restore.sh falló: $(tail -n 15 "${W}/out/restore.log")"; finish; }
 old_db=$(DB=postgres sql -c "SELECT datname FROM pg_database WHERE datname LIKE 'opswatch_antes_%'")
-[[ -n ${old_db} && $(wc -l <<< "${old_db}") -eq 1 ]] && ok "la base anterior se conserva como ${old_db}" || bad "no está la base anterior: «${old_db}»"
+[[ -n ${old_db} && $(wc -l <<< "${old_db}") -eq 1 ]] && ok "la base anterior se conserva como ${old_db}" || abort "no hay exactamente una base anterior: «${old_db}»"
 [[ -z $(DB=postgres sql -c "SELECT datname FROM pg_database WHERE datname LIKE 'opswatch_restaurada_%'") ]] && ok "la base nueva ya se llama opswatch" || bad "quedó una base opswatch_restaurada_*"
 grep -q "DROP DATABASE \"${old_db}\"" "${W}/out/restore.log" && ok "imprime cómo borrar la anterior, sin hacerlo" || bad "no explica cómo borrar la base anterior"
 restored_writes=$(sql -c 'SELECT count(*) FROM backup_writes')
