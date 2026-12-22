@@ -1,0 +1,10 @@
+# Lo único que puede hacer como root el usuario de CI (OW-059). Se instala en /etc/sudoers.d/opswatch-deploy con
+#
+#   install -m 0440 -o root -g root /opt/opswatch/ssh/sudoers /etc/sudoers.d/opswatch-deploy && visudo -c
+#
+# en el alta del servidor (runbook), no con install.sh. Dos líneas de comando exactas, sin comodines ni argumentos de más: sudo
+# solo ejecuta gate.sh con `staging` o con `prod`, nada más y con nada más. De todo el entorno del cliente solo pasa
+# SSH_ORIGINAL_COMMAND, que es lo que gate.sh valida.
+Defaults:opswatch-deploy env_keep = "SSH_ORIGINAL_COMMAND"
+opswatch-deploy ALL=(root) NOPASSWD: /opt/opswatch/bin/gate.sh staging
+opswatch-deploy ALL=(root) NOPASSWD: /opt/opswatch/bin/gate.sh prod

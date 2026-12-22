@@ -1,0 +1,8 @@
+# ~opswatch-deploy/.ssh/authorized_keys (OW-059): una clave por entorno. El usuario no tiene contraseña (campo `*`) ni más
+# permisos que los de deploy/ssh/sudoers. `restrict` quita la shell interactiva, el pty, los reenvíos de puertos, de agente y de
+# X11 y el ~/.ssh/rc; `command=` fuerza a gate.sh, que solo acepta deploy, rollback o status (deploy/bin/gate.sh).
+#
+# Cada clave se genera con `ssh-keygen -t ed25519 -N '' -C opswatch-ci-<entorno>`: la privada es el secreto DEPLOY_SSH_KEY del
+# environment de GitHub que corresponde, y aquí va la pública. La de staging no sirve para prod, y al revés.
+restrict,command="sudo -n /opt/opswatch/bin/gate.sh staging" ssh-ed25519 <CLAVE-PUBLICA-DE-STAGING> opswatch-ci-staging
+restrict,command="sudo -n /opt/opswatch/bin/gate.sh prod" ssh-ed25519 <CLAVE-PUBLICA-DE-PROD> opswatch-ci-prod

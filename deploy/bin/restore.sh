@@ -16,7 +16,9 @@
 # Nunca borra la base anterior: al final imprime cómo hacerlo. Vale también en otra máquina con una base vacía: hace falta el
 # PostgreSQL del entorno en marcha (docker compose up -d postgres), con o sin aplicación.
 #
-# Pide confirmación escrita; --yes la omite (las pruebas). Comparte el candado de backup.sh: espera si hay una copia en curso.
+# Pide confirmación escrita; --yes la omite (las pruebas). Comparte el candado de backup.sh (espera si hay una copia en curso) y
+# el del despliegue (deploy.sh), que toma antes: un despliegue no arranca la aplicación mientras se renombra la base. Orden único
+# en todos los scripts: el despliegue y después la copia.
 set -euo pipefail
 
 SCRIPT_NAME=restore
@@ -76,6 +78,10 @@ require_environment "${env_arg}"
 require_tools docker age age-keygen rclone jq flock sha256sum
 key=${key:-${AGE_KEY_DEFAULT}}
 require_server_key "${key}"
+# El del despliegue, en el descriptor 8 (el de la copia es el 9): si hay un despliegue en curso, espera hasta 15 minutos
+install -d -m 0700 "${ENV_BACKUPS}"
+exec 8> "${ENV_BACKUPS}/.deploy.lock"
+flock -w 900 8 || die "un despliegue de ${ENVIRONMENT} sigue en curso"
 take_lock backup 900
 
 pg=$(compose_container "${ENVIRONMENT}" postgres)

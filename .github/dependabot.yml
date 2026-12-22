@@ -67,24 +67,27 @@ updates:
         patterns:
           - "eclipse-temurin"
 
-  # Herramientas de CI fijadas por digest, una imagen por Dockerfile: oasdiff y ZAP (OW-042)
+  # Herramientas de CI fijadas por digest, una imagen por Dockerfile: oasdiff y ZAP (OW-042) y, en deploy/test, la aplicación
+  # falsa, que va sobre la imagen de Caddy de deploy/caddy/compose.yml (conviene que las dos suban a la vez)
   - package-ecosystem: docker
     directories:
       - /.github/tools/oasdiff
       - /.github/tools/zap
+      - /deploy/test/fake-app
     schedule:
       interval: weekly
     commit-message:
       prefix: "chore(ci)"
 
   # Imágenes fijadas por digest en los ficheros de Compose: PostgreSQL en docker-compose.yml, que lee
-  # PostgresTestcontainer, y en deploy/ (OW-056), con Caddy y el Mailpit de las pruebas de deploy/test
+  # PostgresTestcontainer, y en deploy/ (OW-056), con Caddy, y el Mailpit y el registro de las pruebas de deploy/test
   - package-ecosystem: docker-compose
     directories:
       - /
       - /deploy
       - /deploy/caddy
       - /deploy/test/mailpit
+      - /deploy/test/registry
     schedule:
       interval: weekly
     commit-message:

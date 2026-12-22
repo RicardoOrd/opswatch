@@ -20,9 +20,9 @@ if [[ -f ${STATE}/env.sh ]]; then
   source "${STATE}/env.sh"
 fi
 # Lo que env.sh deja a los checks (el contrato de esta librería): rutas de la instalación de prueba, la imagen, los
-# dominios, la CA de Caddy y la API de Mailpit
+# dominios, la CA de Caddy, la API de Mailpit y el registro de imágenes de las pruebas
 : "${ROOT:=}" "${TESTDIR:=}" "${PREFIX:=}" "${ETC:=}" "${OPSWATCH_IMAGE:=}"
-: "${PROD_HOST:=}" "${STAGING_HOST:=}" "${CADDY_CA:=}" "${MAILPIT_API:=}"
+: "${PROD_HOST:=}" "${STAGING_HOST:=}" "${CADDY_CA:=}" "${MAILPIT_API:=}" "${TEST_REGISTRY:=}"
 
 checks_failed=0
 
@@ -102,6 +102,12 @@ dc_caddy() {
 
 dc_mailpit() {
   docker compose -f "${TESTDIR}/mailpit/compose.yml" --env-file "${STATE}/mailpit.test.env" "$@"
+}
+
+# El registro de imágenes de las pruebas (127.0.0.1:15000, TEST_REGISTRY). Comparte proyecto con Mailpit: nunca con
+# --remove-orphans
+dc_registry() {
+  docker compose -f "${TESTDIR}/registry/compose.yml" "$@"
 }
 
 # Id del contenedor de un servicio: container_of <prod|staging|caddy> <servicio>
