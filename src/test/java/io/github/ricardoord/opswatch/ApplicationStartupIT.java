@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.hibernate.autoconfigure.HibernateProperties;
 import org.springframework.boot.logging.LogLevel;
 import org.springframework.boot.logging.LoggingSystem;
@@ -56,6 +57,10 @@ class ApplicationStartupIT {
 
     @LocalManagementPort
     private int managementPort;
+
+    // Maven writes the version of the pom here too, with the resource filtering: a second source for the check
+    @Value("${opswatch.monitoring.engine.user-agent}")
+    private String userAgent;
 
     @Autowired
     private Flyway flyway;
@@ -104,6 +109,17 @@ class ApplicationStartupIT {
         assertThat(health.body()).contains("\"status\":\"UP\"");
         assertThat(get(managementPort, "/actuator/health/readiness", null).statusCode())
                 .isEqualTo(200);
+    }
+
+    /** The smoke test of a deployment reads it to know what is running (build-info of the Spring Boot plugin). */
+    @Test
+    void infoGivesTheVersionOfThePomAndNothingAboutTheBuild() throws Exception {
+        String pomVersion = userAgent.substring(userAgent.indexOf('/') + 1, userAgent.indexOf(' '));
+
+        HttpResponse<String> info = get(managementPort, "/actuator/info", null);
+
+        assertThat(info.statusCode()).isEqualTo(200);
+        assertThat(info.body()).isEqualTo("{\"build\":{\"artifact\":\"opswatch\",\"version\":\"" + pomVersion + "\"}}");
     }
 
     @Test

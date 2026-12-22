@@ -77,13 +77,26 @@ updates:
     commit-message:
       prefix: "chore(ci)"
 
-  # Imagen de PostgreSQL fijada por digest en docker-compose.yml
+  # Imágenes fijadas por digest en los ficheros de Compose: PostgreSQL en docker-compose.yml, que lee
+  # PostgresTestcontainer, y en deploy/ (OW-056), con Caddy y el Mailpit de las pruebas de deploy/test
   - package-ecosystem: docker-compose
-    directory: /
+    directories:
+      - /
+      - /deploy
+      - /deploy/caddy
+      - /deploy/test/mailpit
     schedule:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      # El PostgreSQL de los tests y el del servidor se suben juntos: lo que se prueba es lo que se despliega
+      postgres:
+        patterns:
+          - "postgres"
+      mailpit:
+        patterns:
+          - "axllent/mailpit"
 
   - package-ecosystem: github-actions
     directory: /

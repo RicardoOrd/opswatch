@@ -2,6 +2,7 @@ package io.github.ricardoord.opswatch.shared.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Arrays;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
@@ -18,6 +19,7 @@ class DeploymentGuardrailsTest {
         "server.tomcat.remoteip.internal-proxies=172.30.0.2/32",
         "spring.mail.host=smtp.example.com",
         "opswatch.mail.from=OpsWatch <alerts@example.com>",
+        "spring.mail.properties.mail.smtp.starttls.required=true",
     };
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner().withBean(DeploymentGuardrails.class);
@@ -71,6 +73,41 @@ class DeploymentGuardrailsTest {
                 .run(context -> assertThat(context.getStartupFailure())
                         .hasMessageContaining("spring.mail.host must be set")
                         .hasMessageContaining("opswatch.mail.from must be set"));
+    }
+
+    @Test
+    void requiresStartTlsInProductionOnly() {
+        // Without it the SMTP credentials and the emails could cross the network in the clear
+        assertFailsWith(
+                "mail.smtp.starttls.required] must be true",
+                "spring.mail.properties.mail.smtp.starttls.required=false");
+        production()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues(
+                        "springdoc.swagger-ui.enabled=false", "spring.mail.properties.mail.smtp.starttls.required=")
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasMessageContaining("mail.smtp.starttls.required] must be true"));
+        // Staging is what the ZAP scan starts, against a Mailpit without TLS
+        staging()
+                .withPropertyValues(SAFE_DEPLOYED_CONFIG)
+                .withPropertyValues("spring.mail.properties.mail.smtp.starttls.required=false")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    void readsStartTlsAsTheBracketSyntaxOfTheYamlFilesWritesIt() {
+        // application-deployed.yml writes "[mail.smtp.starttls.required]": a name with dots inside one element
+        // In one source both names would be the same key: leave out the dotted one of the safe configuration
+        String[] withoutDottedStartTls = Arrays.stream(SAFE_DEPLOYED_CONFIG)
+                .filter(property -> !property.startsWith("spring.mail.properties."))
+                .toArray(String[]::new);
+        production()
+                .withPropertyValues(withoutDottedStartTls)
+                .withPropertyValues(
+                        "springdoc.swagger-ui.enabled=false",
+                        "spring.mail.properties.[mail.smtp.starttls.required]=false")
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasMessageContaining("mail.smtp.starttls.required] must be true"));
     }
 
     @Test
@@ -192,6 +229,11 @@ class DeploymentGuardrailsTest {
     private ApplicationContextRunner production() {
         return runner.withInitializer(
                 context -> context.getEnvironment().setActiveProfiles("production", DeploymentGuardrails.DEPLOYED));
+    }
+
+    private ApplicationContextRunner staging() {
+        return runner.withInitializer(
+                context -> context.getEnvironment().setActiveProfiles("staging", DeploymentGuardrails.DEPLOYED));
     }
 
     private void assertFailsWith(String expectedMessage, String... badProperties) {
