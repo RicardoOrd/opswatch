@@ -17,9 +17,13 @@
 # `up` aplica el firewall de salida (deploy/bin/egress-firewall.sh) antes de levantar los entornos, y `down` lo quita:
 # todos los checks corren con él puesto, igual que en el servidor.
 #
-# Necesita root, Docker con Compose, openssl, curl, jq, flock, iptables, python3, ip y los puertos 80 y 443 libres. Al
-# empezar se niega a seguir si ya hay proyectos de Compose con los nombres de los entornos o las reglas del firewall de
-# salida: no pisa una instalación de verdad.
+# `up` levanta además un registro de imágenes (registry:3 en 127.0.0.1:15000, TEST_REGISTRY): las imágenes de prueba de los
+# checks que despliegan tienen en él su digest.
+#
+# Necesita root, Docker con Compose, openssl, curl, jq, flock, iptables, python3, ip y los puertos 80 y 443 libres. El check
+# del smoke (checks/smoke.sh) necesita además Node (el de e2e/.node-version, con `npm ci` hecho en e2e/, y accesible para root)
+# y Google Chrome. Al empezar se niega a seguir si ya hay proyectos de Compose con los nombres de los entornos o las reglas
+# del firewall de salida: no pisa una instalación de verdad.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -60,7 +64,9 @@ down() {
     source "${STATE}/env.sh"
     # shellcheck source=deploy/test/lib.sh
     source "${TESTDIR}/lib.sh"
-    dc_mailpit down -v --remove-orphans > /dev/null 2>&1
+    # Mailpit y el registro comparten proyecto (opswatch-test): sin --remove-orphans, cada uno quita solo lo suyo
+    dc_registry down -v > /dev/null 2>&1
+    dc_mailpit down -v > /dev/null 2>&1
     dc_caddy down -v --remove-orphans > /dev/null 2>&1
     dc prod down -v --remove-orphans > /dev/null 2>&1
     dc staging down -v --remove-orphans > /dev/null 2>&1
@@ -126,7 +132,7 @@ pull_images() {
   while read -r image; do
     docker image inspect "${image}" > /dev/null 2>&1 || docker pull -q "${image}" > /dev/null
   done < <(grep -hoE '^[[:space:]]+image: [^$ ]+' "${ROOT}/deploy/compose.yml" "${ROOT}/deploy/caddy/compose.yml" \
-    "${TESTDIR}/mailpit/compose.yml" | awk '{print $2}')
+    "${TESTDIR}/mailpit/compose.yml" "${TESTDIR}/registry/compose.yml" | awk '{print $2}')
 }
 
 # Los dos entornos se instalan igual que en un servidor, solo que bajo un directorio de pruebas
@@ -203,6 +209,8 @@ up() {
     printf 'export OPSWATCH_PREFIX=%q OPSWATCH_ETC=%q OPSWATCH_BACKUPS=%q\n' "${PREFIX}" "${ETC}" "${STATE}/sandbox/backups"
     printf 'export PROD_HOST=%q STAGING_HOST=%q\n' "${PROD_HOST}" "${STAGING_HOST}"
     printf 'export CADDY_CA=%q MAILPIT_API=%q\n' "${STATE}/caddy-root.crt" "http://127.0.0.1:18025/api/v1"
+    # El registro de las pruebas: donde las imágenes de los checks tienen digest
+    printf 'export TEST_REGISTRY=%q\n' "127.0.0.1:15000"
   } > "${STATE}/env.sh"
 
   pull_images &
@@ -239,9 +247,11 @@ up() {
     die "un entorno no quedó listo"
   fi
 
-  log "Caddy y SMTP de prueba"
+  log "Caddy, SMTP y registro de prueba"
   (dc_mailpit up -d --wait --wait-timeout 60 > "${STATE}/out/up-mailpit.log" 2>&1) &
   local mail_pid=$!
+  (dc_registry up -d --wait --wait-timeout 60 > "${STATE}/out/up-registry.log" 2>&1) &
+  local registry_pid=$!
   dc_caddy up -d --wait --wait-timeout 60 > "${STATE}/out/up-caddy.log" 2>&1 || {
     cat "${STATE}/out/up-caddy.log"
     dc_caddy logs --no-color --tail 40 2>&1
@@ -250,6 +260,10 @@ up() {
   wait "${mail_pid}" || {
     cat "${STATE}/out/up-mailpit.log"
     die "Mailpit no arrancó"
+  }
+  wait "${registry_pid}" || {
+    cat "${STATE}/out/up-registry.log"
+    die "el registro de pruebas no arrancó"
   }
   # La CA interna de Caddy: con ella los checks verifican el certificado en vez de ignorarlo
   wait_for 30 docker cp "$(container_of caddy caddy)":/data/caddy/pki/authorities/local/root.crt "${STATE}/caddy-root.crt" \
@@ -341,6 +355,7 @@ save_logs() {
   done
   dc_caddy logs --no-color > "${STATE}/out/logs/caddy.log" 2>&1
   dc_mailpit logs --no-color > "${STATE}/out/logs/mailpit.log" 2>&1
+  dc_registry logs --no-color > "${STATE}/out/logs/registry.log" 2>&1
   echo "Logs de los servicios en ${STATE}/out/logs"
 }
 

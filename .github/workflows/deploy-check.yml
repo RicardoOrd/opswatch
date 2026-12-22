@@ -1,7 +1,8 @@
 # Comprobación del paquete de despliegue (OW-056, docs/devops/ci-cd.md#otros-workflows): shellcheck sobre los scripts de
-# deploy/ y la pila de staging y producción levantada en el runner, detrás de Caddy, con las comprobaciones de
-# deploy/test/checks. Sin secretos del repositorio: los de la prueba se generan en la ejecución. No es un check
-# obligatorio de main todavía: solo corre cuando cambia lo que despliega.
+# deploy/ y de .github/scripts, y la pila de staging y producción levantada en el runner, detrás de Caddy, con las
+# comprobaciones de deploy/test/checks (entre ellas el smoke de e2e/smoke y los despliegues y rollbacks de deploy.sh).
+# Sin secretos del repositorio: los de la prueba se generan en la ejecución. No es un check obligatorio de main todavía:
+# solo corre cuando cambia lo que despliega.
 name: deploy-check
 
 on:
@@ -13,6 +14,10 @@ on:
       - 'src/main/java/io/github/ricardoord/opswatch/shared/config/DeploymentGuardrails.java'
       - 'src/main/java/io/github/ricardoord/opswatch/egress/internal/IpRangeClassifier.java'
       - '.github/workflows/deploy-check.yml'
+      - '.github/workflows/release.yml'
+      - '.github/scripts/**'
+      - 'e2e/smoke/**'
+      - 'e2e/support/**'
   push:
     branches:
       - main
@@ -23,6 +28,10 @@ on:
       - 'src/main/java/io/github/ricardoord/opswatch/shared/config/DeploymentGuardrails.java'
       - 'src/main/java/io/github/ricardoord/opswatch/egress/internal/IpRangeClassifier.java'
       - '.github/workflows/deploy-check.yml'
+      - '.github/workflows/release.yml'
+      - '.github/scripts/**'
+      - 'e2e/smoke/**'
+      - 'e2e/support/**'
 
 permissions:
   contents: read
@@ -43,16 +52,27 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --version
-          find deploy -name '*.sh' -print0 | xargs -0 shellcheck -x
+          find deploy .github/scripts -name '*.sh' -print0 | xargs -0 shellcheck -x
 
   stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # En el laboratorio, la pila y todos los checks tardan unos 12 minutos (el smoke, medio; deploy.sh, unos cinco); el runner es más lento
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # El smoke (deploy/test/checks/smoke.sh) corre `npm run smoke` de e2e/ con el Node de e2e/.node-version y el Google Chrome
+      # del runner: no se instala ningún navegador. Las dependencias se bajan antes de levantar la pila
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: e2e/.node-version
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Dependencias del smoke
+        working-directory: e2e
+        run: npm ci
       # La imagen se construye aparte y run.sh la recibe hecha. Lee la caché de ci.yml (el mismo Dockerfile) y no guarda
       # otra: sería la misma dos veces, en los 10 GB que comparten todos los workflows
       - name: Imagen de la aplicación
@@ -63,12 +83,14 @@ jobs:
           tags: opswatch:deploy-check
           cache-from: type=gha
       # Como root: los secretos son 0400 del UID 10001 y los puertos 80 y 443 son de Caddy. Las variables van por `env`: el
-      # sudo del runner ignora -E
+      # sudo del runner ignora -E. El PATH también: el `secure_path` de sudo no incluye el Node de setup-node, y el smoke lo
+      # necesita como root
       - name: Pila de staging y producción
         env:
           OPSWATCH_IMAGE: opswatch:deploy-check
           DEPLOY_TEST_OUT: ${{ runner.temp }}/deploy-check-out
-        run: sudo env OPSWATCH_IMAGE="${OPSWATCH_IMAGE}" DEPLOY_TEST_OUT="${DEPLOY_TEST_OUT}" bash deploy/test/run.sh
+        run: |
+          sudo env PATH="${PATH}" OPSWATCH_IMAGE="${OPSWATCH_IMAGE}" DEPLOY_TEST_OUT="${DEPLOY_TEST_OUT}" bash -c 'node --version && command -v google-chrome && exec bash deploy/test/run.sh'
       # run.sh copia aquí la salida de cada check y los logs de los servicios solo si algo falló
       - name: Salida de las pruebas
         if: failure()

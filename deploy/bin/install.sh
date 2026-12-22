@@ -8,12 +8,14 @@
 #   bin/                    los scripts de deploy/bin
 #   caddy/                  compose.yml, Caddyfile y caddy.env
 #   staging/, prod/         compose.yml y opswatch.env del entorno
+#   ssh/                    sudoers y authorized_keys.example del usuario de CI (activarlos es del alta del servidor)
 #   systemd/                las unidades, si deploy/ las trae
 #   deploy.sha256           el hash de deploy/ (bin/deploy-hash.sh) del que salió todo lo anterior
 #
 # y crea con sus permisos los directorios del contrato: /etc/opswatch/<entorno>/secrets (0700, root) y
 # /var/backups/opswatch/<entorno> (0700, root). No instala paquetes, no abre puertos ni crea usuarios: eso es el alta del
-# servidor (runbook). Tampoco genera secretos (gen-secrets.sh) ni toca image.env, que escribe el despliegue.
+# servidor (runbook). Tampoco genera secretos (gen-secrets.sh) ni toca los ficheros de estado que escribe el despliegue
+# (deploy.sh): image.env, previous.env y deploying.env.
 # Si cambió alguna unidad de systemd, recarga systemd (solo en una instalación de verdad), pero no activa ninguna: el
 # firewall de salida lo activa una persona antes de levantar los entornos (mensaje final).
 #
@@ -62,7 +64,7 @@ if ((${#missing[@]} > 0)); then
   exit 1
 fi
 
-for file in compose.yml caddy/compose.yml caddy/Caddyfile env/caddy.env bin/deploy-hash.sh; do
+for file in compose.yml caddy/compose.yml caddy/Caddyfile env/caddy.env bin/deploy-hash.sh ssh/sudoers ssh/authorized_keys.example; do
   [[ -f ${source_dir}/${file} ]] || {
     echo "Error: no es un deploy/ completo, falta ${source_dir}/${file}" >&2
     exit 1
@@ -131,9 +133,16 @@ prune "${prefix}/caddy" "${prefix}/caddy/compose.yml"$'\n'"${prefix}/caddy/Caddy
 for environment in "${environments[@]}"; do
   put 644 "${source_dir}/compose.yml" "${prefix}/${environment}/compose.yml"
   put 644 "${source_dir}/env/${environment}.env" "${prefix}/${environment}/opswatch.env"
-  # image.env lo escribe el despliegue: se deja donde esté
-  prune "${prefix}/${environment}" "${prefix}/${environment}/compose.yml"$'\n'"${prefix}/${environment}/opswatch.env"$'\n'"${prefix}/${environment}/image.env"
+  # El estado lo escribe el despliegue (deploy.sh): se deja donde esté
+  prune "${prefix}/${environment}" "${prefix}/${environment}/compose.yml"$'\n'"${prefix}/${environment}/opswatch.env"$'\n'"${prefix}/${environment}/image.env"$'\n'"${prefix}/${environment}/previous.env"$'\n'"${prefix}/${environment}/deploying.env"
 done
+
+keep=""
+while IFS= read -r -d '' file; do
+  put 644 "${file}" "${prefix}/ssh/${file#"${source_dir}"/ssh/}"
+  keep+="${prefix}/ssh/${file#"${source_dir}"/ssh/}"$'\n'
+done < <(find "${source_dir}/ssh" -type f -print0)
+prune "${prefix}/ssh" "${keep}"
 
 if [[ -d ${source_dir}/systemd ]]; then
   # Aparte de `changed`, para saber si hay que recargar systemd: solo cuenta lo que cambió en las unidades

@@ -1,0 +1,17 @@
+# Registro de imágenes de las pruebas (deploy/test/run.sh): ahí viven las imágenes con digest que usan los checks que
+# promocionan y despliegan (checks/promote.sh, checks/deploy.sh). Solo escucha en el loopback del equipo de pruebas.
+name: opswatch-test
+
+services:
+  registry:
+    # Fijada por el digest del índice multiplataforma. Dependabot la actualiza
+    image: registry:3.1.4@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+    ports:
+      - "127.0.0.1:15000:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/v2/"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_interval: 1s
+      start_period: 10s

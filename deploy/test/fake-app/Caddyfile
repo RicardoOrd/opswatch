@@ -1,0 +1,23 @@
+{
+	admin off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+:8080 {
+	respond "fake-app {$FAKE_VERSION}" 200
+}
+
+:8081 {
+	handle /actuator/health/readiness {
+		respond `{"status":"UP"}` {$FAKE_READY_CODE:200}
+	}
+	handle /actuator/info {
+		respond `{"build":{"version":"{$FAKE_VERSION}"}}` 200
+	}
+	handle {
+		respond "Not Found" 404
+	}
+}

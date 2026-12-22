@@ -10,7 +10,8 @@
     "test": "playwright test --project=chromium --project=webkit-iphone",
     "test:ng-serve": "playwright test --project=chromium-ng-serve",
     "test:all": "playwright test --project=chromium --project=webkit-iphone --project=chromium-ng-serve",
-    "gallery": "playwright test --config playwright.gallery.config.ts"
+    "gallery": "playwright test --config playwright.gallery.config.ts",
+    "smoke": "playwright test --config smoke/playwright.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

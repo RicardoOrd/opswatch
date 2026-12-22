@@ -1,0 +1,228 @@
+# Release y despliegue (OW-059, docs/devops/ci-cd.md): un tag vX.Y.Z promociona la imagen que ya pasó `ci` (no se reconstruye),
+# la despliega en staging, hace el smoke y, tras la aprobación del environment `production`, la despliega en producción. Un
+# lanzamiento manual con el sha de un commit de main despliega esa imagen en staging, y nunca en producción.
+#
+# El servidor lo cambia deploy.sh, por SSH con una clave por entorno limitada a `deploy`, `rollback` y `status`
+# (.github/scripts/deploy-ssh.sh, deploy/bin/gate.sh). El pipeline no instala ni cambia deploy/ en el servidor: si el hash del
+# deploy/ de este commit no es el instalado, el despliegue se detiene antes de tocar nada.
+#
+# Los environments `staging` y `production`, sus secretos (DEPLOY_SSH_KEY, SMOKE_EMAIL, SMOKE_PASSWORD y, en staging,
+# STAGING_KEY) y sus variables (DEPLOY_HOST, DEPLOY_KNOWN_HOSTS, SMOKE_URL) no existen hasta la F4 (OW-060). Hasta entonces los
+# jobs de despliegue no pueden correr: no se lanza ningún tag. Acciones fijadas por SHA, las mismas que usan los demás workflows.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit de main (de 7 a 40 caracteres hexadecimales) cuya imagen se despliega en staging'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  # Solo lectura: qué commit y qué versión, que están en main, que `ci` pasó entero en ese commit y qué digest tiene su imagen.
+  # Toda la lógica está en .github/scripts/resolve.sh; aquí nada de ${{ }} dentro de `run`
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # gh run list, para ver la ejecución de ci
+      actions: read
+    outputs:
+      version: ${{ steps.git.outputs.version }}
+      commit: ${{ steps.git.outputs.commit }}
+      digest: ${{ steps.image.outputs.digest }}
+      hash: ${{ steps.hash.outputs.hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Toda la historia y los tags: hay que saber si el commit está en main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commit y versión
+        id: git
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: bash .github/scripts/resolve.sh git
+      - name: ci pasó en ese commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ steps.git.outputs.commit }}
+        run: bash .github/scripts/resolve.sh ci
+      - name: Imagen del commit
+        id: image
+        env:
+          IMAGE_REPO: ghcr.io/ricardoord/opswatch
+          COMMIT: ${{ steps.git.outputs.commit }}
+        run: bash .github/scripts/resolve.sh image
+      - name: Hash de deploy/
+        id: hash
+        env:
+          COMMIT: ${{ steps.git.outputs.commit }}
+        run: bash .github/scripts/resolve.sh hash
+
+  # Solo tags. Los tags X.Y.Z y X.Y salen sobre el mismo digest que ya pasó ci; se relanza sin riesgo
+  promote:
+    if: ${{ github.event_name == 'push' }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # La release en borrador
+      contents: write
+      # Los tags de imagen en GHCR
+      packages: write
+    env:
+      IMAGE_REPO: ghcr.io/ricardoord/opswatch
+      VERSION: ${{ needs.resolve.outputs.version }}
+      DIGEST: ${{ needs.resolve.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # promote.sh lee los tags de git para no mover X.Y hacia atrás
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Login en GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags de imagen
+        run: bash .github/scripts/promote.sh
+      # El inventario de lo que lleva esa imagen, en CycloneDX
+      - name: SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/ricardoord/opswatch@${{ needs.resolve.outputs.digest }}
+          format: cyclonedx
+          output: opswatch-${{ needs.resolve.outputs.version }}.cdx.json
+      # En borrador: una persona la revisa y la publica. Si ya existe (se relanzó), solo se reemplaza el SBOM
+      - name: Release en borrador
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v${VERSION}"
+          sbom="opswatch-${VERSION}.cdx.json"
+          if gh release view "${tag}" > /dev/null 2>&1; then
+            gh release upload "${tag}" "${sbom}" --clobber
+          else
+            gh release create "${tag}" "${sbom}" --draft --generate-notes --title "${tag}" --verify-tag
+          fi
+
+  staging:
+    needs: [resolve, promote]
+    # promote no corre en un lanzamiento manual
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    # Un despliegue por entorno a la vez, y ninguno cancela al que está en marcha
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      DIGEST: ${{ needs.resolve.outputs.digest }}
+      HASH: ${{ needs.resolve.outputs.hash }}
+    steps:
+      # El commit que se despliega: de él salen el smoke y los scripts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: e2e/.node-version
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      # Antes de desplegar: si las dependencias del smoke no se instalan, que no sea con la versión ya puesta
+      - name: Dependencias del smoke
+        working-directory: e2e
+        run: npm ci
+      - name: Despliegue en staging
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash .github/scripts/deploy-ssh.sh deploy "${VERSION}" "${DIGEST}" "${HASH}"
+      # Sin rollback: si falla, staging se queda como está para mirarlo
+      - name: Smoke
+        # Un smoke colgado es un fallo del paso y no la cancelación del job: así, en producción, el rollback sí corre
+        timeout-minutes: 5
+        working-directory: e2e
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          STAGING_KEY: ${{ secrets.STAGING_KEY }}
+        run: npm run smoke
+
+  # Solo tags, y solo si staging salió bien. El environment `production` pide la aprobación de Ricardo
+  production:
+    needs: [resolve, promote, staging]
+    if: ${{ github.event_name == 'push' && needs.staging.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      DIGEST: ${{ needs.resolve.outputs.digest }}
+      HASH: ${{ needs.resolve.outputs.hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: e2e/.node-version
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Dependencias del smoke
+        working-directory: e2e
+        run: npm ci
+      - name: Despliegue en producción
+        id: deploy
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash .github/scripts/deploy-ssh.sh deploy "${VERSION}" "${DIGEST}" "${HASH}"
+      - name: Smoke
+        id: smoke
+        # Un smoke colgado es un fallo del paso y no la cancelación del job: así, en producción, el rollback sí corre
+        timeout-minutes: 5
+        working-directory: e2e
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+        run: npm run smoke
+      # Solo si el despliegue salió bien y el smoke no: vuelve a la versión anterior. El job sigue en rojo por el smoke
+      - name: Rollback
+        if: ${{ failure() && steps.deploy.outcome == 'success' && steps.smoke.outcome == 'failure' }}
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash .github/scripts/deploy-ssh.sh rollback
