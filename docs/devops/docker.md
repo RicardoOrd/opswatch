@@ -143,6 +143,10 @@ Ficheros, todos en [`deploy/`](../../deploy):
 | `env/staging.env`, `env/prod.env`, `env/caddy.env` | Lo que cambia entre entornos, sin secretos |
 | `caddy/compose.yml`, `caddy/Caddyfile` | Caddy, el único que publica puertos |
 | `bin/install.sh`, `bin/gen-secrets.sh`, `bin/deploy-hash.sh` | Instalar en el servidor, generar secretos y calcular el hash de `deploy/` |
+| `bin/backup.sh`, `bin/restore.sh`, `bin/restore-check.sh`, `bin/disk-check.sh` | Copia cifrada, restauración, prueba de restauración y aviso de disco ([copias de seguridad](#copias-de-seguridad)) |
+| `bin/install-tools.sh`, `bin/backup-lib.sh` | Instalar age y rclone con la suma fijada, y las funciones comunes de los cuatro anteriores |
+| `env/backup.env.example` | La configuración de las copias, sin valores reales. `install.sh` no la instala |
+| `systemd/` | Las unidades y los timers de las copias, de la prueba de restauración y del disco |
 | `test/run.sh`, `test/checks/*.sh` | La prueba en un runner ([más abajo](#prueba-en-un-runner)) |
 
 ### El servidor
@@ -157,6 +161,9 @@ Ficheros, todos en [`deploy/`](../../deploy):
 | `/opt/opswatch/deploy.sha256` | El hash de `deploy/` del que salió todo lo anterior | root |
 | `/etc/opswatch/<entorno>/secrets/` | Un fichero por secreto | Directorio `0700` de root |
 | `/etc/opswatch/caddy/staging-key` | La clave que abre staging | `0400`, root |
+| `/etc/opswatch/backup.env` | Remoto de las copias, claves públicas de age y avisos (OW-058) | `0400`, root |
+| `/etc/opswatch/backup.agekey` | La clave privada de age del servidor (OW-058) | `0400`, root |
+| `/opt/opswatch/systemd/` | Las unidades de systemd, que se activan con `systemctl link` | root |
 | `/var/backups/opswatch/<entorno>/` | Copias locales, ya cifradas (OW-058) | `0700`, root |
 
 Es idempotente: con los mismos ficheros no cambia nada, y retira lo que ya no está en `deploy/`. Comprueba antes Docker 25, Compose 2.20 y root, y los lista todos si faltan.
@@ -265,8 +272,114 @@ sudo bash deploy/test/run.sh down                                          # qui
 | `secrets.sh` | Ficheros `0400` del UID 10001 y con el formato que acepta la aplicación; `gen-secrets.sh` no sobrescribe; la aplicación los lee desde `/run/secrets/`; ningún secreto en `docker inspect` ni en el entorno de la aplicación o de PostgreSQL |
 | `proxy.sh` | Readiness a través de Caddy; ningún puerto publicado; HTTP a HTTPS y HSTS; `/actuator/*` cerrado; la clave de staging (cabecera, cookie y `/__access`); que ni ella ni el token de la baja de un clic quedan en el registro; la IP de Caddy coincide con la que acepta la aplicación; con un `X-Forwarded-For` falso el límite de login sigue contando la IP real, y un cliente con otra IP real no queda limitado |
 | `mail.sh` | Un registro en cada entorno entrega el email de verificación a un SMTP con STARTTLS obligatorio y autenticación |
+| `backup.sh` | Corre solo y al final: restaura sobre staging. Copia con escrituras en marcha, subida, descarga y restauración con los mismos datos; el objeto subido solo lo abren las claves del servidor y de Ricardo; una copia cortada, alterada o vieja hace fallar `restore-check.sh` y avisa; retención de 7, 4 y 5 sin tocar ficheros ajenos; una subida que falla no borra nada; ningún volcado en claro en disco; las unidades de systemd |
 
 Límites de la prueba: no comprueba que Let's Encrypt emita (usa la CA interna), ni que `smtp.resend.com` acepte el correo, ni el comportamiento con el DNS real del servidor. Eso es de la F4.
+
+### Copias de seguridad
+
+Estado: implementado en OW-058, probado en un runner con un remoto local. R2, el servidor real y la restauración en otra máquina son de la F4 (OW-060). El diseño está en [database-design](../database/database-design.md#12-copias-de-seguridad-fase-6) y el riesgo en R-17 del [registro](../roadmap/risk-register.md).
+
+**Qué hace.**
+
+- `backup.sh <staging|prod> [daily|predeploy]`: `pg_dump -Fc` dentro del contenedor de PostgreSQL (se localiza por las etiquetas de Compose), en streaming a `age`: ningún volcado sin cifrar toca el disco. Deja en `/var/backups/opswatch/<entorno>/<clase>/` dos ficheros, `<AAAAMMDDTHHMMSSZ>.dump.age` y `<AAAAMMDDTHHMMSSZ>.json.age`, cifrados para los dos destinatarios, y los sube a `<remoto>/<entorno>/<clase>/`. La clase es `daily`, `weekly` (la primera copia diaria de cada semana ISO va también ahí) o `predeploy`.
+- **El manifiesto** (el `.json.age`) lleva la versión de Flyway, el recuento exacto de filas de cada tabla, el SHA-256 del `.dump.age` y el digest de la imagen desplegada. Los recuentos salen del **mismo snapshot** que el volcado (`pg_export_snapshot` en una sesión `REPEATABLE READ` que sigue abierta mientras dura el volcado): la base recibe escrituras mientras se copia, y contar después daría números que la copia no tiene.
+- **Orden de la subida:** primero el volcado y al final el manifiesto, y cada subida se comprueba descargándola (`rclone check --download`). Sin manifiesto, una copia no está completa y nadie la usa: ni `restore.sh`, ni `restore-check.sh`, ni la retención la cuentan.
+- **Si la sesión del snapshot se corta** (PostgreSQL se reinicia, alguien la termina): antes de que `pg_dump` importe el snapshot, `pg_dump` falla y `backup.sh` sale con error, avisa a `/fail` y no deja ni `.partial` ni copia; después, la copia es válida (los recuentos ya se habían leído en esa sesión y `pg_dump` ya tenía su snapshot) y, si la sesión ya había terminado al cerrarla, queda un aviso en el registro.
+- **Retención**, en el servidor y en el remoto: 7 diarias, 4 semanales y 5 de `predeploy`. Se borra solo después de una subida comprobada, solo ficheros con nombre de copia (lo demás no se toca) y nunca la copia recién hecha. Una subida que falla da error y no borra nada.
+- **Un solo trabajo a la vez por entorno** (`flock`): una copia `predeploy` que llega mientras corre la diaria espera hasta 15 minutos. Cualquier fallo sale con un código distinto de cero: OW-059 llamará a `backup.sh prod predeploy` y detendrá el despliegue si falla.
+- **Dos copias en el mismo segundo.** El nombre es la hora UTC al segundo, y dos copias seguidas son legítimas (la diaria y una lanzada a mano). Con el candado tomado, si el nombre ya existe en esa clase, en local o en el remoto, `backup.sh` espera al segundo siguiente (hasta 15 s; `BACKUP_STEM_WAIT_SECONDS`) y nunca pisa una copia: `rclone copyto --immutable` rechaza sobrescribir. El formato del nombre no cambia.
+- `restore-check.sh <entorno>`: baja la última copia diaria completa y la restaura en un PostgreSQL desechable (la misma imagen, por digest, que `compose.yml`; `--network none`; no toca la base real; se borra siempre al acabar). Falla si la copia tiene más de 48 h, está cortada o alterada, no se abre con la clave del servidor, `pg_restore` falla, el historial de Flyway no está completo o tiene migraciones fallidas, o los recuentos no coinciden con el manifiesto.
+- `disk-check.sh`: avisa si pasa del 80 % (`BACKUP_DISK_THRESHOLD`) el sistema de ficheros de `/`, el de los datos de Docker o el de las copias.
+- **Avisos** al estilo de Healthchecks.io, una URL por trabajo (`HC_BACKUP_URL`, `HC_RESTORE_CHECK_URL`, `HC_DISK_URL`): `<url>/start` al empezar, `<url>` al acabar bien y `<url>/fail` con el motivo si falla. El motivo no lleva secretos ni lo que dice rclone, y la URL no sale en los registros. Un aviso que no sale no hace fallar un trabajo que fue bien: queda en el registro. Sin URL, los scripts funcionan y lo dicen.
+
+**Cifrado.** Dos destinatarios, y los scripts se niegan a seguir con menos: la clave del servidor (`/etc/opswatch/backup.agekey`, para que `restore-check.sh` abra las copias) y la de Ricardo (la privada en su gestor de contraseñas, nunca en el servidor). Cada script comprueba además que la clave del servidor es una de las destinatarias: una copia que el servidor no pudiera abrir no se hace. Las claves son las clásicas (`age1…`, con `age-keygen -pq=false`): age 1.4 genera por defecto claves poscuánticas (`age1pq1…`), que las versiones antiguas de `age` no abren, y no deja mezclar las dos familias en un fichero.
+
+**Qué no recupera una copia.** Los headers de los monitores van cifrados en la base con la clave `opswatch.security.encryption.keys.0`. Sin el paquete de secretos (esas claves, la de huella y la JWT, cifrado y guardado fuera del servidor) la copia se restaura, pero esos valores no se pueden descifrar. El RPO es de 24 h: lo escrito desde la última copia diaria se pierde.
+
+#### Puesta en marcha
+
+Requisitos: Docker, `jq`, `curl`, `flock`, `unzip` y systemd, y haber ejecutado `install.sh`. Como root:
+
+```bash
+# 1. age y rclone, con la suma de cada descarga comprobada (si no coincide, no instala nada)
+sudo bash /opt/opswatch/bin/install-tools.sh
+
+# 2. La clave del servidor. Se imprime su clave pública; la de Ricardo se genera en su máquina con el mismo comando y su
+#    privada va al gestor de contraseñas
+sudo age-keygen -pq=false -o /etc/opswatch/backup.agekey && sudo chmod 0400 /etc/opswatch/backup.agekey
+sudo age-keygen -y /etc/opswatch/backup.agekey
+
+# 3. La configuración, a partir del ejemplo del repositorio: remoto, destinatarios (las dos claves públicas) y las tres URL de aviso
+sudo install -m 0400 -o root -g root deploy/env/backup.env.example /etc/opswatch/backup.env
+sudoedit /etc/opswatch/backup.env
+
+# 4. Una copia a mano y su prueba, antes de activar los timers
+sudo /opt/opswatch/bin/backup.sh prod daily
+sudo /opt/opswatch/bin/restore-check.sh prod
+```
+
+`backup.env` es un script de shell (valores entre comillas), `0400` y de root: los scripts se niegan a cargarlo con otros permisos. El remoto `r2` se describe con variables `RCLONE_CONFIG_R2_*`, sin fichero de configuración de rclone. El token de R2 debe alcanzar solo el bucket `opswatch-respaldos` (lectura y escritura de objetos), y `NO_CHECK_BUCKET` evita que rclone intente crearlo, que un token de un solo bucket no puede.
+
+**Activar los timers: solo para `prod`.** Las copias de staging no valen la pena, y sus unidades no se activan. `install.sh` deja las unidades en `/opt/opswatch/systemd/`; se enlazan una vez y se activan por entorno:
+
+```bash
+sudo systemctl link /opt/opswatch/systemd/opswatch-backup@.service /opt/opswatch/systemd/opswatch-backup@.timer \
+  /opt/opswatch/systemd/opswatch-restore-check@.service /opt/opswatch/systemd/opswatch-restore-check@.timer \
+  /opt/opswatch/systemd/opswatch-disk-check.service /opt/opswatch/systemd/opswatch-disk-check.timer
+sudo systemctl enable --now opswatch-backup@prod.timer opswatch-restore-check@prod.timer opswatch-disk-check.timer
+systemctl list-timers 'opswatch-*'
+```
+
+| Unidad | Cuándo | Qué corre |
+|---|---|---|
+| `opswatch-backup@prod.timer` | Cada día a las 03:15 UTC (`Persistent`) | `backup.sh prod daily` |
+| `opswatch-restore-check@prod.timer` | Los domingos a las 05:00 UTC (`Persistent`) | `restore-check.sh prod` |
+| `opswatch-disk-check.timer` | Cada hora | `disk-check.sh` |
+
+Los tres servicios corren con `UMask=0077`. Tras un cambio en las unidades (`install.sh` las actualiza en `/opt/opswatch/systemd/`), `sudo systemctl daemon-reload`. El registro de una ejecución: `journalctl -u 'opswatch-backup@prod'`.
+
+En Healthchecks.io, tres comprobaciones con su periodo y su margen: la copia diaria (1 día), la prueba de restauración (7 días) y el disco (1 hora). La de la copia es la que avisa si el servidor dejó de copiar sin fallar.
+
+#### Restaurar
+
+**En el mismo servidor, la última copia** (sustituye la base del entorno):
+
+```bash
+sudo /opt/opswatch/bin/restore.sh prod latest            # o <AAAAMMDDTHHMMSSZ>, o daily/<…>, weekly/<…>, predeploy/<…>
+```
+
+`latest` es la copia completa más reciente, diaria o de `predeploy`. Descarga la copia, comprueba el SHA-256 del manifiesto, muestra qué va a restaurar y pide escribir `restaurar prod`. Después:
+
+1. restaura en una base **nueva** (`opswatch_restaurada_<fecha>`) con `pg_restore --exit-on-error`, sin parar nada;
+2. compara el historial de Flyway y los recuentos con el manifiesto;
+3. solo entonces detiene la aplicación, renombra la base actual a `opswatch_antes_<fecha>` y la restaurada a `opswatch` (en una sola transacción) y arranca la aplicación.
+
+Si algo falla antes del paso 3, la base actual y la aplicación siguen como estaban. **Nunca borra la base anterior:** al final imprime el comando (`DROP DATABASE "opswatch_antes_<fecha>"`) y lo ejecuta una persona cuando ya no hace falta. Para deshacer el cambio, con la aplicación detenida, se renombran las dos bases al revés. `--yes` omite la confirmación (lo usan las pruebas) y `--key <fichero>` usa otra clave de age que la del servidor.
+
+**En otra máquina** (el servidor se perdió), con la clave de Ricardo:
+
+1. Alta de la máquina como en [El servidor](#el-servidor): Docker, `install.sh`, `install-tools.sh`.
+2. Los secretos: del paquete de secretos, los ficheros de `/etc/opswatch/prod/secrets/` (clave de cifrado, huella y JWT). `gen-secrets.sh prod` genera solo los que falten y nunca sobrescribe.
+3. `/etc/opswatch/backup.env`, con las credenciales de R2 y las dos claves públicas, y la clave privada de Ricardo en un fichero `0400` (`/root/ricardo.key`, por ejemplo).
+4. PostgreSQL en marcha, sin la aplicación: `cd /opt/opswatch/prod && docker compose --env-file opswatch.env --env-file image.env up -d --wait postgres`.
+5. `sudo /opt/opswatch/bin/restore.sh prod latest --key /root/ricardo.key`. Con una base vacía no hay aplicación que detener: restaura y cambia la base.
+6. La aplicación: `docker compose … up -d --wait`.
+
+**A mano, solo con `age` y `pg_restore`** (sin estos scripts, con una copia descargada del bucket por cualquier medio):
+
+```bash
+age -d -i ricardo.key 20261222T031500Z.json.age           # el manifiesto (JSON): versión de Flyway, filas, SHA-256 del volcado
+sha256sum 20261222T031500Z.dump.age                         # debe ser el dump_sha256 del manifiesto
+docker exec postgres-prod psql -U opswatch -d postgres -c 'CREATE DATABASE opswatch_nueva'
+age -d -i ricardo.key 20261222T031500Z.dump.age | docker exec -i postgres-prod pg_restore --exit-on-error -U opswatch -d opswatch_nueva
+```
+
+`postgres-prod` es el contenedor de PostgreSQL (`docker ps --filter label=com.docker.compose.service=postgres`). El resto, como en el apartado anterior: comparar con el manifiesto, detener la aplicación y renombrar las bases.
+
+#### Qué prueba y qué no
+
+`checks/backup.sh` (tabla de arriba) cubre todo lo anterior contra el PostgreSQL de staging y un remoto local de rclone. No prueba R2 (las credenciales, el comportamiento de un bucket de verdad ni el tamaño de una copia real), ni el servidor real ni Healthchecks.io: eso es de la F4. `rclone check --download` baja de nuevo cada objeto subido: con R2 no cuesta salida, y con una base grande añade tiempo a la copia.
 
 ## Escaneo
 

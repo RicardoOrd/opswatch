@@ -1,0 +1,11 @@
+# Prueba de restauración semanal, una hora y media después de la copia del domingo.
+[Unit]
+Description=Prueba de restauración semanal de OpsWatch (%i)
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

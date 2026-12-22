@@ -1,0 +1,14 @@
+# Aviso si un disco pasa del 80 % (OW-058).
+[Unit]
+Description=Comprobación de espacio en disco de OpsWatch
+After=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/opswatch/bin/disk-check.sh
+TimeoutStartSec=5min
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full

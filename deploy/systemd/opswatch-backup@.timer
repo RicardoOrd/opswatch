@@ -1,0 +1,11 @@
+# Copia diaria de un entorno. Persistent: si el servidor estaba apagado a esa hora, la copia sale al arrancar.
+[Unit]
+Description=Copia de seguridad diaria de OpsWatch (%i)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

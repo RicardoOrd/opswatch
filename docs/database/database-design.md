@@ -448,6 +448,13 @@ Cada consulta de esta tabla tiene un test de repositorio contra PostgreSQL real 
 
 ## 12. Copias de seguridad (Fase 6)
 
-- `pg_dump` diario comprimido y cifrado a un almacenamiento fuera del VPS. 7 copias diarias y 4 semanales.
-- `monitor_checks` es la mayor parte del volumen. Si el tamaño de la copia se vuelve un problema, se valora excluir los datos crudos (se regeneran con el tiempo) y copiar solo los agregados.
-- **Una restauración probada** es parte de la Definition of Done de la Fase 6.
+Estado: implementado en OW-058. El servidor real y R2 llegan con OW-060. Cómo se configuran, se activan y se restauran: [copias de seguridad](../devops/docker.md#copias-de-seguridad).
+
+- **Qué se copia.** La base `opswatch` entera, con `pg_dump -Fc` (formato custom, comprimido) dentro del contenedor de PostgreSQL. Va en streaming a `age` y de ahí al disco: ningún volcado sin cifrar toca el disco, ni en el servidor ni en el remoto.
+- **Cuándo.** Una copia diaria (03:15 UTC) y otra antes de cada despliegue de producción (OW-059, que se detiene si falla). **El RPO es de 24 h**: lo que se escriba entre dos copias diarias se pierde si el servidor desaparece entre ellas.
+- **Cifrado para dos destinatarios:** la clave del servidor (que abre las copias para la prueba de restauración) y la de Ricardo (que vive fuera del servidor). Sin una de las dos, una copia no se abre. **Sin el paquete de secretos** (las claves de cifrado de la aplicación) **los headers cifrados de los monitores no se recuperan**, aunque la copia se restaure bien: la copia guarda sus valores cifrados.
+- **Una copia son dos ficheros:** el volcado (`<AAAAMMDDTHHMMSSZ>.dump.age`) y su manifiesto cifrado (`.json.age`): la versión de Flyway, el recuento exacto de filas por tabla, el SHA-256 del volcado cifrado y el digest de la imagen desplegada. Los recuentos salen del **mismo snapshot** que el volcado (`pg_export_snapshot`), porque la base recibe escrituras mientras se copia. El manifiesto se sube el último: sin él, la copia no está completa y nadie la usa.
+- **Retención:** 7 diarias, 4 semanales (la primera copia diaria de cada semana ISO) y 5 de predeploy, en el servidor y en R2. Se borra solo después de una subida comprobada.
+- **`monitor_checks`** es la mayor parte del volumen. Si el tamaño de la copia se vuelve un problema, se valora excluir los datos crudos (se regeneran con el tiempo) y copiar solo los agregados.
+- **Una restauración probada** es parte de la Definition of Done de la Fase 6. Cada semana, `restore-check.sh` restaura la última copia diaria en un PostgreSQL desechable y comprueba que el historial de Flyway está completo y sin fallos, que los recuentos coinciden con el manifiesto y que la copia no tiene más de 48 h.
+- **Restaurar sobre una base viva** (`restore.sh`) crea una base nueva, la compara con el manifiesto y solo entonces detiene la aplicación y renombra: la base anterior queda como `opswatch_antes_<fecha>` y nunca se borra sola. El esquema que queda es el de la copia: si la aplicación desplegada es más nueva, Flyway la migra al arrancar.
