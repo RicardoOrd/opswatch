@@ -120,7 +120,7 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 - `shellcheck`: `shellcheck -x` sobre todos los `deploy/**/*.sh`, con los de `deploy/test`.
 - `stack`: construye la imagen con `docker/build-push-action` (lee la caché de `ci` y no guarda otra) y la pasa a `deploy/test/run.sh` ya hecha. `run.sh` instala `deploy/` como en un servidor, levanta staging y producción detrás de Caddy con certificado interno y un Mailpit con STARTTLS y autenticación, y ejecuta los checks de `deploy/test/checks/` a la vez. Si algo falla, sube como artefacto (`deploy-check-out`) la salida de cada check y los logs de los servicios. Detalle: [Docker, prueba en un runner](docker.md#prueba-en-un-runner).
 
-Los checks de hoy son `secrets.sh`, `proxy.sh` y `mail.sh`. Los de OW-057 a OW-059 (`egress.sh`, `backup.sh`, `gate.sh`…) son ficheros nuevos en esa carpeta. `run.sh` usa `sudo`: los secretos son `0400` del UID 10001 y Caddy escucha en el 80 y el 443.
+Los checks de hoy son `secrets.sh`, `proxy.sh`, `mail.sh`, `backup.sh` y `egress.sh`; los dos últimos corren solos, uno detrás de otro. Los de OW-059 (`gate.sh`, `deploy.sh`) serán ficheros nuevos en esa carpeta. `run.sh` usa `sudo`: los secretos son `0400` del UID 10001 y Caddy escucha en el 80 y el 443.
 
 **CodeQL** (`security-events: write` solo en `analyze`; `contents: read` en el resto):
 

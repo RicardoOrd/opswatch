@@ -1753,6 +1753,7 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
   - [x] `check` vigila también que `DOCKER-USER` sea la primera regla de `FORWARD`, que las redes de Docker de OpsWatch usen el bridge esperado y que Docker responda; el servicio `app` apaga IPv6 del todo.
   - [x] `deploy/test/checks/egress.sh` en `deploy-check`.
   - [x] **Añadido:** bridges con nombre fijo en `deploy/compose.yml` (`ow-<entorno>-edge` y `ow-<entorno>-data`); `dns:` públicos también en Caddy; `install.sh` recarga systemd si cambió una unidad y avisa de activar el firewall; `run.sh` lo aplica en `up` y lo quita en `down`; `IpRangeClassifier.java` entra en los disparadores de `deploy-check`.
+  - [x] **Añadido:** la comprobación horaria de OW-058 (`disk-check.sh`) ejecuta también `egress-firewall.sh check` y avisa si algo quitó las reglas con el servidor en marcha.
   - [x] **Corregido (de OW-056):** el contenedor de PostgreSQL no volvía tras reiniciarse (`find: Permission denied` sobre su directorio de datos, `0700` de `postgres`, sin `DAC_READ_SEARCH`). El primer arranque pasaba porque el volumen vacío es de root. Lo destapó la prueba tras `systemctl restart docker`.
 - **Acceptance Criteria:**
   - desde el contenedor de la aplicación no responden `169.254.169.254`, el gateway de su red ni un contenedor de otra red;
@@ -1764,22 +1765,22 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** `ssrf-protection.md`, T-20 en el threat model y R-05 en el registro de riesgos al día.
 
 ### OW-058 · Copias de seguridad cifradas y restauración probada
-`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F2 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El [diseño de la base de datos](../database/database-design.md#12-copias-de-seguridad-fase-6) pide una copia diaria cifrada fuera del servidor, 7 diarias y 4 semanales, y una restauración probada.
 - **Objective:** poder recuperar la base en otra máquina, y enterarse si una copia deja de hacerse o de servir.
 - **Tasks:**
-  - [ ] `backup.sh`: `pg_dump`, cifrado con age para dos destinatarios (el servidor y Ricardo) y subida con rclone.
-  - [ ] `restore.sh` y `restore-check.sh`: la segunda restaura la última copia en una base desechable y comprueba el historial de Flyway y los recuentos.
-  - [ ] Timers de systemd: copia diaria, prueba de restauración semanal y disco por encima del 80 %, con aviso a un vigilante externo.
-  - [ ] `deploy/test/checks/backup.sh` en `deploy-check`, con un remoto local en lugar de R2.
+  - [x] `backup.sh`: `pg_dump` en streaming a age para dos destinatarios (el servidor y Ricardo), sin volcado en claro en disco, con un manifiesto cifrado (Flyway, filas por tabla del mismo snapshot, SHA-256 y digest de la imagen) y subida con rclone, comprobada. Retención de 7 diarias, 4 semanales y 5 de `predeploy`. **Añadido:** `install-tools.sh`, que instala age y rclone con la suma fijada.
+  - [x] `restore.sh` y `restore-check.sh`: la primera restaura en una base nueva, compara con el manifiesto y solo entonces cambia la base; la segunda restaura la última copia diaria en un PostgreSQL desechable y comprueba el historial de Flyway, los recuentos y que no tenga más de 48 h.
+  - [x] Timers de systemd: copia diaria, prueba de restauración semanal y disco por encima del 80 % (`disk-check.sh`), con aviso a un vigilante externo.
+  - [x] `deploy/test/checks/backup.sh` en `deploy-check`, con un remoto local en lugar de R2.
 - **Acceptance Criteria:**
   - el ciclo copia, subida, descarga y restauración devuelve los mismos datos;
   - el objeto subido no se abre sin una de las dos claves;
   - una copia cortada hace fallar la prueba de restauración y avisa;
   - la retención conserva 7 diarias y 4 semanales.
-- **Testing:** `backup.sh` en `deploy-check`. La restauración desde R2 en otra máquina se prueba en OW-060.
-- **Security considerations:** la copia lleva datos personales y headers cifrados. El token de R2 solo alcanza su bucket. Sin las claves de cifrado, una copia no sirve entera: el paquete de secretos se guarda cifrado fuera del servidor.
+- **Testing:** `backup.sh` en `deploy-check`, con escrituras durante la copia, cada caso probado también en rojo. La restauración desde R2 en otra máquina se prueba en OW-060.
+- **Security considerations:** la copia lleva datos personales y headers cifrados. El token de R2 solo alcanza su bucket. Sin las claves de cifrado, una copia no sirve entera: el paquete de secretos se guarda cifrado fuera del servidor. El RPO es de 24 h.
 - **Dependencies:** OW-056.
 - **Definition of Done:** `database-design.md`, `docker.md` y R-17 en el registro de riesgos al día.
 

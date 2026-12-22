@@ -1,0 +1,11 @@
+# Comprobación del disco y del firewall de salida, cada hora.
+[Unit]
+Description=Comprobación horaria del disco y del firewall de salida de OpsWatch
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
