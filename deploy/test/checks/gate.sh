@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # deploy-check: alone
-# La puerta SSH del despliegue (OW-059, T-08 del modelo de amenazas): un sshd real y propio, en 127.0.0.1 y otro puerto, con
+# La puerta SSH del despliegue (OW-059, T-63 del modelo de amenazas): un sshd real y propio, en 127.0.0.1 y otro puerto, con
 # el usuario opswatch-deploy, el sudoers y las líneas de authorized_keys de deploy/ssh (solo cambia el prefijo de la ruta de
 # gate.sh), y el cliente de release.yml (.github/scripts/deploy-ssh.sh) donde se puede. Lo que la clave de CI no debe poder
 # hacer sale con código distinto de 0 y, sobre todo, sin llegar a ejecutar deploy.sh: un deploy.sh sustituto anota cada

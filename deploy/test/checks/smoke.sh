@@ -19,8 +19,10 @@ E2E=${ROOT}/e2e
 mkdir -p "${W}"
 STAGING_KEY=$(< "${ETC}/caddy/staging-key")
 server_pid=""
+plain_pid=""
 cleanup() {
   [[ -z ${server_pid} ]] || kill "${server_pid}" 2> /dev/null
+  [[ -z ${plain_pid} ]] || kill "${plain_pid}" 2> /dev/null
 }
 trap cleanup EXIT
 
@@ -155,17 +157,29 @@ rc=$?
 ((rc != 0)) && ok "con otra clave falla igual (salió con ${rc})" || bad "con otra clave el smoke pasó"
 
 # Un servidor https que responde 200 a todo, sin HSTS y con /actuator/info abierto: las pruebas de cabeceras y de
-# management tienen que fallar, y solo esas
+# management tienen que fallar, y solo esas. Apunta, de cada petición, si trae la clave de staging (nunca su valor)
 BAD_PORT=$((20000 + RANDOM % 10000))
+PLAIN_PORT=$((BAD_PORT + 1))
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=bad.opswatch.test -keyout "${W}/bad.key" -out "${W}/bad.crt" 2> /dev/null
 cat > "${W}/bad-server.py" <<'PY'
 import http.server
 import ssl
 import sys
 
+# bad-server.py <puerto> <registro> tls <certificado> <clave>  |  bad-server.py <puerto> <registro> plain
+port, log, mode = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        with open(log, 'a') as out:
+            out.write('%s %s x-staging-key=%s\n' % (mode, self.path, 'present' if self.headers.get('X-Staging-Key') else 'absent'))
+        if mode == 'plain':
+            self.send_response(301)
+            self.send_header('Location', 'https://bad.opswatch.test:%d/' % (port - 1))
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         body = b'{"status":"UP","build":{"version":"9.9.9"}}' if 'actuator' in self.path else b'<html><body><h1>hola</h1></body></html>'
         self.send_response(200)
         self.send_header('Content-Type', 'application/json' if 'actuator' in self.path else 'text/html')
@@ -177,15 +191,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler)
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[2], sys.argv[3])
-server.socket = context.wrap_socket(server.socket, server_side=True)
+server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+if mode == 'tls':
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(sys.argv[4], sys.argv[5])
+    server.socket = context.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
 PY
-python3 "${W}/bad-server.py" "${BAD_PORT}" "${W}/bad.crt" "${W}/bad.key" &
+: > "${W}/bad-requests.log"
+python3 "${W}/bad-server.py" "${BAD_PORT}" "${W}/bad-requests.log" tls "${W}/bad.crt" "${W}/bad.key" &
 server_pid=$!
+python3 "${W}/bad-server.py" "${PLAIN_PORT}" "${W}/bad-requests.log" plain &
+plain_pid=$!
 wait_for 10 curl -sk "https://127.0.0.1:${BAD_PORT}/" || bad "el servidor defectuoso no arrancó"
+wait_for 10 curl -s -o /dev/null "http://127.0.0.1:${PLAIN_PORT}/" || bad "el servidor http de prueba no arrancó"
+: > "${W}/bad-requests.log"
 # Cuenta de producción, pero apuntando al servidor defectuoso (por nombre, que SMOKE_RESOLVE_IP manda a 127.0.0.1)
 SMOKE_URL_OVERRIDE="https://bad.opswatch.test:${BAD_PORT}" run_smoke prod "${W}/neg-headers.log" --grep 'sends HSTS|keeps management closed'
 rc=$?
@@ -194,5 +214,17 @@ rc=$?
   || bad "el servidor sin HSTS y con management abierto no hizo fallar las dos pruebas (salió con ${rc}): $(tail -n 15 "${W}/neg-headers.log")"
 grep -q '2 failed' "${W}/neg-headers.log" \
   && ok "falla exactamente esas dos pruebas" || bad "no fallaron exactamente dos pruebas: $(grep -E 'passed|failed' "${W}/neg-headers.log")"
+
+check_begin "la clave de staging no sale por http"
+# Con la clave de staging, el smoke pide la raíz por https (con la clave: es el control positivo) y la redirección por http
+# (sin ella: el puerto 80 lo escucha cualquiera)
+: > "${W}/bad-requests.log"
+SMOKE_URL_OVERRIDE="https://bad.opswatch.test:${BAD_PORT}" run_smoke staging "${W}/leak-https.log" --grep 'sends HSTS'
+grep -q '^tls / x-staging-key=present$' "${W}/bad-requests.log" && ok "por https la clave sí viaja (la prueba no está vacía)" || bad "por https no viajó la clave: $(< "${W}/bad-requests.log")"
+: > "${W}/bad-requests.log"
+SMOKE_URL_OVERRIDE="https://bad.opswatch.test:${PLAIN_PORT}" run_smoke staging "${W}/leak-http.log" --grep 'redirects http'
+grep -q '^plain / x-staging-key=absent$' "${W}/bad-requests.log" && ok "la petición por http llegó, sin la clave" || bad "la petición por http no llegó o llevaba la clave: $(< "${W}/bad-requests.log")"
+grep -q 'x-staging-key=present' "${W}/bad-requests.log" && bad "la clave de staging salió por http" || ok "ninguna petición por http llevó la clave"
+grep -q '1 passed' "${W}/leak-http.log" && ok "y la prueba de la redirección pasa" || bad "la prueba de la redirección no pasó: $(tail -n 8 "${W}/leak-http.log")"
 
 finish

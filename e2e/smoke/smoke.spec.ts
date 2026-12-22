@@ -33,7 +33,8 @@ test.describe('the deployed environment', () => {
   });
 
   test('redirects http to https', async () => {
-    const reply = await get(`http://${SMOKE_HOST}/`);
+    // Same host and port as SMOKE_URL, over http (the key must not go along: `get` leaves it out)
+    const reply = await get(`${SMOKE_URL.replace(/^https:/, 'http:')}/`);
     expect([301, 302, 307, 308]).toContain(reply.status);
     expect(header(reply, 'location')).toMatch(new RegExp(`^https://${SMOKE_HOST.replaceAll('.', '\\.')}(:\\d+)?/`));
   });

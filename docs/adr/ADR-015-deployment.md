@@ -75,10 +75,10 @@ Cuatro decisiones dependen unas de otras: cómo corre la pila, quién da la cara
 
 - **Compose.** Un proyecto por entorno (`opswatch-staging` y `opswatch-prod`) con el mismo `deploy/compose.yml`. Aplicación y PostgreSQL, sin puertos publicados.
 - **Caddy.** Un proyecto aparte (`opswatch-caddy`) que se une a la red `edge` de cada entorno con IP fija. Es lo único que publica puertos. Staging queda cerrado con una clave.
-- **SSH con comando forzado.** La clave de CI entra con `restrict,command="gate <entorno>"`. Compose, Caddy y los scripts los instala una persona con `install.sh`; el pipeline solo compara el hash de `deploy/`.
+- **SSH con comando forzado.** La clave de CI entra con `restrict,command="sudo -n /opt/opswatch/bin/gate.sh <entorno>"`, una por entorno, y `sudo` solo permite esas dos líneas. Compose, Caddy y los scripts los instala una persona con `install.sh`; el pipeline solo compara el hash de `deploy/`.
 - **Copias.** `pg_dump` diario y antes de cada despliegue de producción, cifrado con age y subido a R2. Una restauración automática semanal en una base desechable.
 
-**Qué existe ya.** OW-056 trae Compose, Caddy, los secretos, `install.sh` y las pruebas en un runner. El firewall de salida (OW-057), las copias (OW-058) y el despliegue por SSH (OW-059) llegan en sus issues: hasta entonces son decisión, no código.
+**Qué existe ya.** OW-056 trae Compose, Caddy, los secretos, `install.sh` y las pruebas en un runner; OW-057, el firewall de salida; OW-058, las copias; y OW-059, el despliegue por SSH: `gate.sh`, `deploy.sh`, `release.yml`, el smoke y sus pruebas, todo en un runner. **No existe todavía el servidor, el usuario de CI, el `sudoers` ni las claves, los environments de GitHub ni el hosting, y `release.yml` no se ha ejecutado de punta a punta**: eso es OW-060, y hasta entonces es código probado por partes, no un despliegue que haya salido.
 
 El hosting queda fuera: se decide en el ADR-016, en la F4 del plan.
 
@@ -105,7 +105,7 @@ El hosting queda fuera: se decide en el ADR-016, en la F4 del plan.
 
 - `deploy-check` en cada cambio de `deploy/`: levanta los dos entornos detrás de Caddy en un runner, con un SMTP de prueba con STARTTLS y autenticación, y corre `deploy/test/checks/*.sh`. Cada comprobación puede fallar: se probó rompiendo lo que vigila.
 - Con OW-056: los dos entornos listos, un `X-Forwarded-For` falso que no cambia la IP que cuenta el límite de login, ningún secreto en `docker inspect` ni en el entorno, y `/actuator/info` y `/actuator/prometheus` cerrados.
-- Con OW-057 a OW-059: el firewall de salida, la restauración de una copia y el despliegue con vuelta atrás.
+- Con OW-057 a OW-059: el firewall de salida (`checks/egress.sh`), la restauración de una copia (`checks/backup.sh`) y el despliegue con vuelta atrás: `checks/gate.sh` (la clave de CI no da shell, ni reenvía puertos, ni sirve para el otro entorno), `checks/deploy.sh` (versión buena, versión que no arranca, copia previa fallida, `deploy/` distinto, dos despliegues a la vez y `rollback`), `checks/promote.sh` (los tags de imagen sobre el mismo digest) y `checks/smoke.sh`.
 - En el servidor (OW-060): calificación A en SSL Labs, un email real con SPF, DKIM y DMARC en `pass`, y una restauración desde R2 en otra máquina.
 
 ## 10. ¿Qué tendría que pasar para reconsiderarla?

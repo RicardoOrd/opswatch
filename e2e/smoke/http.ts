@@ -12,13 +12,15 @@ const MAX_BODY = 64 * 1024;
 
 /**
  * One raw GET that follows no redirect: the checks on headers, redirects and closed routes need the response as the
- * server sent it, and the browser upgrades http to https on its own. `withKey` sends the staging key, when there is one.
+ * server sent it, and the browser upgrades http to https on its own. `withKey` sends the staging key, when there is one and
+ * the request is https.
  */
 export function get(url: string, options: { withKey?: boolean } = {}): Promise<Reply> {
   const target = new URL(url);
   const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
   const headers: Record<string, string> = {};
-  if (options.withKey !== false && STAGING_KEY !== undefined) {
+  // Never over plain http: the key would travel in the clear to whoever listens on port 80
+  if (options.withKey !== false && STAGING_KEY !== undefined && target.protocol === 'https:') {
     headers['X-Staging-Key'] = STAGING_KEY;
   }
   return new Promise((resolve, reject) => {

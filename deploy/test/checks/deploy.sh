@@ -57,7 +57,13 @@ restore_stack() {
     [[ -f ${ORIG}/${environment}.image.env ]] || continue
     rm -f "${PREFIX}/${environment}/previous.env" "${PREFIX}/${environment}/deploying.env" "${PREFIX}/${environment}"/*.new
     cp -p "${ORIG}/${environment}.image.env" "${PREFIX}/${environment}/image.env"
-    dc "${environment}" up -d --wait --wait-timeout 150 > "${W}/out/restore-${environment}.log" 2>&1 &
+    (
+      # Producción sin base (los casos del primer despliegue la borraron): la aplicación de verdad la migra al arrancar
+      if [[ ${environment} == prod && -f ${W}/prod-wiped ]]; then
+        dc prod down -v > /dev/null 2>&1
+      fi
+      dc "${environment}" up -d --wait --wait-timeout 150 > "${W}/out/restore-${environment}.log" 2>&1
+    ) &
   done
   wait
 }
@@ -131,6 +137,16 @@ d() {
 }
 
 HASH=$(< "${PREFIX}/deploy.sha256")
+# Un script que lanza deploy.sh como lo hace d(), para los casos que lo arrancan aparte (cortes de la conexión): <entorno> <args…>
+RUNNER=${W}/run-deploy.sh
+cat > "${RUNNER}" <<EOF
+#!/usr/bin/env bash
+environment=\$1
+shift
+exec env -u OPSWATCH_IMAGE OPSWATCH_IMAGE_REPO="${REPO}" OPSWATCH_ETC="${DEPLOY_ETC}" OPSWATCH_LOGS="${LOGS}" OPSWATCH_TOOLS_DIR="${TOOLS}" \\
+  OPSWATCH_DEPLOY_TIMEOUT=60 OPSWATCH_EXTRA_COMPOSE_FILE="${TESTDIR}/compose.test.yml" OPSWATCH_EXTRA_ENV_FILE="${STATE}/\${environment}.test.env" \\
+  bash "${DEPLOY}" "\${environment}" "\$@"
+EOF
 # deploy <nombre> <entorno> <versión> <digest> [hash]
 dep() {
   d "$1" "$2" deploy "$3" "$4" "${5:-${HASH}}"
@@ -174,7 +190,7 @@ build_fake() {
     && docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${REPO}:${tag}" | sed -n "s|^${REPO}@||p" | sed -n 1p > "${W}/digest-${tag}"
 }
 #            etiqueta  versión que dice  modo     retraso
-for spec in "g1 1.0.1 ok 0" "g2 1.0.2 ok 0" "crash 1.0.3 crash 0" "wrong 9.9.9 ok 0" "unready 1.0.5 unready 0" "slow 1.0.6 ok 12"; do
+for spec in "g1 1.0.1 ok 0" "g2 1.0.2 ok 0" "crash 1.0.3 crash 0" "wrong 9.9.9 ok 0" "unready 1.0.5 unready 0" "slow 1.0.6 ok 8"; do
   # shellcheck disable=SC2086  # Cuatro palabras
   (build_fake ${spec} > "${W}/out/build-${spec%% *}.log" 2>&1 || echo fallo > "${W}/out/build-${spec%% *}.fail") &
   bg_pids+=($!)
@@ -399,9 +415,7 @@ wait "${slow_pid}"
 
 check_begin "staging: corte a medias (kill -9) y despliegue siguiente que no arranca"
 good_before=$(state_of staging OPSWATCH_IMAGE image.env)
-setsid env -u OPSWATCH_IMAGE OPSWATCH_IMAGE_REPO="${REPO}" OPSWATCH_ETC="${DEPLOY_ETC}" OPSWATCH_LOGS="${LOGS}" OPSWATCH_TOOLS_DIR="${TOOLS}" \
-  OPSWATCH_DEPLOY_TIMEOUT=60 OPSWATCH_EXTRA_COMPOSE_FILE="${TESTDIR}/compose.test.yml" OPSWATCH_EXTRA_ENV_FILE="${STATE}/staging.test.env" \
-  bash "${DEPLOY}" staging deploy 1.0.6 "${DIGEST[slow]}" "${HASH}" > "${W}/out/cut.txt" 2>&1 &
+setsid bash "${RUNNER}" staging deploy 1.0.6 "${DIGEST[slow]}" "${HASH}" > "${W}/out/cut.txt" 2>&1 &
 cut_pid=$!
 bg_pids+=("${cut_pid}")
 # shellcheck disable=SC2329
@@ -415,11 +429,109 @@ dep after-cut staging 1.0.3 "${DIGEST[crash]}"
 [[ $(running_digest staging) == "${good_before##*@}" && $(via_caddy staging /) == "fake-app 1.0.1" ]] && ok "vuelve a la última versión buena (1.0.1), no a la que se cortó" || bad "no volvió a la última buena: corre $(running_digest staging)"
 [[ ! -e ${PREFIX}/staging/deploying.env && $(state_of staging OPSWATCH_IMAGE image.env) == "${good_before}" ]] && ok "y limpia el fichero de trabajo" || bad "no limpió el estado"
 
+check_begin "staging: sin versión anterior, una versión que no arranca sale con 21"
+# Sin ficheros de estado: no hay a qué volver
+rm -f "${PREFIX}/staging/image.env" "${PREFIX}/staging/previous.env" "${PREFIX}/staging/deploying.env"
+dep first-bad staging 1.0.3 "${DIGEST[crash]}"
+[[ ${RC} == 21 ]] && ok "sin versión anterior, una versión que no arranca sale con 21" || bad "sin versión anterior salió con ${RC}: $(< "${W}/out/first-bad.txt")"
+[[ ! -e ${PREFIX}/staging/image.env && ! -e ${PREFIX}/staging/previous.env && ! -e ${PREFIX}/staging/deploying.env ]] && ok "image.env se quita: no queda la versión rota" || bad "quedó algún fichero de estado tras el 21"
+d status-21 staging status
+[[ ${RC} == 0 && $(< "${W}/out/status-21.txt") == *"version=desconocida"* ]] && ok "status lo aguanta (version=desconocida)" || bad "status tras el 21: ${RC} $(< "${W}/out/status-21.txt")"
+grep -q 'puede estar caído' "${W}/out/first-bad.txt" && ok "el 21 dice que hace falta una persona" || bad "el mensaje del 21 no avisa"
+dep first-good staging 1.0.1 "${DIGEST[g1]}"
+[[ ${RC} == 0 && ! -e ${PREFIX}/staging/previous.env && $(via_caddy staging /) == "fake-app 1.0.1" ]] && ok "el siguiente despliegue bueno sale con 0, sin previous.env, y responde" || bad "el despliegue bueno tras el 21 salió con ${RC}: $(< "${W}/out/first-good.txt")"
+
+check_begin "staging: la conexión se corta a medias (HUP al grupo y la tubería de la salida cerrada)"
+# El lector de la salida se va tras la primera línea; después llega un HUP a todo el grupo, con el cambio en marcha
+rm -f "${W}/out/hup.rc"
+setsid bash -c 'trap "" HUP; bash "$1" staging deploy 1.0.6 "$2" "$3" 2>&1 | { read -r _; }; echo "${PIPESTATUS[0]}" > "$4"' _ "${RUNNER}" "${DIGEST[slow]}" "${HASH}" "${W}/out/hup.rc" > /dev/null 2>&1 &
+hup_pid=$!
+bg_pids+=("${hup_pid}")
+wait_for 30 cut_midway && ok "el despliegue está a medias" || bad "el despliegue no llegó a medias"
+kill -HUP -- "-${hup_pid}" 2> /dev/null
+wait_for 90 test -s "${W}/out/hup.rc" && ok "deploy.sh terminó tras el corte" || bad "deploy.sh no terminó tras el corte"
+[[ $(< "${W}/out/hup.rc") == 0 ]] && ok "y salió con 0 (ignora HUP y PIPE)" || bad "salió con $(< "${W}/out/hup.rc")"
+[[ $(running_digest staging) == "${DIGEST[slow]}" && $(app_version staging) == 1.0.6 && $(via_caddy staging /) == "fake-app 1.0.6" ]] && ok "la 1.0.6 quedó en marcha y responde" || bad "la 1.0.6 no quedó en marcha tras el corte"
+[[ ! -e ${PREFIX}/staging/deploying.env && $(state_of staging OPSWATCH_IMAGE image.env) == "${REPO}@${DIGEST[slow]}" && $(state_of staging OPSWATCH_VERSION previous.env) == 1.0.1 ]] \
+  && ok "estado limpio: sin fichero de trabajo, image.env nuevo y la 1.0.1 de anterior" || bad "el estado no quedó limpio tras el corte"
+grep -q 'Desplegada la versión 1.0.6' "$(last_log staging)" && ok "el fichero de detalle dice que se desplegó" || bad "el fichero de detalle no dice que se desplegó"
+
+check_begin "staging: candado agotado, y restore.sh espera el mismo candado"
+exec 7> "${OPSWATCH_BACKUPS}/staging/.deploy.lock"
+flock -n 7 && ok "el candado de staging está tomado" || bad "no se pudo tomar el candado de staging"
+before=$(snapshot staging)
+EXTRA_ENV=(OPSWATCH_LOCK_WAIT=2)
+lock_start=${SECONDS}
+dep lock-busy staging 1.0.2 "${DIGEST[g2]}"
+EXTRA_ENV=()
+[[ ${RC} == 13 && $((SECONDS - lock_start)) -lt 30 ]] && ok "con el candado tomado y poca espera sale con 13 ($((SECONDS - lock_start)) s)" || bad "con el candado tomado salió con ${RC}: $(< "${W}/out/lock-busy.txt")"
+grep -q 'sigue en curso' "${W}/out/lock-busy.txt" && ok "y dice que otro despliegue sigue en curso" || bad "el mensaje no dice que hay otro despliegue"
+[[ $(snapshot staging) == "${before}" ]] && ok "13 (candado): nada cambió" || bad "13 (candado) cambió algo: $(diff <(echo "${before}") <(snapshot staging))"
+# restore.sh con una configuración sin copias: sin el candado falla enseguida; con él, espera (el timeout lo corta con 124)
+RC=0
+env -u OPSWATCH_IMAGE OPSWATCH_ETC="${BROKEN_ETC}" OPSWATCH_TOOLS_DIR="${TOOLS}" timeout 8 bash "${BIN}/restore.sh" staging latest --yes > "${W}/out/restore-locked.txt" 2>&1 || RC=$?
+[[ ${RC} == 124 ]] && ok "restore.sh espera el candado del despliegue (sigue esperando a los 8 s)" || bad "restore.sh no esperó el candado (salió con ${RC}): $(< "${W}/out/restore-locked.txt")"
+[[ $(snapshot staging) == "${before}" ]] && ok "y no tocó la aplicación" || bad "restore.sh cambió algo con el candado tomado"
+flock -u 7
+exec 7>&-
+RC=0
+env -u OPSWATCH_IMAGE OPSWATCH_ETC="${BROKEN_ETC}" OPSWATCH_TOOLS_DIR="${TOOLS}" timeout 60 bash "${BIN}/restore.sh" staging latest --yes > "${W}/out/restore-free.txt" 2>&1 || RC=$?
+[[ ${RC} != 124 && ${RC} != 0 ]] && ok "sin el candado, la misma restauración falla enseguida (${RC}): la espera era del candado" || bad "sin el candado salió con ${RC}: $(tail -n 3 "${W}/out/restore-free.txt")"
+[[ $(snapshot staging) == "${before}" ]] && ok "y la aplicación sigue como estaba" || bad "restore.sh sin copias cambió la aplicación"
+
 wait "${prod_pid}" 2> /dev/null
-bg_pids=()
 cat "${PROD_OUT}"
 prod_failed=$(grep -c '^  FAIL' "${PROD_OUT}")
 checks_failed=$((checks_failed + prod_failed))
+
+# Producción: el primer despliegue y la copia previa que no existe todavía. Borra la base de prod (al salir, restore_stack
+# la deja migrada por la aplicación de verdad), así que va a la vez que la parte de staging con las imágenes reales
+prod_fresh() {
+  local before
+  prod_volume() { docker volume ls -q --filter "name=^opswatch-prod_postgres-data\$" | grep -qx opswatch-prod_postgres-data; }
+  prod_wipe() {
+    touch "${W}/prod-wiped"
+    dc prod down -v > /dev/null 2>&1
+    rm -f "${PREFIX}/prod/previous.env" "${PREFIX}/prod/deploying.env" "${PREFIX}/prod/image.env"
+  }
+  prod_pg() { docker exec -i "$(app_container_of prod postgres)" psql -X -q -U opswatch -d opswatch "$@"; }
+
+  check_begin "prod: el primer despliegue, sin contenedores ni volumen de datos, se salta la copia"
+  prod_wipe
+  [[ -z $(app_container prod) ]] && ! prod_volume && ok "prod no tiene contenedores ni volumen de datos" || bad "prod no quedó vacío"
+  before=$(predeploy_copies prod)
+  dep prod-first prod 1.0.1 "${DIGEST[g1]}"
+  [[ ${RC} == 0 ]] && ok "el primer despliegue sale con 0" || bad "el primer despliegue de prod salió con ${RC}: $(< "${W}/out/prod-first.txt")"
+  grep -q 'se omite la copia previa' "${W}/out/prod-first.txt" && ok "y dice que omite la copia previa" || bad "no dice que omite la copia previa: $(< "${W}/out/prod-first.txt")"
+  [[ $(predeploy_copies prod) == "${before}" ]] && ok "sin copia nueva" || bad "hizo una copia sin base de datos"
+  [[ $(via_caddy prod /) == "fake-app 1.0.1" ]] && ok "prod responde a través de Caddy" || bad "prod no responde"
+
+  check_begin "prod: un primer despliegue que no arranca (21) no deja al siguiente en 12"
+  prod_wipe
+  dep prod-first-bad prod 1.0.3 "${DIGEST[crash]}"
+  [[ ${RC} == 21 ]] && ok "el primer despliegue que no arranca sale con 21" || bad "salió con ${RC}: $(< "${W}/out/prod-first-bad.txt")"
+  prod_volume && ok "PostgreSQL ya creó su volumen (la base existe, sin tablas)" || bad "no hay volumen tras el 21"
+  [[ ! -e ${PREFIX}/prod/image.env ]] && ok "image.env se quita" || bad "image.env sigue tras el 21"
+  dep prod-after-bad prod 1.0.1 "${DIGEST[g1]}"
+  [[ ${RC} == 0 && ! -e ${PREFIX}/prod/previous.env ]] && ok "el siguiente despliegue sale con 0 (no 12) y sin previous.env" || bad "el siguiente despliegue salió con ${RC}: $(< "${W}/out/prod-after-bad.txt")"
+  [[ $(via_caddy prod /) == "fake-app 1.0.1" ]] && ok "prod responde" || bad "prod no responde tras el segundo intento"
+
+  check_begin "prod: con tablas y la copia rota, 12"
+  prod_pg -c 'create table deploy_check_marker (id int)' > /dev/null && ok "la base tiene una tabla" || bad "no se pudo crear la tabla"
+  before=$(snapshot prod | grep -v '^copias-predeploy=')
+  EXTRA_ENV=(OPSWATCH_ETC="${BROKEN_ETC}")
+  dep prod-tables-broken prod 1.0.2 "${DIGEST[g2]}"
+  EXTRA_ENV=()
+  [[ ${RC} == 12 ]] && ok "con tablas y la copia rota sale con 12" || bad "con tablas y la copia rota salió con ${RC}: $(< "${W}/out/prod-tables-broken.txt")"
+  [[ $(snapshot prod | grep -v '^copias-predeploy=') == "${before}" ]] && ok "y no cambió nada" || bad "el 12 cambió algo"
+}
+app_container_of() {
+  docker ps -q --filter "label=com.docker.compose.project=opswatch-$1" --filter "label=com.docker.compose.service=$2" | sed -n 1p
+}
+PROD2_OUT=${W}/prod-fresh.out
+(prod_fresh > "${PROD2_OUT}" 2>&1) &
+prod2_pid=$!
+bg_pids=("${prod2_pid}")
 
 # ------------------------------------------------------------------ las imágenes de verdad
 
@@ -476,12 +588,19 @@ V999_INSERTED=0
 [[ $(docker exec -i "$(container_of staging postgres)" psql -X -q -A -t -U opswatch -d opswatch -c "SELECT count(*) FROM flyway_schema_history WHERE version = '999'") == 0 ]] \
   && ok "la fila V999 se quitó" || bad "la fila V999 sigue en la base"
 
+wait "${prod2_pid}" 2> /dev/null
+bg_pids=()
+cat "${PROD2_OUT}"
+checks_failed=$((checks_failed + $(grep -c '^  FAIL' "${PROD2_OUT}")))
+
 # ------------------------------------------------------------------ lo que dijo deploy.sh
 
 check_begin "La salida de deploy.sh (la que verían los registros de Actions) y su registro"
 leaks=0
 secrets=("$(< "${ETC}/prod/secrets/spring.datasource.password")" "$(< "${ETC}/staging/secrets/spring.datasource.password")" "${STAGING_KEY}")
 for out in "${W}"/out/*.txt; do
+  # Solo lo que dice deploy.sh: restore.sh (que se prueba con el candado) escribe lo suyo
+  [[ ${out##*/} != restore-* ]] || continue
   grep -q 'FAKE-APP-LOG' "${out}" && { bad "la salida ${out##*/} lleva el registro de la aplicación"; leaks=1; }
   grep -qE '(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)' "${out}" && { bad "la salida ${out##*/} lleva una IP: $(grep -E '([0-9]{1,3}\.){3}[0-9]{1,3}' "${out}" | head -n 1)"; leaks=1; }
   for secret in "${secrets[@]}"; do
@@ -495,18 +614,18 @@ modes=$(stat -c %a "${LOGS}"/*.log | sort -u | tr '\n' ' ')
 second_changed() {
   [[ $(date +%s) != "$1" ]]
 }
-# Más de 20 peticiones que abren su fichero de detalle (el firewall roto las rechaza con 13): quedan los 20 últimos. Una por
-# segundo, que es lo que distingue el nombre de cada fichero
-oldest=$(ls -1 "${LOGS}"/deploy-staging-*.log | LC_ALL=C sort | head -n 1)
-for _ in $(seq 1 24); do
-  second=$(date +%s)
-  EXTRA_ENV=(PATH="${W}/shim:${PATH}")
-  dep retention staging 1.0.1 "${DIGEST[g1]}"
-  EXTRA_ENV=()
-  wait_for 3 second_changed "${second}"
+# Retención: con 24 ficheros de detalle viejos de más, una sola petición que abre el suyo (el firewall roto la rechaza con 13)
+# deja los 20 últimos y borra los más viejos
+for n in $(seq 0 23); do
+  old=$(printf '%s/deploy-staging-20200101T0000%02dZ.log' "${LOGS}" "${n}")
+  (umask 077 && echo "viejo" > "${old}")
 done
+EXTRA_ENV=(PATH="${W}/shim:${PATH}")
+dep retention staging 1.0.1 "${DIGEST[g1]}"
+EXTRA_ENV=()
 count=$(ls "${LOGS}"/deploy-staging-*.log | wc -l)
-[[ ${count} == 20 && ! -e ${oldest} ]] && ok "staging: tras más de 20 peticiones quedan 20 ficheros de detalle y el más viejo se borró" || bad "staging: ${count} ficheros de detalle (se esperaban 20)"
+[[ ${count} == 20 && ! -e ${LOGS}/deploy-staging-20200101T000000Z.log && -e $(last_log staging) ]] \
+  && ok "staging: con 24 ficheros viejos de más y una petición, quedan los 20 últimos y los más viejos se borraron" || bad "staging: ${count} ficheros de detalle (se esperaban 20)"
 count=$(ls "${LOGS}"/deploy-prod-*.log | wc -l)
 ((count > 0 && count <= 20)) && ok "prod: ${count} ficheros de detalle" || bad "prod: ${count} ficheros de detalle"
 if command -v journalctl > /dev/null; then

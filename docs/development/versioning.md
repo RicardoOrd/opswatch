@@ -1,6 +1,6 @@
 # Versionado
 
-Estado: diseño inicial · Última revisión: 2026-12-18
+Estado: diseño inicial · Última revisión: 2026-12-22
 
 ## Aplicación: Semantic Versioning
 
@@ -40,9 +40,11 @@ Una release **no** forma parte de ninguna issue funcional. Las issues se cierran
    - [ ] README: lo publicado pasa de *Planned* a *Implemented*.
    - [ ] Documentación de la fase coherente con el código (catálogos de endpoints y de propiedades, modelo de dominio).
    - [ ] `pom.xml` en `X.Y.Z` en el PR de docs de cierre, que es el commit del tag.
-   - [ ] Tag `vX.Y.Z` sobre `main` y release de GitHub con notas generadas a partir de los Conventional Commits, revisadas a mano.
+   - [ ] Los environments `staging` y `production` de GitHub existen, con sus secretos y variables ([CI/CD](../devops/ci-cd.md#secretos-y-variables)). Desde la 1.0.0.
+   - [ ] Tag `vX.Y.Z` sobre `main`, empujado una sola vez: `release.yml` promociona la imagen, la despliega en staging, hace el smoke y espera la aprobación de producción. El tag no se mueve ni se borra.
+   - [ ] La release de GitHub, que `release.yml` deja **en borrador** con las notas generadas a partir de los Conventional Commits y el SBOM CycloneDX: se revisan a mano y la publica una persona.
    - [ ] `pom.xml` en la versión del siguiente milestone con `-SNAPSHOT` (normalmente `X.(Y+1).0-SNAPSHOT`) en `main` justo después del tag.
-   - [ ] Desde la Fase 6: despliegue en staging, smoke tests y promoción a producción.
+   - [ ] Desde la Fase 6: el smoke de staging en verde, la aprobación de producción y el smoke de producción en verde. Si el de producción falla, `release.yml` vuelve a la versión anterior y el job queda en rojo: no se publica la release hasta entender por qué ([CI/CD](../devops/ci-cd.md#pipeline-de-despliegue-fase-6)).
 3. Se cierra la issue de release y, con ella, el milestone.
 
 Crear el tag es responsabilidad de esa issue de release y de nadie más.
@@ -51,12 +53,12 @@ Crear el tag es responsabilidad de esa issue de release y de nadie más.
 
 | Tag | Cuándo |
 |---|---|
-| `sha-<7 caracteres>` | Cada push a `main` |
+| `sha-<7 caracteres>` | Cada push a `main`, lo publica `ci`. Es el que se promociona y el que `workflow_dispatch` puede desplegar en staging |
 | `main` | Último build de `main` (solo para staging manual) |
-| `X.Y.Z` | Cada release |
-| `X.Y` | Última patch de esa minor |
+| `X.Y.Z` | Cada tag, lo pone `release.yml` sobre **el mismo digest** que `sha-<7>`. No se reconstruye, y si ya existe con otro digest el workflow falla |
+| `X.Y` | La última patch de esa minor, sobre el mismo digest. `release.yml` no la mueve si hay un tag de git con un patch mayor: un parche de una versión vieja no quita `X.Y` a la más nueva |
 
-**No** se usa `latest`: producción siempre despliega una versión explícita.
+**No** se usa `latest`: producción siempre despliega un digest explícito. Los tags son nombres para las personas; el servidor nunca los resuelve.
 
 ## API
 

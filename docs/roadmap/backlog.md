@@ -348,7 +348,7 @@ Hecha el 2026-09-28: documentación publicada en el PR #1, issues creadas desde 
   - [x] `AuthRateLimiter` con los límites `opswatch.security.rate-limit.*` del [catálogo](../devops/environments.md#seguridad) (`RateLimitProperties`, formato `10/1m`), llamado por `AuthController` antes de cualquier otro trabajo. La clave por email usa el email normalizado; la clave por IP agrupa las IPv6 por /64. Un intento que rechaza el límite por IP no cuenta contra el email.
   - [x] Buckets en una cache acotada de Caffeine: 10 000 claves por límite y expiración tras un periodo sin uso, cuando el bucket ya está lleno. Sin límite, millones de IP o de emails distintos agotarían la memoria.
   - [x] `429 rate-limited` con `Retry-After` en segundos redondeados hacia arriba y Problem Details (`RateLimitExceededException`). Un evento de seguridad `auth.rate_limited` por ráfaga, no por petición.
-  - [x] IP real: `server.forward-headers-strategy=native` con `server.tomcat.remoteip.internal-proxies` limitado a Caddy, en notación CIDR y desde el entorno, porque la IP de Caddy cambia con la red de cada entorno. `DeploymentGuardrails` exige las dos. Corregidas la [arquitectura de seguridad](../security/security-architecture.md#5-transporte), el [catálogo](../devops/environments.md) y [Docker](../devops/docker.md#producción-fase-6) (Caddy con IP fija).
+  - [x] IP real: `server.forward-headers-strategy=native` con `server.tomcat.remoteip.internal-proxies` limitado a Caddy, en notación CIDR y desde el entorno, porque la IP de Caddy cambia con la red de cada entorno. `DeploymentGuardrails` exige las dos. Corregidas la [arquitectura de seguridad](../security/security-architecture.md#5-transporte), el [catálogo](../devops/environments.md) y [Docker](../devops/docker.md#producción) (Caddy con IP fija).
 - **Acceptance Criteria:** el undécimo login por minuto desde una IP → `429`; el sexto intento por minuto contra un mismo email desde IPs distintas, aunque cambien las mayúsculas → `429`; el sexto registro en una hora desde una IP → `429`; el refresh número 31 en un minuto desde una IP → `429`; un `X-Forwarded-For` que no llega desde el proxy de confianza no cambia la IP usada.
 - **Testing:**
   - Unitarios: `AuthRateLimiterTest` (límites, relleno, IPv6, expiración, un evento por ráfaga) y `RateLimitTest` (formato y valores por defecto del catálogo).
@@ -1785,24 +1785,35 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** `database-design.md`, `docker.md` y R-17 en el registro de riesgos al día.
 
 ### OW-059 · CD: release por tag, smoke tests y rollback
-`devops` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
+`devops` `testing` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F3 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). La imagen se promociona y no se reconstruye: la etapa de ejecución corre `apk upgrade`, y un build nuevo en el tag daría una imagen distinta de la que pasó las pruebas.
 - **Objective:** un tag `vX.Y.Z` llega a producción sin más paso manual que la aprobación, y un despliegue malo vuelve solo a la versión anterior.
 - **Tasks:**
-  - [ ] `gate` (comando forzado de la clave SSH, una por entorno) y `deploy.sh`: copia previa en producción, espera a que la versión nueva quede lista, comprobación de la versión y vuelta atrás.
-  - [ ] `release.yml`: exige `ci` en verde para el commit del tag, pone `X.Y.Z` y `X.Y` sobre el mismo digest, genera el SBOM CycloneDX, despliega en staging y, tras la aprobación, en producción.
-  - [ ] `workflow_dispatch` para desplegar un `sha-<7>` de `main` solo en staging.
-  - [ ] `e2e/smoke/`: interfaz, login, lectura de una organización, cabeceras y rutas de management cerradas.
+  - [x] `gate.sh` (comando forzado de la clave SSH, una por entorno) y `deploy.sh`: copia previa en producción, espera a que la versión nueva quede lista, comprobación de la versión y vuelta atrás. Más `deploy/ssh/sudoers` y `deploy/ssh/authorized_keys.example`; `install.sh` los copia a `/opt/opswatch/ssh/` y conserva `image.env`, `previous.env` y `deploying.env`; `restore.sh` toma el candado del despliegue.
+  - [x] `release.yml`: `resolve` (commit en `main`, `pom.xml`, `ci` en verde y digest de `sha-<7>`), `promote` (`X.Y.Z` y `X.Y` sobre el mismo digest, SBOM CycloneDX y release en borrador), `staging` y `production` con su aprobación. La lógica va en `.github/scripts/` (`resolve.sh`, `promote.sh` y `deploy-ssh.sh`) para poder probarla.
+  - [x] `workflow_dispatch` para desplegar un `sha-<7>` de `main` solo en staging.
+  - [x] `e2e/smoke/`: interfaz, login, lectura de una organización, cabeceras y rutas de management cerradas. Sin trazas, capturas ni artefactos.
+  - [x] `checks/gate.sh`, `checks/deploy.sh`, `checks/promote.sh` y `checks/smoke.sh` en `deploy-check`.
+  - [x] **Añadido:** `deploy.sh status` y `deploy.sh rollback`, también a mano en el servidor; los códigos de salida 13 (otra comprobación previa falló) y 21 (no quedó lista y no hay a qué volver, o la anterior no volvió). No estaban en el contrato del plan.
+  - [x] **Añadido:** `resolve.sh`, con las comprobaciones de git (`git`), de `ci` (`ci`), de la imagen (`image`) y del hash de `deploy/` (`hash`), y un registro local (`registry:3.1.4`, por digest) que `run.sh up` levanta **solo para las pruebas**, para tener imágenes con digest.
+  - [x] **Añadido:** la copia previa de producción se salta solo si no hay datos que copiar, y lo dice: el primer despliegue (el volumen `opswatch-prod_postgres-data` no existe) o PostgreSQL en marcha con la base `opswatch` sin ninguna tabla (la aplicación cayó antes de migrar, y `backup.sh` moriría en el historial de Flyway: cada reintento daría 12). Con cualquier duda (Docker no contesta, PostgreSQL parado o alguna tabla) la copia sigue siendo obligatoria.
+  - [x] **Añadido:** cada consulta a Docker lleva un tope de 30 s, para que un demonio colgado no deje a `deploy.sh` con el candado; y una regla única (`resolve_good`) para la versión buena tras un corte, también tras dos cortes seguidos.
+  - [x] **Añadido:** tras un 21 sin versión anterior se quita `image.env`, para que el siguiente despliegue no tome por buena una versión que no funcionó; y `previous.env` se escribe antes de quitar `deploying.env`, para que un corte no deje la versión anterior dos versiones atrás.
 - **Acceptance Criteria:**
   - una versión que no arranca deja en marcha la anterior y el workflow en rojo;
   - si falla la copia previa, o si `deploy/` instalado no coincide con el del tag, no cambia nada;
   - la clave SSH no da shell, ni reenvía puertos, ni sirve para el otro entorno;
   - la v0.5.0 arranca con la base de la v1.0.0, y también con una migración futura en el historial de Flyway.
-- **Testing:** `gate.sh` y `deploy.sh` en `deploy-check`; el smoke contra la pila del runner.
-- **Security considerations:** el pipeline no puede cambiar Compose, Caddy ni los scripts del servidor. Los secretos de la aplicación nunca pasan por GitHub.
+- **Testing:**
+  - `checks/gate.sh`: un `sshd` real, con el `sudoers` y las líneas de `authorized_keys` del repositorio y el cliente de `release.yml`. Cada rechazo comprueba que `deploy.sh` no llegó a ejecutarse. Se probó también en rojo: un comodín en el `sudoers`, sin `restrict`, una puerta que acepta `status` con una cola y un cliente que no verifica la huella. Valió con `sudo` 1.9 y con `sudo-rs` (Ubuntu 26.04, el de `ubuntu-latest`).
+  - `checks/deploy.sh`: la aplicación falsa de `deploy/test/fake-app` (versión buena, mala, que dice otra versión), sin a qué volver (21), `deploy/` distinto, copia previa fallida, el primer despliegue de producción sin base de datos, firewall, imagen y candado, `rollback`, el corte de la conexión (`HUP` y tubería cerrada), un `kill -9` a medias, dos despliegues a la vez y el rollback a la v0.5.0 con una migración futura.
+  - `checks/promote.sh`: el digest de `X.Y.Z` y `X.Y` es el de origen; un `X.Y.Z` existente con otro digest falla; relanzar no cambia nada; `X.Y` no retrocede. También en rojo: sin `--prefer-index=false`, moviendo un `X.Y.Z`, sin la comprobación de `main` y sin la del `pom.xml`.
+  - `deploy.sh` en un laboratorio (un contenedor con su propio Docker, no está en el repositorio): además de lo anterior, la base vacía en producción, el tope con Docker colgado y la versión buena tras dos cortes seguidos.
+  - **Sin probar:** `release.yml` de punta a punta, `resolve.sh ci` y `image` y el SBOM (necesitan un tag y el registro real), y todo lo que es del servidor: el usuario, el `sudoers`, las claves y los environments (OW-060). `actionlint` valida el YAML.
+- **Security considerations:** el pipeline no puede cambiar Compose, Caddy ni los scripts del servidor. Los secretos de la aplicación nunca pasan por GitHub. La salida de `deploy.sh` por SSH acaba en registros públicos: solo mensajes propios, y el detalle va a un fichero del servidor. Los environments se crean antes de empujar un tag: GitHub crea solo, y sin protección, el que no exista. T-63.
 - **Dependencies:** OW-056 y OW-058.
-- **Definition of Done:** `ci-cd.md` y `versioning.md` describen el pipeline real.
+- **Definition of Done:** `ci-cd.md` y `versioning.md` describen el pipeline real; `docker.md`, el ADR-015 y T-63 en el threat model al día.
 
 ### OW-060 · Servidor, dominio, email y runbook
 `devops` `documentation` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**

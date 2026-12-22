@@ -1,5 +1,6 @@
 # Integración continua (docs/devops/ci-cd.md). Acciones fijadas por SHA contra la manipulación de acciones de terceros
-# (T-61); Dependabot las actualiza. Checks obligatorios en la protección de main: build, secrets-scan e image.
+# (T-61); Dependabot las actualiza. Checks obligatorios en la protección de main: build, e2e, secrets-scan, image, CodeQL (codeql.yml)
+# y openapi-diff (api-contract.yml). release.yml despliega solo lo que este workflow dejó en verde para el commit.
 name: ci
 
 on:

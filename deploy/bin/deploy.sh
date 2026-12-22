@@ -11,7 +11,7 @@
 #    0  hecho
 #   10  petición no válida (también una versión -SNAPSHOT en prod)
 #   11  el deploy/ instalado en el servidor no es el del tag; no cambió nada
-#   12  falló la copia previa (solo prod; en el primer despliegue, sin volumen de PostgreSQL todavía, se omite); no cambió nada
+#   12  falló la copia previa (solo prod; se omite si no hay datos que copiar); no cambió nada
 #   13  falló otra comprobación previa (firewall, imagen que no se descarga, candado, rollback sin versión anterior, Docker);
 #       no cambió nada
 #   20  la versión pedida no quedó lista (o no es la que se pidió) y ya se volvió a la que había
@@ -81,6 +81,10 @@ work_env=""
 action=""
 request_note=""
 compose_args=()
+GOOD_IMAGE=""
+GOOD_VERSION=""
+GOOD_SOURCE=none
+NO_DATA_REASON=""
 
 # ------------------------------------------------------------------ mensajes
 
@@ -223,6 +227,12 @@ set_compose_args() {
   [[ -z ${OPSWATCH_EXTRA_ENV_FILE:-} ]] || compose_args+=(--env-file "${OPSWATCH_EXTRA_ENV_FILE}")
 }
 
+# Las consultas a Docker, con un tope: con el demonio colgado, un `docker ps` sin límite dejaría este proceso con el candado, quizá
+# a mitad del cambio. Los que tienen su propio tope (`compose up`, `pull`, `exec`) no pasan por aquí
+dk() {
+  timeout 30 docker "$@"
+}
+
 # Levanta el entorno con lo que diga image.env y espera a que esté sano
 compose_up() {
   run timeout $((wait_timeout + 120)) docker compose "${compose_args[@]}" up -d --wait --wait-timeout "${wait_timeout}"
@@ -230,7 +240,7 @@ compose_up() {
 
 # El contenedor de la aplicación, en marcha o no (vacío si no hay)
 app_container() {
-  docker ps -a --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" \
+  dk ps -a --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" \
     --filter "label=com.docker.compose.service=app" 2> /dev/null | sed -n 1p || true
 }
 
@@ -239,7 +249,7 @@ running_digest() {
   local container
   container=$(app_container)
   [[ -n ${container} ]] || return 0
-  docker inspect --format '{{.Config.Image}}' "${container}" 2> /dev/null | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' || true
+  dk inspect --format '{{.Config.Image}}' "${container}" 2> /dev/null | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' || true
 }
 
 # healthy, unhealthy, starting, running (sin healthcheck), detenido o ausente
@@ -250,7 +260,7 @@ app_health() {
     echo ausente
     return 0
   fi
-  docker inspect --format '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}{{else}}detenido{{end}}' \
+  dk inspect --format '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}{{else}}detenido{{end}}' \
     "${container}" 2> /dev/null || echo ausente
 }
 
@@ -299,7 +309,7 @@ verify_running() {
 capture_logs() {
   local container
   container=$(app_container)
-  [[ -z ${container} ]] || { docker logs --tail 80 "${container}" >&3 2>&3 || true; }
+  [[ -z ${container} ]] || { dk logs --tail 80 "${container}" >&3 2>&3 || true; }
 }
 
 # ------------------------------------------------------------------ comprobaciones previas
@@ -310,21 +320,21 @@ preflight() {
     command -v "${tool}" > /dev/null || missing+=("${tool}")
   done
   ((${#missing[@]} == 0)) || abort 13 "faltan programas en el servidor: ${missing[*]}"
-  docker info > /dev/null 2>&1 || abort 13 "Docker no responde"
-  docker compose version > /dev/null 2>&1 || abort 13 "falta el plugin Docker Compose"
+  dk info > /dev/null 2>&1 || abort 13 "Docker no responde"
+  dk compose version > /dev/null 2>&1 || abort 13 "falta el plugin Docker Compose"
   [[ -f ${env_dir}/compose.yml && -f ${env_dir}/opswatch.env ]] || abort 13 "${env_dir} no tiene compose.yml y opswatch.env (¿se ejecutó install.sh?)"
 }
 
 take_deploy_lock() {
   { install -d -m 0700 "${ENV_BACKUPS}" && exec 8> "${ENV_BACKUPS}/.deploy.lock"; } 2> /dev/null || abort 13 "no se puede crear el candado en ${ENV_BACKUPS}"
   if ! flock -w "${lock_wait}" 8; then
-    abort 13 "otro despliegue de ${ENVIRONMENT} sigue en curso"
+    abort 13 "otro despliegue o una restauración de ${ENVIRONMENT} sigue en curso"
   fi
 }
 
 # Baja la imagen si no está ya en el servidor
 ensure_image() {
-  docker image inspect "$1" > /dev/null 2>&1 && return 0
+  dk image inspect "$1" > /dev/null 2>&1 && return 0
   detail "bajando $1"
   run timeout 900 docker pull "$1"
 }
@@ -377,35 +387,85 @@ switch_to() {
   return "${outcome}"
 }
 
-# 0 si el volumen de datos de PostgreSQL del entorno existe, 1 si Docker contestó bien y no existe, 2 si no se pudo saber. Solo el
-# 1 permite saltarse la copia previa: con el volumen y PostgreSQL parado, la copia sigue siendo obligatoria
-prod_has_database() {
-  local volumes volume
-  volumes=$(docker volume ls --quiet --filter "name=^${COMPOSE_PROJECT}_postgres-data\$") || return 2
+# ¿Hay datos que copiar antes de cambiar la versión de producción? Devuelve 1 solo si es seguro que no, y deja el motivo en
+# NO_DATA_REASON; con cualquier duda (Docker no contesta, PostgreSQL parado o sin contestar, alguna tabla) devuelve 0 y la copia
+# sigue siendo obligatoria. No hay datos si:
+#   - el volumen de PostgreSQL del entorno no existe (el primer despliegue), o
+#   - PostgreSQL está en marcha y contesta que la base `opswatch` no tiene ninguna tabla: el volumen ya existe pero la aplicación
+#     cayó antes de migrar (un secreto o el SMTP mal puestos) y backup.sh moriría en el historial de Flyway
+has_data_to_copy() {
+  local volumes volume found=0 pg count
+  NO_DATA_REASON=""
+  volumes=$(dk volume ls --quiet --filter "name=^${COMPOSE_PROJECT}_postgres-data\$" 2> /dev/null) || return 0
   while IFS= read -r volume; do
-    [[ ${volume} != "${COMPOSE_PROJECT}_postgres-data" ]] || return 0
+    [[ ${volume} != "${COMPOSE_PROJECT}_postgres-data" ]] || found=1
   done <<< "${volumes}"
-  return 1
+  if ((!found)); then
+    NO_DATA_REASON="todavía no hay base de datos"
+    return 1
+  fi
+  pg=$(dk ps --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --filter "label=com.docker.compose.service=postgres" \
+    --filter status=running 2> /dev/null | sed -n 1p) || return 0
+  [[ -n ${pg} ]] || return 0
+  count=$(dk exec -i "${pg}" psql -X -q -A -t -U opswatch -d opswatch -c \
+    "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'" \
+    2> /dev/null) || return 0
+  if [[ ${count} == 0 ]]; then
+    NO_DATA_REASON="la base está vacía"
+    return 1
+  fi
+  return 0
+}
+
+# La última versión buena según el estado, en GOOD_IMAGE y GOOD_VERSION (vacíos si no hay ninguna). Una sola regla para deploy y
+# rollback:
+#   - sin fichero de trabajo, la de image.env;
+#   - con él, la que guardó: un despliegue cortado deja ahí la versión que estaba bien, y image.env puede ser la nueva a medias;
+#   - si lo cortado era un rollback, el fichero de trabajo guarda la versión mala, y el rollback ya había escrito a image.env la
+#     buena: es la de image.env si es distinta de la del fichero de trabajo y, si es la misma (el corte llegó antes), la de
+#     previous.env. Sin previous.env, GOOD_SOURCE es `rollback-sin-destino`: lo único que queda es la versión mala
+# GOOD_SOURCE dice de dónde salió: image, work, previous, rollback-sin-destino o none
+resolve_good() {
+  local work_image work_version work_operation
+  GOOD_IMAGE=""
+  GOOD_VERSION=""
+  GOOD_SOURCE=none
+  if load_state "${work_env}"; then
+    work_image=${S_IMAGE}
+    work_version=${S_VERSION}
+    work_operation=${S_OPERATION}
+    GOOD_IMAGE=${work_image}
+    GOOD_VERSION=${work_version}
+    GOOD_SOURCE=work
+    detail "había una operación cortada (${work_operation:-?}): se busca la versión buena a partir de su fichero de trabajo"
+    if [[ ${work_operation} == rollback ]]; then
+      if load_state "${image_env}" && [[ ${S_IMAGE} != "${work_image}" ]]; then
+        GOOD_IMAGE=${S_IMAGE}
+        GOOD_VERSION=${S_VERSION}
+        GOOD_SOURCE=image
+      elif load_state "${previous_env}"; then
+        GOOD_IMAGE=${S_IMAGE}
+        GOOD_VERSION=${S_VERSION}
+        GOOD_SOURCE=previous
+      else
+        GOOD_SOURCE=rollback-sin-destino
+      fi
+    fi
+  elif load_state "${image_env}"; then
+    GOOD_IMAGE=${S_IMAGE}
+    GOOD_VERSION=${S_VERSION}
+    GOOD_SOURCE=image
+  fi
+  return 0
 }
 
 do_deploy() {
-  local good_image="" good_version="" new_image=${image_repo}@${req_digest} running=0 installed_hash=ninguno work_operation database_state
+  local good_image="" good_version="" new_image=${image_repo}@${req_digest} running=0 installed_hash=ninguno
 
-  # La versión buena. Un fichero de trabajo es un despliegue cortado: la buena es la que guardó, o, si lo cortado era un
-  # rollback, la versión a la que iba (previous.env)
-  if load_state "${work_env}"; then
-    good_image=${S_IMAGE}
-    good_version=${S_VERSION}
-    work_operation=${S_OPERATION}
-    detail "había una operación cortada (${work_operation:-?}): su fichero de trabajo es la versión buena"
-    if [[ ${work_operation} == rollback ]] && load_state "${previous_env}"; then
-      good_image=${S_IMAGE}
-      good_version=${S_VERSION}
-    fi
-  elif load_state "${image_env}"; then
-    good_image=${S_IMAGE}
-    good_version=${S_VERSION}
-  fi
+  # La versión buena (ver resolve_good)
+  resolve_good
+  good_image=${GOOD_IMAGE}
+  good_version=${GOOD_VERSION}
 
   [[ ! -f ${BACKUP_PREFIX}/deploy.sha256 ]] || installed_hash=$(< "${BACKUP_PREFIX}/deploy.sha256")
   if [[ ${installed_hash} != "${req_hash}" ]]; then
@@ -422,14 +482,12 @@ do_deploy() {
   fi
 
   if [[ ${ENVIRONMENT} == prod ]]; then
-    database_state=0
-    prod_has_database || database_state=$?
-    if ((database_state == 1)); then
-      # El primer despliegue de producción: todavía no hay base de datos que copiar (y por eso backup.sh no puede correr)
-      say "Primer despliegue de ${ENVIRONMENT}: todavía no hay base de datos, se omite la copia previa"
-    else
+    if has_data_to_copy; then
       say "Copia previa de ${ENVIRONMENT}"
       run "${BACKUP_PREFIX}/bin/backup.sh" prod predeploy || abort 12 "falló la copia previa: no se cambió nada"
+    else
+      # Sin datos, backup.sh no puede correr (no hay historial de Flyway) y el primer despliegue no saldría nunca
+      say "${NO_DATA_REASON^} en ${ENVIRONMENT}: no hay datos que copiar, se omite la copia previa"
     fi
   fi
 
@@ -463,11 +521,16 @@ do_rollback() {
     current_image=${S_IMAGE}
     current_version=${S_VERSION}
   fi
-  # El destino: la última versión buena anterior. Tras un despliegue cortado, esa es la del fichero de trabajo
-  if load_state "${work_env}" && [[ ${S_OPERATION} == deploy ]]; then
-    target_image=${S_IMAGE}
-    target_version=${S_VERSION}
-  elif load_state "${previous_env}"; then
+  # El destino: la última versión buena anterior. Con un fichero de trabajo (una operación cortada), la que dice resolve_good;
+  # si no, previous.env
+  if [[ -f ${work_env} ]]; then
+    resolve_good
+    if [[ ${GOOD_SOURCE} != none && ${GOOD_SOURCE} != rollback-sin-destino ]]; then
+      target_image=${GOOD_IMAGE}
+      target_version=${GOOD_VERSION}
+    fi
+  fi
+  if [[ -z ${target_image} && ${GOOD_SOURCE} != rollback-sin-destino ]] && load_state "${previous_env}"; then
     target_image=${S_IMAGE}
     target_version=${S_VERSION}
   fi
@@ -496,7 +559,7 @@ do_rollback() {
 
 do_status() {
   local version="desconocida" previous="ninguna" current digest_now
-  docker info > /dev/null 2>&1 || {
+  dk info > /dev/null 2>&1 || {
     say "Error: Docker no responde"
     exit 13
   }

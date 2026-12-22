@@ -1,6 +1,6 @@
 # CI/CD
 
-Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); comprobación del paquete de despliegue implementada (OW-056); el resto del despliegue, en diseño (Fase 6) · Última revisión: 2026-12-21
+Estado: integración, análisis de seguridad y contrato de la API implementados (OW-010, OW-042); comprobación del paquete de despliegue implementada (OW-056); el despliegue por tag (`release.yml`) escrito y probado en partes, sin ejecutarse de punta a punta hasta que exista el servidor (OW-059, OW-060) · Última revisión: 2026-12-22
 
 ## Estrategia de ramas
 
@@ -112,15 +112,24 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 | [`codeql.yml`](../../.github/workflows/codeql.yml): CodeQL | `analyze` | PR, push a `main` y los lunes a las 05:30 UTC | Sí (el check `CodeQL` de code scanning) | 5 (OW-042) |
 | [`api-contract.yml`](../../.github/workflows/api-contract.yml): comparación del OpenAPI | `openapi-diff` | PR (también al poner o quitar etiquetas) | Sí | 5 (OW-042) |
 | [`zap.yml`](../../.github/workflows/zap.yml): API scan de ZAP | `zap` | Push a `main`, los lunes a las 05:17 UTC y a mano | No: no corre en los PR | 5 (OW-042) |
-| [`deploy-check.yml`](../../.github/workflows/deploy-check.yml): paquete de despliegue | `shellcheck` y `stack` | PR y push a `main` que cambian `deploy/**`, el `Dockerfile`, `application*.yml`, `DeploymentGuardrails.java`, `IpRangeClassifier.java` (el firewall de salida usa su lista de rangos) o el propio workflow | No, de momento | 6 (OW-056) |
-| Release (`release.yml`) | — | Tag `v*` | — | 6 |
+| [`deploy-check.yml`](../../.github/workflows/deploy-check.yml): paquete de despliegue | `shellcheck` y `stack` | PR y push a `main` que cambian `deploy/**`, `.github/scripts/**`, `e2e/smoke/**`, `e2e/support/**`, el `Dockerfile`, `application*.yml`, `DeploymentGuardrails.java`, `IpRangeClassifier.java` (el firewall de salida usa su lista de rangos) o los workflows `deploy-check.yml` y `release.yml` | No, de momento | 6 (OW-056) |
+| [`release.yml`](../../.github/workflows/release.yml): release y despliegue | `resolve`, `promote`, `staging` y `production` | Push de un tag `vX.Y.Z` y, a mano, `workflow_dispatch` con el `sha` de un commit de `main` (solo llega a staging) | No | 6 (OW-059) |
 
 **`deploy-check`** (`contents: read`, sin secretos del repositorio). Son dos jobs que corren a la vez:
 
-- `shellcheck`: `shellcheck -x` sobre todos los `deploy/**/*.sh`, con los de `deploy/test`.
+- `shellcheck`: `shellcheck -x` sobre todos los `deploy/**/*.sh`, con los de `deploy/test`, y los de `.github/scripts`.
 - `stack`: construye la imagen con `docker/build-push-action` (lee la caché de `ci` y no guarda otra) y la pasa a `deploy/test/run.sh` ya hecha. `run.sh` instala `deploy/` como en un servidor, levanta staging y producción detrás de Caddy con certificado interno y un Mailpit con STARTTLS y autenticación, y ejecuta los checks de `deploy/test/checks/` a la vez. Si algo falla, sube como artefacto (`deploy-check-out`) la salida de cada check y los logs de los servicios. Detalle: [Docker, prueba en un runner](docker.md#prueba-en-un-runner).
 
-Los checks de hoy son `secrets.sh`, `proxy.sh`, `mail.sh`, `backup.sh` y `egress.sh`; los dos últimos corren solos, uno detrás de otro. Los de OW-059 (`gate.sh`, `deploy.sh`) serán ficheros nuevos en esa carpeta. `run.sh` usa `sudo`: los secretos son `0400` del UID 10001 y Caddy escucha en el 80 y el 443.
+Los checks de hoy son `secrets.sh`, `proxy.sh`, `mail.sh`, `backup.sh`, `egress.sh`, `gate.sh`, `deploy.sh`, `promote.sh` y `smoke.sh`. Corren solos, uno detrás de otro, `backup.sh`, `egress.sh`, `gate.sh`, `deploy.sh` y `smoke.sh`: cambian cosas de toda la pila o gastan el límite de inicios de sesión. `run.sh` usa `sudo`: los secretos son `0400` del UID 10001 y Caddy escucha en el 80 y el 443.
+
+Los cuatro de OW-059:
+
+- [`gate.sh`](../../deploy/test/checks/gate.sh): un `sshd` real, propio, en `127.0.0.1` y otro puerto, con un usuario `opswatch-deploy` temporal y el `sudoers` y las líneas de `authorized_keys` de [`deploy/ssh/`](../../deploy/ssh) (solo cambia el prefijo de la ruta de `gate.sh`). Sesión sin comando, shell, `scp` y `sftp`, inyección (`;`, `&&`, `$( )`, comillas, saltos de línea, espacios de más), versión, digest y hash mal formados, el nombre del otro entorno, reenvío de puertos local y remoto, de agente, variables mandadas con `SendEnv` y `sudo` a otra cosa: todo rechazado y, sobre todo, sin llegar a ejecutar `deploy.sh` (un sustituto anota cada ejecución). Con una clave de control sin `restrict` demuestra que detectaría un reenvío. Comprueba la traducción de cada código de salida con el cliente de `release.yml` y un `status` de punta a punta con el `deploy.sh` de verdad. Instala `openssh-server` si falta. Se niega a empezar si el usuario o el `sudoers` ya existen: no es para un servidor.
+- [`deploy.sh`](../../deploy/test/checks/deploy.sh): el `deploy.sh` instalado en la pila, con una aplicación falsa (`deploy/test/fake-app`) y las imágenes de verdad. Versión buena, versión que no arranca o no queda sana o dice otra versión (20), sin a qué volver (21), `deploy/` distinto (11), copia previa fallida (12), firewall, imagen o candado ocupado (13), el primer despliegue de producción sin base de datos, dos despliegues a la vez, `rollback`, un corte de la conexión (`HUP` y tubería cerrada), un `kill -9` a medias y el rollback a la v0.5.0, también con una migración futura en el historial de Flyway.
+- [`promote.sh`](../../deploy/test/checks/promote.sh): contra el registro local de la pila, el digest de `X.Y.Z` y de `X.Y` es el de origen; `X.Y.Z` con otro digest falla y no se mueve; relanzar no cambia nada; `X.Y` no retrocede ante un patch mayor. Con un repositorio de git temporal, las condiciones de `resolve.sh git`: el commit está en `main` y el `pom.xml` lleva la versión del tag.
+- [`smoke.sh`](../../deploy/test/checks/smoke.sh): lanza `npm run smoke` contra staging y producción a través de Caddy. Debe pasar con lo que hay y fallar cuando algo de lo que vigila no se cumple.
+
+`run.sh up` levanta además un registro local (`registry:3.1.4`, por digest, en `127.0.0.1:15000`) y exporta `TEST_REGISTRY`: las imágenes de prueba tienen ahí un digest, y no sirve a nada más. `stack` instala el Node de `e2e/.node-version` y las dependencias de `e2e/` antes de levantar la pila, y el smoke usa el Google Chrome del runner.
 
 **CodeQL** (`security-events: write` solo en `analyze`; `contents: read` en el resto):
 
@@ -158,32 +167,147 @@ Los checks de hoy son `secrets.sh`, `proxy.sh`, `mail.sh`, `backup.sh` y `egress
 
 ## Pipeline de despliegue (Fase 6)
 
+Estado: el código y las pruebas existen desde OW-059; el servidor, los environments de GitHub y una release real no existen hasta OW-060. Ningún tag se ha empujado todavía, así que `release.yml` **no se ha ejecutado de punta a punta**. Lo que sí se ha probado, y dónde, está en [Qué está probado](#qué-está-probado). Decisiones: [ADR-015](../adr/ADR-015-deployment.md).
+
 ```mermaid
 flowchart LR
-    T["tag vX.Y.Z"] --> B["build + tests<br/>(mismo pipeline)"]
-    B --> I["imagen :X.Y.Z<br/>+ SBOM CycloneDX"]
-    I --> S["deploy a staging<br/>automático"]
-    S --> SM["smoke tests<br/>contra staging"]
-    SM --> A{"aprobación manual<br/>GitHub Environment: production"}
-    A --> P["deploy a producción"]
-    P --> PS["smoke tests<br/>contra producción"]
-    PS -->|fallo| RB["rollback<br/>a la versión anterior"]
+    T["push del tag vX.Y.Z"] --> R["resolve<br/>commit en main, pom, ci en verde,<br/>digest de sha-abc1234"]
+    D["workflow_dispatch<br/>sha de un commit de main"] --> R
+    R --> P["promote (solo tags)<br/>X.Y.Z y X.Y sobre el mismo digest<br/>SBOM y release en borrador"]
+    R -->|"solo dispatch"| S
+    P --> S["staging<br/>deploy + smoke"]
+    S -->|"tag"| A{"aprobación<br/>environment production"}
+    A --> PR["production<br/>deploy + smoke"]
+    PR -->|"el smoke falla"| RB["rollback<br/>a la versión anterior"]
 ```
 
-- **Despliegue:** por SSH con una clave dedicada y restringida, guardada como secreto del GitHub Environment. En el servidor: `docker compose pull && docker compose up -d` con la etiqueta de la versión.
-- **Migraciones:** Flyway las aplica al arrancar la versión nueva. Por las reglas de [expand / contract](../database/migrations.md#cambios-compatibles-hacia-atrás-expand--contract), la versión anterior sigue funcionando con el esquema nuevo, así que **el rollback es redesplegar la etiqueta anterior**, sin tocar la base de datos.
-- **Copia de seguridad antes de desplegar en producción:** `pg_dump` automático como paso del workflow.
-- **Smoke tests:** `readiness` en `UP`, login con un usuario de pruebas, lectura de una organización y comparación de la versión en `/actuator/info`.
-- **Disponibilidad durante el despliegue:** con una sola instancia hay unos segundos de corte mientras arranca la nueva. Es aceptable en V1. Un despliegue sin corte (dos instancias detrás de Caddy) es trabajo de la Fase 9, si hace falta.
-- **Staging y producción en el mismo VPS**, con proyectos de Compose, bases de datos y subdominios separados, para mantener bajo el costo ([costos](costs.md)).
+**La imagen se promociona, no se reconstruye.** La etapa de ejecución del `Dockerfile` corre `apk upgrade`: reconstruir en el tag daría una imagen distinta de la que pasaron `e2e` y Trivy. `ci` ya publicó `sha-<7>` al hacer merge a `main`; el tag solo le pone nombres nuevos al mismo digest, y el despliegue pide siempre un digest, nunca una etiqueta.
 
-### Secretos del pipeline
+### Los jobs de `release.yml`
 
-| Secreto | Dónde | Quién lo usa |
+[`release.yml`](../../.github/workflows/release.yml) arranca con `permissions: {}` y cada job pide solo lo suyo. Toda entrada pasa por `env`, nunca por `${{ }}` dentro de `run`, y las acciones van fijadas por SHA, las mismas que ya usan los demás workflows. La lógica está en [`.github/scripts/`](../../.github/scripts), no en el YAML, para poder probarla.
+
+| Job | Cuándo | Qué hace | Permisos |
+|---|---|---|---|
+| `resolve` | Siempre | Comprueba el commit y la versión, que `ci` pasó entero y qué digest tiene su imagen, y calcula el hash de `deploy/` de ese commit (`resolve.sh`) | `contents: read`, `actions: read` |
+| `promote` | Solo tags | Pone `X.Y.Z` y `X.Y` sobre el digest, genera el SBOM CycloneDX con Trivy y deja la release en borrador (`promote.sh`) | `contents: write`, `packages: write` |
+| `staging` | Siempre que `resolve` salga bien y `promote` salga bien o no corra | Despliega en staging y lanza el smoke. **Sin rollback**: si falla, staging se queda como está para mirarlo | `contents: read` |
+| `production` | Solo tags, y solo si `staging` salió bien | Despliega en producción, lanza el smoke y, si el despliegue fue bien y el smoke falla, hace `rollback`. El job queda en rojo igualmente | `contents: read` |
+
+- `workflow_dispatch` pide un `sha` (de 7 a 40 caracteres hexadecimales) y despliega esa imagen **solo en staging**: `production` exige un push de tag. El workflow tiene que lanzarse desde `main`.
+- `staging` y `production` usan los environments del mismo nombre y un grupo de `concurrency` por entorno (`deploy-staging`, `deploy-production`) sin cancelar el que está en marcha. Si ya hay uno esperando, GitHub cancela el pendiente más viejo: dos tags seguidos pueden perder el primero, y se relanza.
+- Antes de desplegar, cada job instala las dependencias del smoke (`npm ci` en `e2e/`, con el Node de `e2e/.node-version`): si fallan, no se despliega nada. El smoke de cada job tiene un tope de 5 minutos por paso. Un smoke colgado es un fallo del paso y no la cancelación del job, y por eso el rollback de producción sí corre.
+- La `promote` se puede relanzar: lo que ya está puesto no se vuelve a poner, y si la release ya existe solo se reemplaza el SBOM.
+
+### Lo que `resolve` comprueba
+
+Con [`resolve.sh`](../../.github/scripts/resolve.sh), en este orden. Si algo falla, no se despliega nada y el mensaje dice qué hacer.
+
+1. **`git`.** En un tag, el evento es el push de `vX.Y.Z` y el commit es el del tag; en `workflow_dispatch`, el workflow corre desde `main` y el commit es el `sha`. En los dos casos el commit tiene que estar en `origin/main`: un tag sobre otra rama no se despliega. En un tag, el `pom.xml` de ese commit lleva exactamente esa versión (la del proyecto, no la de su `parent`); en `workflow_dispatch`, la versión es la del `pom.xml` (`X.Y.Z-SNAPSHOT` mientras no se publique).
+2. **`ci`.** La ejecución de `ci.yml` por push a `main` para ese commit terminó bien. Si sigue en curso o no hay ninguna, falla y dice que se vuelva a lanzar cuando termine.
+3. **`image`.** Existe `ghcr.io/ricardoord/opswatch:sha-<7>`, y su etiqueta `org.opencontainers.image.revision` es el commit completo. Su digest es el que se promociona y se despliega.
+4. **`hash`.** El hash de `deploy/` en ese commit ([`deploy-hash.sh`](../../deploy/bin/deploy-hash.sh), sin `test/`). Es el que `deploy.sh` compara con el instalado en el servidor.
+
+### Los tags de imagen
+
+Con [`promote.sh`](../../.github/scripts/promote.sh):
+
+- `X.Y.Z` y `X.Y` salen sobre el **mismo digest** que `sha-<7>`. `docker buildx imagetools create` convierte un manifiesto suelto en un índice, y eso cambia el digest: se usa con `--prefer-index=false` (una copia exacta) y después de cada tag se comprueba que el digest del registro es el de origen.
+- Si `X.Y.Z` ya existe con otro digest, falla y no mueve nada: un tag de versión no cambia nunca. Con el mismo digest, sigue.
+- `X.Y` solo se mueve si no hay un tag de git `vX.Y.Z` con un patch mayor: un parche de una versión vieja no le quita `X.Y` a la más nueva.
+- La release de GitHub sale **en borrador**, con las notas generadas y el SBOM `opswatch-X.Y.Z.cdx.json`. La publica una persona.
+
+### Por SSH, con un comando forzado
+
+El pipeline no puede cambiar el servidor. Compose, Caddy y los scripts los instala una persona con `install.sh`; la clave de CI solo pide desplegar una versión, volver a la anterior o ver el estado, y en un único entorno.
+
+- **Una clave por entorno** en `authorized_keys` del usuario `opswatch-deploy` (sin contraseña ni más permisos): `restrict,command="sudo -n /opt/opswatch/bin/gate.sh staging"` (y la de `prod`). `restrict` quita la shell interactiva, el pty y los reenvíos de puertos, de agente y de X11. [`deploy/ssh/authorized_keys.example`](../../deploy/ssh/authorized_keys.example) es la plantilla.
+- **`sudo` solo ejecuta esas dos líneas**, sin comodines ni argumentos de más, y de todo el entorno del cliente solo deja pasar `SSH_ORIGINAL_COMMAND` ([`deploy/ssh/sudoers`](../../deploy/ssh/sudoers)). Es `sudo` y no la clave directa a root: `gate.sh` y `deploy.sh` necesitan root para Docker y el firewall, y así lo único que corre como root es un script corto que valida antes de ejecutar nada.
+- **[`gate.sh`](../../deploy/bin/gate.sh)** compara la petición **entera** con una expresión regular, sin `eval` ni partirla con el shell. Acepta solo `deploy <X.Y.Z[-SNAPSHOT]> <sha256:64 hex> <64 hex>`, `rollback` y `status`, con un solo espacio entre palabras. Lo demás, también una sesión sin comando, `scp`, `sftp` o una shell, sale con 10 y no ejecuta nada. Pasa a `deploy.sh` los argumentos ya separados, el entorno de su propio argumento (el de la clave) y un entorno de procesos mínimo (`env -i`): nada de lo que mande el cliente llega a `deploy.sh`.
+- **[`deploy-ssh.sh`](../../.github/scripts/deploy-ssh.sh)** es el cliente que usan el workflow y las pruebas. Escribe la clave en un fichero temporal `0600` que borra siempre, verifica la huella del servidor (`StrictHostKeyChecking=yes`, sin leer configuración ni agente de quien lo ejecuta), sale con el código del servidor y lo explica en un `::error::`. 255 es que no se pudo ni conectar.
+
+### `deploy.sh`
+
+[`deploy.sh`](../../deploy/bin/deploy.sh) corre como root, vuelve a validar sus argumentos (no se fía de `gate.sh`) y sale con:
+
+| Salida | Significado |
+|---|---|
+| 0 | Hecho |
+| 10 | Petición no válida (también una `-SNAPSHOT` en producción) |
+| 11 | El `deploy/` instalado en el servidor no es el del tag. No cambió nada |
+| 12 | Falló la copia previa (solo producción). No cambió nada |
+| 13 | Falló otra comprobación previa: firewall, imagen que no se descarga, candado, Docker o `rollback` sin versión anterior. No cambió nada |
+| 20 | La versión pedida no quedó lista (o no es la que se pidió) y ya se volvió a la que había |
+| 21 | No quedó lista y tampoco hay a qué volver, o la anterior no volvió: el entorno puede estar caído. Hace falta una persona |
+
+Los códigos 13 y 21 no estaban en el contrato del plan y se añadieron al implementarlo.
+
+**Orden de `deploy`:** validar, tomar el candado, comparar el hash con `/opt/opswatch/deploy.sha256` (11), bajar el digest si no está en local (13), aplicar y comprobar el [firewall de salida](docker.md#firewall-de-salida) (13), la copia previa en producción con `backup.sh prod predeploy` (12) y cambiar.
+
+- **Cambiar** es: guardar la versión que está bien, escribir `image.env` (fichero nuevo y `mv`), `docker compose up -d --wait` y comprobar **dentro del contenedor** que la aplicación en marcha usa ese digest, que la readiness responde y que `/actuator/info` (puerto 8081, con `docker exec` y `wget`) publica `build.version` igual a la versión pedida. Así `/actuator/info` no sale del servidor. Si algo falla, guarda las últimas líneas del contenedor en el detalle, restaura el `image.env` de antes, vuelve a levantar y sale con 20 (o 21).
+- **El mismo digest, ya sano:** no hace copia ni reinicia nada, y `previous.env` no cambia.
+- **La copia previa se salta solo si no hay datos que copiar,** y lo dice («no hay datos que copiar»). Es seguro que no los hay si el volumen `opswatch-prod_postgres-data` no existe (el primer despliegue), o si PostgreSQL está en marcha y contesta que la base `opswatch` no tiene ninguna tabla (la aplicación cayó antes de migrar, por un secreto o el SMTP mal puestos, y el volumen ya existe: sin esto, `backup.sh` moriría en el historial de Flyway y cada reintento daría 12). Con cualquier duda (Docker no contesta, PostgreSQL parado o sin respuesta, alguna tabla) la copia es obligatoria (12).
+- **`rollback`:** vuelve al digest de `previous.env`. No hace copia ni mira el hash (no hay tag), pero sí el firewall. Comprueba readiness y digest; la versión solo se compara si la imagen la publica (la v0.5.0 no trae `build.version`). Al acabar bien borra `previous.env`: un segundo `rollback` sale con 13 en vez de volver a la versión mala. Si el rollback falla, vuelve a la versión que había (20).
+- **`status`:** una línea `entorno=… version=… digest=… salud=… anterior=…`, sin candado y sin cambiar nada. `version` es `desconocida` si el servidor no la tiene anotada, y `anterior` es `ninguna` si no hay `previous.env`.
+- **Un despliegue por entorno a la vez.** `flock` en `/var/backups/opswatch/<entorno>/.deploy.lock`, con una espera de hasta 15 minutos (si se agota, 13: «otro despliegue o una restauración sigue en curso»). `restore.sh` toma el mismo candado antes que el de `backup.sh`, para que un despliegue no arranque la aplicación mientras se renombra la base. El orden es único: primero el despliegue y después la copia.
+
+**Estado en el servidor**, en `/opt/opswatch/<entorno>/` (`install.sh` lo conserva):
+
+| Fichero | Contenido |
+|---|---|
+| `image.env` | `OPSWATCH_IMAGE=<repositorio>@<digest>` y `OPSWATCH_VERSION=<versión>` (esta puede faltar en una instalación a mano) |
+| `previous.env` | La última versión buena anterior, con el mismo formato. Solo cambia si un despliegue sale bien: volver a desplegar el digest que ya corre no la toca |
+| `deploying.env` | Fichero de trabajo: la versión que estaba bien, guardada antes de cambiar nada, con `OPSWATCH_OPERATION=deploy` o `rollback`. Se quita al terminar |
+
+**Si el despliegue se corta** (un `kill -9`, un apagón): `deploying.env` sigue ahí. La versión buena se decide con una sola regla (`resolve_good`, para `deploy` y para `rollback`): sin fichero de trabajo, la de `image.env`; con él, la que guardó. Si lo cortado era un `rollback`, el fichero guarda la versión mala y `image.env` ya tenía la buena: vale la de `image.env` si es distinta de la del fichero de trabajo y, si es la misma (el corte llegó antes), la de `previous.env`. Un `rollback` posterior toma esa misma versión, o da 13 si no hay a cuál volver. Un corte de la conexión SSH no corta nada: `deploy.sh` ignora `HUP` y `PIPE`, un mensaje que no se puede escribir no lo mata, y la salida de Docker, de `backup.sh` y de Compose va a un fichero, no a la tubería de SSH. Con el demonio de Docker colgado no se queda esperando con el candado: cada consulta a Docker lleva un tope de 30 segundos y, si no contesta, sale con 13. Si un `deploy` falla y no hay versión anterior, `image.env` se quita, para que nadie tome por buena una versión que nunca funcionó.
+
+**Rollback y estado a mano**, en el servidor y como root: `/opt/opswatch/bin/deploy.sh prod status` y `/opt/opswatch/bin/deploy.sh prod rollback`. No hay un workflow de rollback: la clave de CI solo existe en GitHub, y por eso lo que se hace a mano se hace en el servidor.
+
+**Qué se ve en los registros públicos.** El repositorio es público, así que la salida de `deploy.sh` por SSH, que acaba en los registros de Actions, es solo de mensajes propios: ni líneas de la aplicación, ni salida de Docker o de `backup.sh`, ni IP. El detalle va a `/var/log/opswatch/deploy-<entorno>-<fecha>.log` (`0600`, de root, 20 por entorno) y el mensaje de error dice qué fichero mirar. Cada petición, también las rechazadas, queda en el journal: `journalctl -t opswatch-deploy`.
+
+**Variables solo para las pruebas** (sshd y `sudo` no dejan pasarlas): `OPSWATCH_PREFIX`, `OPSWATCH_ETC`, `OPSWATCH_BACKUPS`, `OPSWATCH_LOGS`, `OPSWATCH_IMAGE_REPO`, `OPSWATCH_DEPLOY_TIMEOUT` (180 s por defecto), `OPSWATCH_LOCK_WAIT` (900 s), `OPSWATCH_EXTRA_COMPOSE_FILE` y `OPSWATCH_EXTRA_ENV_FILE`.
+
+### El smoke
+
+`npm run smoke` en `e2e/`, con [`e2e/smoke/`](../../e2e/smoke) y su propia configuración de Playwright. Solo lecturas, con el Google Chrome del runner (no se instala ningún navegador):
+
+- la interfaz carga sin violaciones de CSP ni errores de consola;
+- entra por la interfaz, lee una organización y cierra sesión;
+- HSTS y una CSP con nonce, y HTTP redirige a HTTPS;
+- `/actuator/info`, `/actuator/prometheus` y `/actuator/health` dan `404` desde fuera, y la readiness responde `UP`;
+- en staging (si hay `STAGING_KEY`), sin la clave responde `403`, con ella `200`, las dos con `noindex`, y la readiness sigue abierta sin clave, porque la necesita el despliegue.
+
+**No guarda trazas, capturas, vídeos ni informe, y el workflow no sube artefactos**: el repositorio es público y llevarían la contraseña y la clave. Falla al empezar, sin imprimir valores, si falta una variable obligatoria.
+
+Lleva **un reintento** (`retries: 1`), a diferencia del E2E de la interfaz, que no reintenta nunca: el smoke va por internet y, en producción, un fallo hace volver a la versión anterior; un corte de red de un segundo no debe tirar una versión buena. Un fallo real falla las dos veces.
+
+### Secretos y variables
+
+| Dónde | Secretos | Variables |
 |---|---|---|
-| `GITHUB_TOKEN` | Automático, con permisos mínimos por job | Publicar en GHCR |
-| Clave SSH de despliegue | GitHub Environments `staging` y `production` | Solo los jobs de despliegue |
-| Host y usuario del servidor | Ídem | Ídem |
-| Secretos de la aplicación (JWT, cifrado, base de datos) | **En el servidor**, no en GitHub | La aplicación, a través de Docker secrets |
+| Environment `staging` | `DEPLOY_SSH_KEY`, `SMOKE_EMAIL`, `SMOKE_PASSWORD`, `STAGING_KEY` | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `SMOKE_URL` |
+| Environment `production` | `DEPLOY_SSH_KEY`, `SMOKE_EMAIL`, `SMOKE_PASSWORD` | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `SMOKE_URL` |
+| Automático | `GITHUB_TOKEN`, con permisos mínimos por job (`packages: write` y `contents: write` solo en `promote`) | |
 
-Los secretos de la aplicación no pasan por el pipeline: el pipeline despliega imágenes y el servidor ya tiene sus secretos.
+- `DEPLOY_HOST` es un **nombre de DNS, no una IP**: las variables de un environment salen en los registros públicos de Actions (a diferencia de los secretos, que GitHub enmascara). `DEPLOY_KNOWN_HOSTS` también es una variable: lleva solo claves públicas del servidor.
+- `DEPLOY_SSH_KEY` es la clave privada de ese entorno, y cada clave solo sirve para el suyo. El workflow no pasa `DEPLOY_PORT` ni `DEPLOY_USER`: valen 22 y `opswatch-deploy`.
+- `SMOKE_EMAIL` y `SMOKE_PASSWORD` son los de una cuenta de pruebas con una organización, en cada entorno.
+- Los secretos de la aplicación (JWT, cifrado, base de datos, SMTP) **no pasan por el pipeline**: el pipeline despliega imágenes, y el servidor ya tiene sus secretos.
+- **Los environments se crean antes de empujar el primer tag.** Un job que nombra un environment que no existe lo crea GitHub solo y sin protección: sin aprobación ni restricción de ramas, y sin los secretos. `staging` admite `main` y los tags `v*`; `production`, solo los tags `v*` y la aprobación obligatoria de Ricardo. Un ruleset impide mover o borrar los tags `v*`. Todo esto es de OW-060.
+
+### Qué está probado
+
+| Qué | Cómo | Dónde |
+|---|---|---|
+| `gate.sh`, el `sudoers`, `authorized_keys` y `deploy-ssh.sh` | `checks/gate.sh`, con un `sshd` real, también rompiendo a propósito cada regla que vigila. Probado con `sudo` y con `sudo-rs` (Ubuntu 26.04) | `deploy-check` |
+| `deploy.sh`: 0, 10, 11, 12, 13, 20 y 21, el primer despliegue de producción, el candado, el rollback (también a la v0.5.0), el corte de la conexión (`HUP` y tubería cerrada) y `kill -9`, y dos despliegues a la vez | `checks/deploy.sh` | `deploy-check` |
+| `deploy.sh`: la base vacía en producción, los topes de 30 s con Docker colgado y la regla de la versión buena tras dos cortes seguidos | Solo en un laboratorio (un contenedor con su propio Docker), no en el repositorio | Sin automatizar |
+| `promote.sh` y `resolve.sh git` | `checks/promote.sh`, contra un registro local y un repositorio temporal | `deploy-check` |
+| El smoke | `checks/smoke.sh`, contra la pila del runner | `deploy-check` |
+| `release.yml` de punta a punta, con sus environments, `resolve.sh ci` y `image`, y el SBOM | **Sin probar.** Necesita un tag y los environments (OW-060). `actionlint` valida el YAML | — |
+| El servidor real: el usuario, el `sudoers` y las claves, la huella en `known_hosts` | **Sin probar** (OW-060) | — |
+
+- Las imágenes viejas **no** se borran del servidor: `rollback` las necesita y `docker image prune` no está en ningún script. El disco lo vigila `disk-check.sh`.
+- Con una sola instancia hay unos segundos de corte mientras arranca la versión nueva. Es aceptable en V1. Un despliegue sin corte (dos instancias detrás de Caddy) es trabajo de la Fase 9, si hace falta.
+- **Migraciones:** Flyway las aplica al arrancar la versión nueva. Por las reglas de [expand / contract](../database/migrations.md#cambios-compatibles-hacia-atrás-expand--contract), la versión anterior sigue funcionando con el esquema nuevo, así que **el rollback es redesplegar el digest anterior**, sin tocar la base de datos.
+- Staging y producción comparten servidor, con proyectos de Compose, bases de datos y subdominios separados, para mantener bajo el costo ([costos](costs.md)).

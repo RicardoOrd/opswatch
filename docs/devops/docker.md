@@ -1,6 +1,6 @@
 # Docker
 
-Estado: implementado (OW-004, OW-009, OW-051 y OW-056 a OW-058) · Última revisión: 2026-12-22
+Estado: implementado (OW-004, OW-009, OW-051 y OW-056 a OW-059) · Última revisión: 2026-12-22
 
 Ficheros: [`Dockerfile`](../../Dockerfile), [`.dockerignore`](../../.dockerignore), [`docker-compose.yml`](../../docker-compose.yml) y, para los servidores, [`deploy/`](../../deploy) ([Producción](#producción)). Este documento explica sus decisiones. Si difieren, manda el código.
 
@@ -133,7 +133,7 @@ Cada uno entra en su fase, con un profile de Compose para que no arranque si no 
 
 ## Producción
 
-Estado: implementado en OW-056, con el firewall de salida de OW-057 y las copias de OW-058. Quedan para OW-059 y OW-060 el despliegue por SSH y el alta del servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
+Estado: implementado en OW-056, con el firewall de salida de OW-057, las copias de OW-058 y el despliegue por SSH de OW-059 (`gate.sh`, `deploy.sh` y `release.yml`, en [CI/CD](ci-cd.md#pipeline-de-despliegue-fase-6)). Falta OW-060, el alta del servidor, con su usuario de CI, su `sudoers` y sus claves; nada de esto ha corrido todavía en un servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
 
 Ficheros, todos en [`deploy/`](../../deploy):
 
@@ -143,12 +143,14 @@ Ficheros, todos en [`deploy/`](../../deploy):
 | `env/staging.env`, `env/prod.env`, `env/caddy.env` | Lo que cambia entre entornos, sin secretos |
 | `caddy/compose.yml`, `caddy/Caddyfile` | Caddy, el único que publica puertos |
 | `bin/install.sh`, `bin/gen-secrets.sh`, `bin/deploy-hash.sh` | Instalar en el servidor, generar secretos y calcular el hash de `deploy/` |
+| `bin/gate.sh`, `bin/deploy.sh` | El comando forzado de la clave SSH de CI y lo que ejecuta: desplegar, volver atrás y el estado ([CI/CD](ci-cd.md#por-ssh-con-un-comando-forzado)) |
+| `ssh/sudoers`, `ssh/authorized_keys.example` | Lo que el alta del servidor activa para el usuario de CI ([más abajo](#el-usuario-de-ci)) |
 | `bin/egress-firewall.sh`, `systemd/opswatch-egress-firewall.service` | El firewall de salida y la unidad que lo aplica ([más abajo](#firewall-de-salida)) |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/restore-check.sh`, `bin/disk-check.sh` | Copia cifrada, restauración, prueba de restauración y aviso de disco y de firewall ([copias de seguridad](#copias-de-seguridad)) |
 | `bin/install-tools.sh`, `bin/backup-lib.sh` | Instalar age y rclone con la suma fijada, y las funciones comunes de los cuatro anteriores |
 | `env/backup.env.example` | La configuración de las copias, sin valores reales. `install.sh` no la instala |
 | `systemd/` | Además de la del firewall, las unidades y los timers de las copias, de la prueba de restauración y del disco |
-| `test/run.sh`, `test/checks/*.sh` | La prueba en un runner ([más abajo](#prueba-en-un-runner)) |
+| `test/run.sh`, `test/checks/*.sh`, `test/fake-app/`, `test/registry/` | La prueba en un runner ([más abajo](#prueba-en-un-runner)) |
 
 ### El servidor
 
@@ -158,18 +160,20 @@ Ficheros, todos en [`deploy/`](../../deploy):
 |---|---|---|
 | `/opt/opswatch/bin/` | Los scripts de `deploy/bin/` | root |
 | `/opt/opswatch/caddy/` | `compose.yml`, `Caddyfile` y `caddy.env` | root |
-| `/opt/opswatch/{staging,prod}/` | `compose.yml` y `opswatch.env`. El despliegue añade `image.env` (OW-059) | root |
+| `/opt/opswatch/{staging,prod}/` | `compose.yml` y `opswatch.env`. `deploy.sh` escribe `image.env`, `previous.env` y `deploying.env` (el [estado del despliegue](ci-cd.md#deploysh)), y `install.sh` no los toca | root |
+| `/opt/opswatch/ssh/` | `sudoers` y `authorized_keys.example`: copias de `deploy/ssh/`, que no se activan solas | root |
+| `/var/log/opswatch/` | El detalle de cada despliegue, `deploy-<entorno>-<fecha>.log`; lo crea `deploy.sh` | `0700`, root; cada fichero `0600`, los 20 últimos por entorno |
 | `/opt/opswatch/deploy.sha256` | El hash de `deploy/` del que salió todo lo anterior | root |
 | `/etc/opswatch/<entorno>/secrets/` | Un fichero por secreto | Directorio `0700` de root |
 | `/etc/opswatch/caddy/staging-key` | La clave que abre staging | `0400`, root |
 | `/etc/opswatch/backup.env` | Remoto de las copias, claves públicas de age y avisos (OW-058) | `0400`, root |
 | `/etc/opswatch/backup.agekey` | La clave privada de age del servidor (OW-058) | `0400`, root |
 | `/opt/opswatch/systemd/` | Las unidades de systemd: el [firewall de salida](#firewall-de-salida) y las [copias](#copias-de-seguridad). Las activa una persona | root |
-| `/var/backups/opswatch/<entorno>/` | Copias locales, ya cifradas (OW-058) | `0700`, root |
+| `/var/backups/opswatch/<entorno>/` | Copias locales, ya cifradas (OW-058), y el candado del despliegue `.deploy.lock` | `0700`, root |
 
 Es idempotente: con los mismos ficheros no cambia nada, y retira lo que ya no está en `deploy/`. Comprueba antes Docker 25, Compose 2.20 y root, y los lista todos si faltan. Si cambió alguna unidad de systemd, recarga systemd (`daemon-reload`), pero no activa ninguna: el [firewall de salida](#firewall-de-salida) lo activa una persona.
 
-**El hash.** `deploy-hash.sh` suma el SHA-256 de cada fichero de `deploy/` (sin `test/`) y de su ruta, en orden de bytes. No cuenta fechas, permisos ni el fin de línea: sale igual desde un checkout de Windows o de Linux. El despliegue (OW-059) lo compara con el del tag y se detiene si difieren.
+**El hash.** `deploy-hash.sh` suma el SHA-256 de cada fichero de `deploy/` (sin `test/`) y de su ruta, en orden de bytes. No cuenta fechas, permisos ni el fin de línea: sale igual desde un checkout de Windows o de Linux. `deploy.sh` lo compara con el hash de `deploy/` del commit que se despliega y se detiene con el código 11, sin cambiar nada, si difieren.
 
 Puesta en marcha de un entorno, con la imagen en `image.env`:
 
@@ -187,6 +191,25 @@ echo 'OPSWATCH_IMAGE=ghcr.io/ricardoord/opswatch@sha256:<digest>' | sudo tee /op
 cd /opt/opswatch/staging && sudo docker compose --env-file opswatch.env --env-file image.env up -d --wait   # y prod, igual
 cd /opt/opswatch/caddy && sudo docker compose --env-file caddy.env up -d --wait
 ```
+
+Esto es para un primer arranque a mano o una recuperación. Con el despliegue en marcha, `image.env` lo escribe `deploy.sh`, que además comprueba el digest y la versión y vuelve atrás si algo falla ([CI/CD](ci-cd.md#deploysh)).
+
+### El usuario de CI
+
+`install.sh` solo deja `ssh/sudoers` y `ssh/authorized_keys.example` en `/opt/opswatch/ssh/`. Activarlos es del alta del servidor (OW-060), una vez, como root. Esta es la forma que prueba [`checks/gate.sh`](../../deploy/test/checks/gate.sh) en un runner con otra ruta; en un servidor de verdad **no se ha ejecutado todavía**:
+
+```bash
+# Un usuario sin contraseña (el campo `*`): solo entra con una clave
+sudo useradd --create-home --shell /bin/bash --password '*' opswatch-deploy
+# Lo único que puede hacer como root: `gate.sh staging` y `gate.sh prod`
+sudo install -m 0440 -o root -g root /opt/opswatch/ssh/sudoers /etc/sudoers.d/opswatch-deploy && sudo visudo -c
+# Una clave por entorno (ssh-keygen -t ed25519 -N '' -C opswatch-ci-<entorno>): la pública, en las dos líneas de la plantilla
+# (las dos con `restrict`); la privada es el secreto DEPLOY_SSH_KEY de ese environment de GitHub
+sudo install -d -m 0700 -o opswatch-deploy -g opswatch-deploy /home/opswatch-deploy/.ssh
+sudo install -m 0600 -o opswatch-deploy -g opswatch-deploy <authorized_keys con las dos claves> /home/opswatch-deploy/.ssh/authorized_keys
+```
+
+La huella del servidor (`ssh-keyscan` o `/etc/ssh/ssh_host_ed25519_key.pub`, con el formato de `known_hosts`) es la variable `DEPLOY_KNOWN_HOSTS` de los dos environments. Funciona con el `sudo` clásico y con `sudo-rs`, el que trae Ubuntu 26.04.
 
 ### Lo que hace `deploy/compose.yml`
 
@@ -304,6 +327,7 @@ sudo bash deploy/test/run.sh down                                          # qui
 
 - La imagen llega construida: es un paso aparte del workflow, con caché.
 - `up` aplica el firewall de salida antes de levantar los entornos y `down` lo quita, así que todos los checks corren con él puesto. Necesita además `iptables`, `python3` e `ip`, y se niega a empezar si ya existen las cadenas `OPSWATCH-*`.
+- `up` levanta también un registro local (`registry:3.1.4` por digest, en `127.0.0.1:15000`, proyecto `opswatch-test`) y exporta `TEST_REGISTRY`: ahí las imágenes de prueba tienen digest, que es lo que pide `deploy.sh`. Solo existe para las pruebas.
 - Se niega a empezar si ya hay proyectos de Compose con los nombres de los entornos o algo escucha en el 80 o el 443. No es para un servidor de verdad.
 - Los checks corren en paralelo, cada uno con su salida en `$DEPLOY_TEST_STATE/out/` (por defecto `/tmp/opswatch-deploy-test`). Uno que cambie algo global (reiniciar Docker, por ejemplo) lleva `# deploy-check: alone` en sus primeras líneas y corre solo y al final. Un check nuevo es un fichero nuevo en `checks/`.
 - Espera por condición (`--wait`, healthchecks y consultas repetidas), nunca por tiempo fijo.
@@ -315,8 +339,12 @@ sudo bash deploy/test/run.sh down                                          # qui
 | `mail.sh` | Un registro en cada entorno entrega el email de verificación a un SMTP con STARTTLS obligatorio y autenticación |
 | `egress.sh` (corre sola) | Los rangos de `egress-firewall.sh` son los de `IpRangeClassifier`. Sin las reglas, desde la aplicación de cada entorno responden la metadata (la real si el runner la tiene, y si no una simulada en `169.254.169.254`), el gateway de `edge` y el de `data` (con un servicio escuchando en el host) y una red privada (un `ip netns` con un par veth y una IP `10.x`); con ellas, ninguno, y tampoco otra red de Docker (a un contenedor suyo lo para Docker antes; al resto de esa red, una IP sin contenedor, lo descarta la regla de OpsWatch, y su contador sube). Siguen funcionando internet, DNS, PostgreSQL, el SMTP de prueba y la readiness a través de Caddy. `apply` dos veces deja las mismas reglas, y `check` falla si se rompe cada cosa que vigila. Repite todo tras `systemctl restart docker`, con la unidad instalada de verdad y las reglas quitadas antes: la unidad las pone otra vez antes de que arranque `dockerd`. Con la unidad rota (un parche en `/run` que hace fallar `ExecStart`), Docker no arranca ni reiniciándolo ni por `docker.socket`, no corre ningún contenedor, y al arreglarla vuelve todo con las reglas puestas. `check` falla con una regla ajena delante de `DOCKER-USER` en `FORWARD`, con una red sin su bridge y con Docker caído (con un `docker` de pega, sin tocar las redes de la pila). Los contenedores de la aplicación no tienen ninguna dirección IPv6, tampoco en `lo` |
 | `backup.sh` (corre solo) | Restaura sobre staging, así que no comparte la pila con nadie. Copia con escrituras en marcha, subida, descarga y restauración con los mismos datos; el objeto subido solo lo abren las claves del servidor y de Ricardo; una copia cortada, alterada o vieja hace fallar `restore-check.sh` y avisa; retención de 7, 4 y 5 sin tocar ficheros ajenos; una subida que falla no borra nada; ningún volcado en claro en disco; las unidades de systemd; y `disk-check.sh` avisa si faltan las reglas del firewall de salida |
+| `gate.sh` (corre solo) | La puerta SSH con un `sshd` real: rechaza shell, `scp`, `sftp`, inyección, peticiones mal formadas, el otro entorno, reenvíos y `sudo` a otra cosa, sin llegar a ejecutar `deploy.sh`, y traduce los códigos de salida ([detalle](ci-cd.md#otros-workflows)) |
+| `deploy.sh` (corre solo) | `deploy.sh` con una aplicación falsa: versión buena, versión que no queda lista, hash, copia y firewall, `rollback` (también a la v0.5.0), cortes a medias y dos despliegues a la vez |
+| `promote.sh` | Los tags `X.Y.Z` y `X.Y` sobre el mismo digest, contra el registro de pruebas, y las condiciones de git de `release.yml` |
+| `smoke.sh` (corre solo) | El smoke de `e2e/smoke` contra los dos entornos a través de Caddy, y que falla cuando algo de lo que vigila no se cumple |
 
-Límites de la prueba: no comprueba que Let's Encrypt emita (usa la CA interna), ni que `smtp.resend.com` acepte el correo, ni el comportamiento con el DNS real del servidor. Eso es de la F4.
+Límites de la prueba: no ejecuta `release.yml` (no hay environments ni servidor), no comprueba que Let's Encrypt emita (usa la CA interna), ni que `smtp.resend.com` acepte el correo, ni el comportamiento con el DNS real del servidor. Eso es de la F4.
 
 ### Copias de seguridad
 
