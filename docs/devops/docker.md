@@ -1,8 +1,8 @@
 # Docker
 
-Estado: implementado (OW-004, OW-009 y OW-051) · Última revisión: 2026-12-18
+Estado: implementado (OW-004, OW-009, OW-051 y OW-056) · Última revisión: 2026-12-21
 
-Ficheros: [`Dockerfile`](../../Dockerfile), [`.dockerignore`](../../.dockerignore) y [`docker-compose.yml`](../../docker-compose.yml). Este documento explica sus decisiones. Si difieren, manda el código.
+Ficheros: [`Dockerfile`](../../Dockerfile), [`.dockerignore`](../../.dockerignore), [`docker-compose.yml`](../../docker-compose.yml) y, para los servidores, [`deploy/`](../../deploy) ([Producción](#producción)). Este documento explica sus decisiones. Si difieren, manda el código.
 
 ## Objetivos
 
@@ -131,18 +131,142 @@ Cada uno entra en su fase, con un profile de Compose para que no arranque si no 
 | `redis` | `cache` | 9, **si** [ADR-009](../adr/ADR-009-redis.md) se acepta | — |
 | Broker | `broker` | 11, **si** [ADR-010](../adr/ADR-010-event-broker.md) se acepta | — |
 
-## Producción (Fase 6)
+## Producción
 
-`docker-compose.prod.yml` en el servidor, con estas diferencias respecto al local:
+Estado: implementado en OW-056. Quedan para OW-057 a OW-060 el firewall de salida, las copias, el despliegue por SSH y el alta del servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
 
-- `image: ghcr.io/ricardoord/opswatch:<versión>`, **sin `build`**: el servidor no compila.
-- Secretos como **Docker secrets** montados en `/run/secrets/…` y leídos con `configtree` ([entornos](environments.md)), no como variables de entorno. Las variables se ven en `docker inspect` y en `/proc/<pid>/environ`.
-- Sin puertos publicados: la aplicación escucha en la red interna y Caddy la alcanza por el nombre del servicio. PostgreSQL no se publica ni en loopback.
-- Caddy con IP fija en la red de cada entorno (`ipv4_address` sobre una subred declarada), porque la aplicación solo acepta `X-Forwarded-For` desde esa IP: `SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES=<IP de Caddy>/32` ([seguridad](../security/security-architecture.md#5-transporte)). Sin `trusted_proxies` en el Caddyfile, Caddy sustituye el `X-Forwarded-For` que envía el cliente.
-- `restart: unless-stopped`.
-- Límites de CPU y memoria acordes con el VPS.
-- Logs en JSON con rotación del driver (`max-size`, `max-file`).
-- Un proyecto de Compose por entorno (`opswatch-prod` y `opswatch-staging`) con volúmenes y redes separados.
+Ficheros, todos en [`deploy/`](../../deploy):
+
+| Fichero | Qué es |
+|---|---|
+| `compose.yml` | Un entorno: aplicación y PostgreSQL. El mismo para `staging` y `prod` |
+| `env/staging.env`, `env/prod.env`, `env/caddy.env` | Lo que cambia entre entornos, sin secretos |
+| `caddy/compose.yml`, `caddy/Caddyfile` | Caddy, el único que publica puertos |
+| `bin/install.sh`, `bin/gen-secrets.sh`, `bin/deploy-hash.sh` | Instalar en el servidor, generar secretos y calcular el hash de `deploy/` |
+| `test/run.sh`, `test/checks/*.sh` | La prueba en un runner ([más abajo](#prueba-en-un-runner)) |
+
+### El servidor
+
+`install.sh` lo copia a estas rutas. Lo ejecuta una persona, como root. No instala paquetes, no abre puertos ni crea usuarios: eso es el alta del servidor (OW-060).
+
+| Ruta | Contenido | Permisos |
+|---|---|---|
+| `/opt/opswatch/bin/` | Los scripts de `deploy/bin/` | root |
+| `/opt/opswatch/caddy/` | `compose.yml`, `Caddyfile` y `caddy.env` | root |
+| `/opt/opswatch/{staging,prod}/` | `compose.yml` y `opswatch.env`. El despliegue añade `image.env` (OW-059) | root |
+| `/opt/opswatch/deploy.sha256` | El hash de `deploy/` del que salió todo lo anterior | root |
+| `/etc/opswatch/<entorno>/secrets/` | Un fichero por secreto | Directorio `0700` de root |
+| `/etc/opswatch/caddy/staging-key` | La clave que abre staging | `0400`, root |
+| `/var/backups/opswatch/<entorno>/` | Copias locales, ya cifradas (OW-058) | `0700`, root |
+
+Es idempotente: con los mismos ficheros no cambia nada, y retira lo que ya no está en `deploy/`. Comprueba antes Docker 25, Compose 2.20 y root, y los lista todos si faltan.
+
+**El hash.** `deploy-hash.sh` suma el SHA-256 de cada fichero de `deploy/` (sin `test/`) y de su ruta, en orden de bytes. No cuenta fechas, permisos ni el fin de línea: sale igual desde un checkout de Windows o de Linux. El despliegue (OW-059) lo compara con el del tag y se detiene si difieren.
+
+Puesta en marcha de un entorno, con la imagen en `image.env`:
+
+```bash
+# Caddy se une a las redes de los dos entornos: se levantan los dos antes que él
+sudo bash deploy/bin/install.sh
+sudo /opt/opswatch/bin/gen-secrets.sh staging       # y prod
+# La API key de Resend, a mano: se pega, sin Intro, y se cierra con Ctrl+D. El script le deja el dueño y el modo
+sudo sh -c 'umask 077; cat > /etc/opswatch/staging/secrets/spring.mail.password'
+sudo /opt/opswatch/bin/gen-secrets.sh staging
+echo 'OPSWATCH_IMAGE=ghcr.io/ricardoord/opswatch@sha256:<digest>' | sudo tee /opt/opswatch/staging/image.env
+cd /opt/opswatch/staging && sudo docker compose --env-file opswatch.env --env-file image.env up -d --wait   # y prod, igual
+cd /opt/opswatch/caddy && sudo docker compose --env-file caddy.env up -d --wait
+```
+
+### Lo que hace `deploy/compose.yml`
+
+- **Imagen por digest, sin `build`.** `OPSWATCH_IMAGE` viene de `image.env`. Sin ella, Compose no arranca.
+- **Sin puertos publicados**, ni la aplicación ni PostgreSQL. Solo Caddy escucha fuera (80 y 443).
+- **Endurecida como `app` de `docker-compose.yml`:** `read_only` con `tmpfs: /tmp`, `cap_drop: ALL`, `no-new-privileges` y `stop_grace_period: 40s`. PostgreSQL añade las cuatro capacidades que necesita el arranque de su imagen (`CHOWN`, `FOWNER`, `SETUID` y `SETGID`).
+- **Dos redes por entorno, sin IPv6.** `edge` (Caddy y aplicación, con salida a internet) y `data` (aplicación y PostgreSQL, `internal: true`).
+
+  | | `edge` | `data` |
+  |---|---|---|
+  | Producción | `172.30.61.0/24`, Caddy en la `.2` | `172.30.63.0/24` |
+  | Staging | `172.30.62.0/24`, Caddy en la `.2` | `172.30.64.0/24` |
+
+  La mitad alta de cada `edge` (`ip_range`) es para lo que Compose reparte solo, así que la `.2` queda libre para Caddy aunque la aplicación arranque antes.
+- **`SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES` es la IP de Caddy con `/32`** (`DEPLOY_CADDY_IP` en el `.env` del entorno). `DeploymentGuardrails` exige la notación CIDR.
+- **`dns:` a resolvedores públicos** (1.1.1.1 y 9.9.9.9). Si el DNS del servidor es una dirección de enlace local, la regla de salida que bloquea la metadata (OW-057) dejaría a la aplicación sin resolver nombres.
+- **Secretos como ficheros en `/run/secrets/`**, con el nombre de la propiedad (`configtree`). Nada va en variables de entorno: ni `docker inspect` ni `/proc/<pid>/environ` los muestran.
+- **Healthcheck de readiness**, cada 2 s mientras arranca (`start_interval`) y cada 30 s después.
+- **`restart: unless-stopped`, logs en JSON con rotación** (10 MB y 5 ficheros) y límites de memoria para un servidor de 4 GB:
+
+  | | Aplicación | PostgreSQL | Caddy |
+  |---|---|---|---|
+  | Producción | 1 GB | 512 MB | 128 MB |
+  | Staging | 768 MB | 256 MB | |
+
+- **Staging y producción comparten los límites de velocidad y las cuotas** de la aplicación: `deploy/env/staging.env` no los toca.
+- **SMTP.** `smtp.resend.com`, puerto `2587` (algunos proveedores bloquean la salida por 25, 465 y 587), usuario `resend`. STARTTLS y la autenticación son obligatorios por el perfil `deployed`. La contraseña es el secreto `spring.mail.password`.
+
+### Secretos
+
+`gen-secrets.sh <staging|prod>` los genera en el servidor. **Nunca sobrescribe**: si un fichero existe, lo conserva y solo le corrige el dueño y el modo.
+
+| Fichero | Contenido | Dueño y modo |
+|---|---|---|
+| `opswatch.security.jwt.private-key` | RSA de 3072 bits, PEM PKCS#8 | UID 10001, `0400` |
+| `opswatch.security.encryption.keys.0` | AES-256 en Base64 (32 bytes) | UID 10001, `0400` |
+| `opswatch.security.fingerprint.key` | 32 bytes en Base64 | UID 10001, `0400` |
+| `spring.datasource.password` | Contraseña de PostgreSQL, en hexadecimal | UID 10001, `0400` |
+| `postgres.password` | La misma contraseña, para PostgreSQL | root, `0400` |
+| `spring.mail.password` | La API key de Resend. **No se genera**: si falta, el script lo dice con la ruta | UID 10001, `0400` |
+
+**Por qué hay dos ficheros de la contraseña.** La aplicación corre con el UID 10001 y PostgreSQL arranca como root y baja al UID 70. Un solo fichero `0400` no lo leen los dos sin ampliar permisos. Cada servicio monta solo el suyo: PostgreSQL no ve los de la aplicación. Si los dos existen y difieren, el script se detiene.
+
+Las claves de cada entorno se generan en su servidor y no se copian de `secrets/` de desarrollo ([entornos](environments.md#por-qué-no-se-comprueba-la-huella-de-una-clave-de-desarrollo)). Staging genera además `/etc/opswatch/caddy/staging-key`.
+
+### Caddy
+
+`deploy/caddy/` es otro proyecto de Compose (`opswatch-caddy`): atiende a los dos entornos. Se levanta **después** de ellos, porque se une a sus redes `edge`, y llega a cada aplicación por un nombre propio (`app-prod` y `app-staging`, alias de red): las dos redes tienen un servicio `app`.
+
+| Sitio | Publica | Responde `404` |
+|---|---|---|
+| Producción | Todo hacia la aplicación (8080), y `/actuator/health/readiness` desde el 8081 | El resto de `/actuator` (`info`, `prometheus`, `health`…) |
+| Staging | Lo mismo, tras la clave. La readiness queda abierta, para el despliegue | Igual |
+
+- **TLS:** Let's Encrypt, de serie. La variable `CADDY_GLOBAL_OPTIONS` pone una línea en las opciones globales: `local_certs` usa la CA interna de Caddy, que es lo que hacen las pruebas. Los dominios (`DEPLOY_PROD_DOMAIN` y `DEPLOY_STAGING_DOMAIN`) están en `caddy.env`.
+- **HSTS** `max-age=31536000; includeSubDomains`, una sola vez (lo comprueba `proxy.sh`).
+- **Sin `trusted_proxies`.** Caddy no se fía del `X-Forwarded-*` del cliente y pone el suyo. El DNS de Cloudflare va **sin proxy**: con él, la aplicación vería la IP de Cloudflare.
+- **Staging cerrado.** Sin la clave, `403` y `X-Robots-Tag: noindex`. Se manda de tres formas:
+  - la cabecera `X-Staging-Key: <clave>`;
+  - la cookie `opswatch_staging=<clave>`;
+  - desde el navegador, `https://<dominio de staging>/__access?key=<clave>`: Caddy guarda la cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, 30 días) y redirige a `/`. Con `Strict`, los enlaces de los emails de staging darían `403`.
+
+  La clave sale del fichero `/etc/opswatch/caddy/staging-key` (montado como secreto en Caddy). Si el fichero falta, Caddy no arranca, y con él tampoco producción.
+- **Registro de accesos sin credenciales.** Caddy oculta `Authorization`, `Cookie` y `Set-Cookie`. El `log` quita además `X-Staging-Key` y los parámetros `key` (la clave de staging) y `token` (el de la baja de un clic, que viaja en la URL por RFC 8058).
+- **Sin HTTP/3:** solo se publica el 443 de TCP.
+- **Contenedor:** `read_only`, `cap_drop: ALL` más `NET_BIND_SERVICE`, y 128 MB. La imagen está fijada por el digest del índice multiplataforma.
+
+### Prueba en un runner
+
+`deploy/test/run.sh` levanta lo anterior en un Linux limpio con Docker: instala `deploy/` con `install.sh` bajo un directorio de pruebas, genera los secretos con `gen-secrets.sh`, arranca los dos entornos a la vez detrás de Caddy (certificado interno) y un Mailpit con STARTTLS y autenticación obligatorios. Después ejecuta `deploy/test/checks/*.sh` a la vez y resume el resultado.
+
+```bash
+docker build -t opswatch:deploy-check .
+sudo env OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh          # todo, y limpia al terminar
+sudo env OPSWATCH_IMAGE=opswatch:deploy-check bash deploy/test/run.sh up       # solo levantar la pila
+sudo bash deploy/test/run.sh checks                                        # solo los checks, con la pila en pie
+sudo bash deploy/test/run.sh down                                          # quitar todo lo de la prueba
+```
+
+- La imagen llega construida: es un paso aparte del workflow, con caché.
+- Se niega a empezar si ya hay proyectos de Compose con los nombres de los entornos o algo escucha en el 80 o el 443. No es para un servidor de verdad.
+- Los checks corren en paralelo, cada uno con su salida en `$DEPLOY_TEST_STATE/out/` (por defecto `/tmp/opswatch-deploy-test`). Uno que cambie algo global (reiniciar Docker, por ejemplo) lleva `# deploy-check: alone` en sus primeras líneas y corre solo y al final. Un check nuevo es un fichero nuevo en `checks/`.
+- Espera por condición (`--wait`, healthchecks y consultas repetidas), nunca por tiempo fijo.
+
+| Check | Qué vigila |
+|---|---|
+| `secrets.sh` | Ficheros `0400` del UID 10001 y con el formato que acepta la aplicación; `gen-secrets.sh` no sobrescribe; la aplicación los lee desde `/run/secrets/`; ningún secreto en `docker inspect` ni en el entorno de la aplicación o de PostgreSQL |
+| `proxy.sh` | Readiness a través de Caddy; ningún puerto publicado; HTTP a HTTPS y HSTS; `/actuator/*` cerrado; la clave de staging (cabecera, cookie y `/__access`); que ni ella ni el token de la baja de un clic quedan en el registro; la IP de Caddy coincide con la que acepta la aplicación; con un `X-Forwarded-For` falso el límite de login sigue contando la IP real, y un cliente con otra IP real no queda limitado |
+| `mail.sh` | Un registro en cada entorno entrega el email de verificación a un SMTP con STARTTLS obligatorio y autenticación |
+
+Límites de la prueba: no comprueba que Let's Encrypt emita (usa la CA interna), ni que `smtp.resend.com` acepte el correo, ni el comportamiento con el DNS real del servidor. Eso es de la F4.
 
 ## Escaneo
 

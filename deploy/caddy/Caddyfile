@@ -1,0 +1,116 @@
+# Caddy delante de staging y producción (docs/devops/docker.md#producción).
+#
+# Sin `trusted_proxies`: Caddy no confía en ninguna cabecera X-Forwarded-* del cliente y pone las suyas, así que el
+# X-Forwarded-For que llega a la aplicación lleva la IP real. La aplicación solo se fía de la IP de este Caddy
+# (SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES). Con el DNS de Cloudflare en modo proxy, la IP del cliente sería la de
+# Cloudflare: los registros van sin proxy.
+#
+# Variables (deploy/env/caddy.env): los dominios y CADDY_GLOBAL_OPTIONS, que vacía deja los certificados a Let's Encrypt
+# y con `local_certs` usa la CA interna de Caddy (las pruebas de deploy/test).
+{
+	{$CADDY_GLOBAL_OPTIONS:}
+
+	# Sin HTTP/3: solo se publica el 443 de TCP, y anunciarlo haría que cada navegador lo intentara en vano
+	servers {
+		protocols h1 h2
+	}
+}
+
+# Lo que comparten los dos sitios
+(common) {
+	encode zstd gzip
+
+	header {
+		# El `>` espera a la respuesta de la aplicación: si esta añadiera su propio HSTS, quedaría solo el de Caddy
+		>Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Registro de accesos, sin nada que sirva para entrar o actuar. Caddy ya oculta Authorization, Cookie y Set-Cookie.
+	# Aquí se quitan la clave de staging (cabecera y parámetro `key` de /__access) y el parámetro `token`: la baja de un
+	# clic (RFC 8058) lleva el suyo en la URL, y quien lo leyera del registro podría dar de baja a esa persona
+	log {
+		format filter {
+			wrap json
+			request>headers>X-Staging-Key delete
+			request>uri query {
+				delete key
+				delete token
+			}
+		}
+	}
+}
+
+# Producción: todo a la aplicación (8080) y, del puerto de management (8081), solo la readiness
+{$DEPLOY_PROD_DOMAIN} {
+	import common
+
+	handle /actuator/health/readiness {
+		reverse_proxy app-prod:8081
+	}
+
+	# El resto de /actuator (info, prometheus, health, liveness) no sale de la red: ni siquiera se pregunta a la aplicación
+	@actuator path /actuator /actuator/*
+	handle @actuator {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy app-prod:8080
+	}
+}
+
+# Staging: cerrado con una clave. Sin ella, 403, salvo la readiness (la comprueba el despliegue). La clave es el
+# contenido del fichero /run/secrets/staging-key (CADDY_STAGING_KEY_FILE), que Caddy lee en cada petición
+(staging_upstream) {
+	reverse_proxy app-staging:8080 {
+		# La clave es de Caddy: la aplicación no la necesita
+		header_up -X-Staging-Key
+	}
+}
+
+{$DEPLOY_STAGING_DOMAIN} {
+	import common
+
+	# Que ningún buscador lo indexe, en las respuestas buenas y en los 403
+	header X-Robots-Tag "noindex, nofollow"
+
+	handle /actuator/health/readiness {
+		reverse_proxy app-staging:8081
+	}
+
+	@actuator path /actuator /actuator/*
+	handle @actuator {
+		respond "Not Found" 404
+	}
+
+	# Poner la cookie desde el navegador: https://<dominio>/__access?key=<clave>. Caddy compara, guarda la clave en una
+	# cookie HttpOnly de 30 días y redirige a la raíz. El parámetro no llega al registro (ver `log` arriba). SameSite=Lax
+	# y no Strict: con Strict, un enlace abierto desde un email llegaría sin la cookie y daría 403. Solo abre la puerta de
+	# staging; la sesión de la aplicación tiene su propia cookie
+	handle /__access {
+		@good query key={file./run/secrets/staging-key}
+		handle @good {
+			header Set-Cookie "opswatch_staging={file./run/secrets/staging-key}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
+			redir * / 303
+		}
+		# Sin handle, este respond correría también tras el redir de arriba y lo taparía con el 403
+		handle {
+			respond "Forbidden" 403
+		}
+	}
+
+	@header header X-Staging-Key {file./run/secrets/staging-key}
+	handle @header {
+		import staging_upstream
+	}
+
+	@cookie header Cookie *opswatch_staging={file./run/secrets/staging-key}*
+	handle @cookie {
+		import staging_upstream
+	}
+
+	handle {
+		respond "Forbidden" 403
+	}
+}

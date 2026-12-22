@@ -1,0 +1,7 @@
+# Cambios sobre deploy/compose.yml solo para las pruebas (deploy/test/run.sh). Todo lo demás es lo del servidor.
+services:
+  app:
+    environment:
+      # El Mailpit de las pruebas presenta un certificado propio: la JVM solo lo acepta si se le dice de qué servidor
+      # fiarse. Con Resend no hace falta (certificado de una CA pública)
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_SSL_TRUST: mailpit

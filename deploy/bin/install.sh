@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Instala deploy/ en un servidor. Idempotente: otra ejecución con los mismos ficheros no cambia nada.
+#
+#   sudo bash deploy/bin/install.sh
+#
+# Copia a /opt/opswatch lo que el servidor ejecuta:
+#
+#   bin/                    los scripts de deploy/bin
+#   caddy/                  compose.yml, Caddyfile y caddy.env
+#   staging/, prod/         compose.yml y opswatch.env del entorno
+#   systemd/                las unidades, si deploy/ las trae
+#   deploy.sha256           el hash de deploy/ (bin/deploy-hash.sh) del que salió todo lo anterior
+#
+# y crea con sus permisos los directorios del contrato: /etc/opswatch/<entorno>/secrets (0700, root) y
+# /var/backups/opswatch/<entorno> (0700, root). No instala paquetes, no abre puertos ni crea usuarios: eso es el alta del
+# servidor (runbook). Tampoco genera secretos (gen-secrets.sh) ni toca image.env, que escribe el despliegue.
+#
+# Una persona la ejecuta; el pipeline de despliegue no puede: solo compara su hash con deploy.sha256 y se detiene si no
+# coincide.
+#
+# Variables, para las pruebas: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_ETC (/etc/opswatch) y OPSWATCH_BACKUPS
+# (/var/backups/opswatch).
+set -euo pipefail
+
+source_dir=$(cd "$(dirname "$0")/.." && pwd)
+prefix=${OPSWATCH_PREFIX:-/opt/opswatch}
+etc=${OPSWATCH_ETC:-/etc/opswatch}
+backups=${OPSWATCH_BACKUPS:-/var/backups/opswatch}
+environments=(staging prod)
+
+# Requisitos: se listan todos los que faltan antes de parar
+missing=()
+if [[ $(id -u) -ne 0 ]]; then
+  missing+=("ejecutarlo como root")
+fi
+for tool in openssl flock sha256sum install find sort cmp; do
+  command -v "${tool}" > /dev/null || missing+=("el comando ${tool}")
+done
+if ! command -v docker > /dev/null; then
+  missing+=("Docker")
+else
+  # start_interval en los healthchecks necesita Docker 25 y Compose 2.20
+  engine=$(docker version --format '{{.Server.Version}}' 2> /dev/null || true)
+  if [[ -z ${engine} ]]; then
+    missing+=("el motor de Docker en marcha (docker version no responde)")
+  elif [[ $(printf '%s\n25.0.0\n' "${engine}" | sort -V | head -n 1) != 25.0.0 ]]; then
+    missing+=("Docker 25 o superior (hay ${engine})")
+  fi
+  compose=$(docker compose version --short 2> /dev/null || true)
+  compose=${compose#v}
+  if [[ -z ${compose} ]]; then
+    missing+=("el plugin Docker Compose")
+  elif [[ $(printf '%s\n2.20.0\n' "${compose}" | sort -V | head -n 1) != 2.20.0 ]]; then
+    missing+=("Docker Compose 2.20 o superior (hay ${compose})")
+  fi
+fi
+if ((${#missing[@]} > 0)); then
+  echo "Error: falta" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+for file in compose.yml caddy/compose.yml caddy/Caddyfile env/caddy.env bin/deploy-hash.sh; do
+  [[ -f ${source_dir}/${file} ]] || {
+    echo "Error: no es un deploy/ completo, falta ${source_dir}/${file}" >&2
+    exit 1
+  }
+done
+for environment in "${environments[@]}"; do
+  [[ -f ${source_dir}/env/${environment}.env ]] || {
+    echo "Error: falta ${source_dir}/env/${environment}.env" >&2
+    exit 1
+  }
+done
+
+umask 022
+changed=0
+
+# Copia <origen> a <destino> con el modo dado, si el contenido o el modo difieren
+put() {
+  local mode=$1 from=$2 to=$3
+  if [[ -f ${to} ]] && cmp -s "${from}" "${to}" && [[ $(stat -c %a "${to}") == "${mode}" ]]; then
+    return
+  fi
+  install -D -m "${mode}" -o 0 -g 0 "${from}" "${to}"
+  echo "Instalado ${to}"
+  changed=1
+}
+
+# Quita de <directorio> lo que ya no está en el origen: sin esto, un fichero retirado seguiría en el servidor y el hash
+# de deploy.sha256 ya no describiría lo que hay. Se le pasa la lista de los ficheros que sí deben quedar
+prune() {
+  local dir=$1 keep=$2 path
+  [[ -d ${dir} ]] || return 0
+  while IFS= read -r -d '' path; do
+    if ! grep -qxF -- "${path}" <<< "${keep}"; then
+      rm -f -- "${path}"
+      echo "Retirado ${path}"
+      changed=1
+    fi
+  done < <(find "${dir}" -type f -print0)
+}
+
+for dir in "${prefix}" "${prefix}/bin" "${prefix}/caddy" "${etc}"; do
+  install -d -m 0755 -o 0 -g 0 "${dir}"
+done
+for environment in "${environments[@]}"; do
+  install -d -m 0755 -o 0 -g 0 "${prefix}/${environment}"
+  install -d -m 0750 -o 0 -g 0 "${etc}/${environment}"
+  install -d -m 0700 -o 0 -g 0 "${etc}/${environment}/secrets"
+  install -d -m 0700 -o 0 -g 0 "${backups}/${environment}"
+done
+install -d -m 0700 -o 0 -g 0 "${etc}/caddy"
+install -d -m 0700 -o 0 -g 0 "${backups}"
+
+keep=""
+for script in "${source_dir}"/bin/*; do
+  [[ -f ${script} ]] || continue
+  put 755 "${script}" "${prefix}/bin/$(basename "${script}")"
+  keep+="${prefix}/bin/$(basename "${script}")"$'\n'
+done
+prune "${prefix}/bin" "${keep}"
+
+put 644 "${source_dir}/caddy/compose.yml" "${prefix}/caddy/compose.yml"
+put 644 "${source_dir}/caddy/Caddyfile" "${prefix}/caddy/Caddyfile"
+put 644 "${source_dir}/env/caddy.env" "${prefix}/caddy/caddy.env"
+prune "${prefix}/caddy" "${prefix}/caddy/compose.yml"$'\n'"${prefix}/caddy/Caddyfile"$'\n'"${prefix}/caddy/caddy.env"
+
+for environment in "${environments[@]}"; do
+  put 644 "${source_dir}/compose.yml" "${prefix}/${environment}/compose.yml"
+  put 644 "${source_dir}/env/${environment}.env" "${prefix}/${environment}/opswatch.env"
+  # image.env lo escribe el despliegue: se deja donde esté
+  prune "${prefix}/${environment}" "${prefix}/${environment}/compose.yml"$'\n'"${prefix}/${environment}/opswatch.env"$'\n'"${prefix}/${environment}/image.env"
+done
+
+if [[ -d ${source_dir}/systemd ]]; then
+  keep=""
+  while IFS= read -r -d '' unit; do
+    rel=${unit#"${source_dir}"/systemd/}
+    put 644 "${unit}" "${prefix}/systemd/${rel}"
+    keep+="${prefix}/systemd/${rel}"$'\n'
+  done < <(find "${source_dir}/systemd" -type f -print0)
+  prune "${prefix}/systemd" "${keep}"
+fi
+
+# El hash va al final: si algo de arriba falló, deploy.sha256 sigue describiendo la instalación anterior
+hash=$("${source_dir}/bin/deploy-hash.sh" "${source_dir}")
+if [[ ! -f ${prefix}/deploy.sha256 ]] || [[ $(< "${prefix}/deploy.sha256") != "${hash}" ]]; then
+  printf '%s\n' "${hash}" > "${prefix}/deploy.sha256.new"
+  mv -f "${prefix}/deploy.sha256.new" "${prefix}/deploy.sha256"
+  chmod 0644 "${prefix}/deploy.sha256"
+  changed=1
+fi
+
+if ((changed == 0)); then
+  echo "Sin cambios: ${prefix} ya coincide con deploy/ (${hash})"
+else
+  echo "Instalado deploy/ en ${prefix} (${hash})"
+fi
+echo "Siguiente: gen-secrets.sh <staging|prod> para los secretos, y la contraseña del SMTP a mano"

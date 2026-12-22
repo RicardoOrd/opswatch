@@ -5,6 +5,15 @@ spring:
     # Docker secrets: /run/secrets/opswatch.security.jwt.private-key pasa a ser la propiedad del mismo nombre
     # (docs/devops/environments.md#lectura-de-secretos-en-producción)
     import: "optional:configtree:/run/secrets/"
+  mail:
+    properties:
+      # SMTP seguro por defecto: autenticación y STARTTLS obligatorio, para que un servidor mal configurado no reciba
+      # las credenciales ni los emails en claro. Se suman a los timeouts de application.yml (Spring fusiona los mapas
+      # de todos los ficheros). Quien no use TLS ni usuario (Mailpit del escaneo de ZAP) los apaga por entorno.
+      # DeploymentGuardrails exige starttls.required en production
+      "[mail.smtp.auth]": true
+      "[mail.smtp.starttls.enable]": true
+      "[mail.smtp.starttls.required]": true
 
 logging:
   structured:
