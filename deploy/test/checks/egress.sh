@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# deploy-check: alone
+# El firewall de salida (OW-057, capa 6 de SSRF): desde el contenedor de la aplicación de cada entorno, la metadata de la
+# nube, el gateway de edge y el de data (el propio host), una red privada que Docker no aísla por su cuenta y otra red de
+# Docker no responden; internet, DNS, PostgreSQL, el SMTP de prueba y Caddy sí. Se prueba sin las reglas (todo lo que
+# debe quedar bloqueado responde: si no, la prueba no probaría nada), con ellas, y otra vez tras reiniciar Docker con la
+# unidad de systemd de verdad.
+#   - los rangos del script son los de IpRangeClassifier;
+#   - aplicar dos veces deja las mismas reglas, y `check` falla si falta una regla o un salto, si el salto no es el
+#     primero o si sobra una regla;
+#   - tras `systemctl restart docker`, y con las reglas quitadas antes, la unidad las pone otra vez antes de que dockerd
+#     arranque, así que ningún contenedor con `restart: unless-stopped` arranca sin ellas.
+# Va solo porque quita las reglas, reinicia Docker y deja la pila parada unos segundos. Termina con las reglas puestas y
+# la pila arriba, como la encontró.
+# Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0. Las funciones que solo llaman wait_for o
+# el trap (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar
+# shellcheck disable=SC2015,SC2317,SC2329
+# shellcheck source=deploy/test/lib.sh
+source "$(dirname "$0")/../lib.sh"
+
+FIREWALL=${PREFIX}/bin/egress-firewall.sh
+UNIT=opswatch-egress-firewall.service
+UNIT_PATH=/run/systemd/system/${UNIT}
+HOST_PORT=19080
+NS=ow-egress-ns
+NS_HOST_IF=ow-egress-h
+NS_IF=ow-egress-n
+NS_HOST_IP=10.255.77.1
+NS_IP=10.255.77.2
+OTHER_NET=ow-egress-other
+OTHER_SUBNET=192.168.250.0/24
+OTHER_IP=192.168.250.10
+OTHER_FREE_IP=192.168.250.99
+OTHER_CONTAINER=ow-egress-other-listener
+METADATA_IP=169.254.169.254
+METADATA_REAL=0
+ENVIRONMENTS=(prod staging)
+
+work=$(mktemp -d)
+mkdir -p "${work}/www"
+bg_pids=()
+
+cleanup() {
+  local pid
+  for pid in "${bg_pids[@]}"; do
+    kill "${pid}" 2> /dev/null
+  done
+  # Con la unidad parada no se quitan las reglas (no tiene ExecStop); se dejan puestas para el siguiente paso de run.sh
+  systemctl stop "${UNIT}" > /dev/null 2>&1
+  rm -f "${UNIT_PATH}" "/run/systemd/system/docker.service.wants/${UNIT}"
+  systemctl daemon-reload > /dev/null 2>&1
+  docker rm -f "${OTHER_CONTAINER}" > /dev/null 2>&1
+  docker network rm "${OTHER_NET}" > /dev/null 2>&1
+  ip link del "${NS_HOST_IF}" > /dev/null 2>&1
+  ip netns del "${NS}" > /dev/null 2>&1
+  rm -rf "${work}"
+  bash "${FIREWALL}" apply > /dev/null 2>&1
+  true
+}
+trap cleanup EXIT
+
+app_of() {
+  container_of "$1" app
+}
+
+gateway_of() {
+  docker network inspect "opswatch-$1-$2" -f '{{(index .IPAM.Config 0).Gateway}}'
+}
+
+# ¿Acepta conexiones <ip>:<puerto> en el espacio de red <ns> (o en el del host, con -)?
+listening() {
+  local ns=$1 ip=$2 port=$3
+  if [[ ${ns} == - ]]; then
+    bash -c "exec 3<> /dev/tcp/${ip}/${port}" 2> /dev/null
+  else
+    ip netns exec "${ns}" bash -c "exec 3<> /dev/tcp/${ip}/${port}" 2> /dev/null
+  fi
+}
+
+# ---------------------------------------------------------------- los dos textos de rangos
+
+check_begin "Los rangos del firewall son los de IpRangeClassifier"
+classifier=${ROOT}/src/main/java/io/github/ricardoord/opswatch/egress/internal/IpRangeClassifier.java
+if [[ -f ${classifier} ]]; then
+  java_ranges=$(sed -n '/BLOCKED_IPV4 = cidrs(/,/);/p' "${classifier}" | grep -oE '"[0-9]+(\.[0-9]+){3}/[0-9]+"' | tr -d '"')
+  firewall_ranges=$("${FIREWALL}" ranges)
+  [[ $(wc -l <<< "${java_ranges}") -ge 10 ]] && ok "se leen $(wc -l <<< "${java_ranges}") rangos IPv4 de la clase Java" || bad "no se leen los rangos de IpRangeClassifier"
+  if [[ ${java_ranges} == "${firewall_ranges}" ]]; then
+    ok "los rangos de egress-firewall.sh y los de IpRangeClassifier coinciden"
+  else
+    bad "los rangos se han separado"
+    diff <(echo "${java_ranges}") <(echo "${firewall_ranges}") | sed 's/^/       /'
+  fi
+else
+  bad "no está ${classifier}"
+fi
+
+# ---------------------------------------------------------------- el entorno de la prueba
+
+check_begin "Los destinos de la prueba"
+# Un listener en el host, en todas las interfaces (como lo sería sshd), y una red privada que no es de Docker: un
+# espacio de red con un par veth y una IP de 10.x. Un contenedor llega a ella reenviado por el host y con NAT, y Docker no
+# la aísla
+python3 -m http.server "${HOST_PORT}" --bind 0.0.0.0 -d "${work}/www" > /dev/null 2>&1 &
+bg_pids+=($!)
+ip netns add "${NS}" && ip link add "${NS_HOST_IF}" type veth peer name "${NS_IF}" && ip link set "${NS_IF}" netns "${NS}" \
+  && ip addr add "${NS_HOST_IP}/30" dev "${NS_HOST_IF}" && ip link set "${NS_HOST_IF}" up \
+  && ip netns exec "${NS}" ip addr add "${NS_IP}/30" dev "${NS_IF}" && ip netns exec "${NS}" ip link set "${NS_IF}" up \
+  && ip netns exec "${NS}" ip link set lo up && ip netns exec "${NS}" ip route add default via "${NS_HOST_IP}" \
+  && ok "red privada del proveedor: ${NS_IP} en un espacio de red" || bad "no se pudo crear la red privada de la prueba"
+ip netns exec "${NS}" python3 -m http.server 8080 --bind "${NS_IP}" -d "${work}/www" > /dev/null 2>&1 &
+bg_pids+=($!)
+
+# La metadata de verdad, si el equipo la tiene (runner de Azure) y un contenedor llega a ella. Si no, el mismo espacio de
+# red la sirve en 169.254.169.254
+"${FIREWALL}" remove > /dev/null
+if curl -fsS -m 3 -H 'Metadata: true' "http://${METADATA_IP}/metadata/instance?api-version=2021-02-01" > /dev/null 2>&1 \
+  && docker exec "$(app_of prod)" wget -q -T 3 -O /dev/null --header 'Metadata: true' \
+    "http://${METADATA_IP}/metadata/instance?api-version=2021-02-01" > /dev/null 2>&1; then
+  METADATA_REAL=1
+  ok "metadata de verdad (Azure): responde desde el host y desde el contenedor"
+else
+  ip netns exec "${NS}" ip addr add "${METADATA_IP}/32" dev lo \
+    && ip route add "${METADATA_IP}/32" via "${NS_IP}" dev "${NS_HOST_IF}" \
+    && ok "metadata simulada: ${METADATA_IP} en el espacio de red" || bad "no se pudo simular la metadata"
+  ip netns exec "${NS}" python3 -m http.server 80 --bind "${METADATA_IP}" -d "${work}/www" > /dev/null 2>&1 &
+  bg_pids+=($!)
+fi
+wait_for 15 listening - 127.0.0.1 "${HOST_PORT}" && wait_for 15 listening "${NS}" "${NS_IP}" 8080 \
+  && { ((METADATA_REAL)) || wait_for 15 listening "${NS}" "${METADATA_IP}" 80; } \
+  && ok "los destinos escuchan" || bad "algún destino de la prueba no escucha"
+
+# Destinos desde un entorno: nombre, IP y puerto. Los dos gateways son del propio host
+targets_of() {
+  local environment=$1
+  echo "metadata ${METADATA_IP} 80"
+  echo "gateway-edge $(gateway_of "${environment}" edge) ${HOST_PORT}"
+  echo "gateway-data $(gateway_of "${environment}" data) ${HOST_PORT}"
+  echo "red-privada ${NS_IP} 8080"
+}
+
+# ¿Responde <ip>:<puerto> desde el contenedor de la aplicación? Con nc, que la imagen trae (busybox). La metadata real
+# pide su cabecera
+reaches() {
+  local container=$1 name=$2 ip=$3 port=$4
+  if [[ ${name} == metadata ]] && ((METADATA_REAL)); then
+    docker exec "${container}" wget -q -T 3 -O /dev/null --header 'Metadata: true' \
+      "http://${ip}/metadata/instance?api-version=2021-02-01"
+  else
+    docker exec "${container}" nc -w 3 "${ip}" "${port}"
+  fi
+}
+
+# Sondea todos los destinos desde los dos entornos a la vez. Deja <fase>.<entorno>.<destino> con open o closed
+probe_all() {
+  local phase=$1 environment container name ip port pid pids=()
+  for environment in "${ENVIRONMENTS[@]}"; do
+    container=$(app_of "${environment}")
+    while read -r name ip port; do
+      (reaches "${container}" "${name}" "${ip}" "${port}" && echo open || echo closed) > "${work}/${phase}.${environment}.${name}" &
+      pids+=($!)
+    done < <(targets_of "${environment}")
+  done
+  # Un `wait` sin argumentos esperaría también a los servidores de la prueba
+  for pid in "${pids[@]}"; do
+    wait "${pid}"
+  done
+}
+
+expect_all() {
+  local phase=$1 wanted=$2 environment name ip port got text
+  [[ ${wanted} == open ]] && text=responde || text="no responde"
+  for environment in "${ENVIRONMENTS[@]}"; do
+    while read -r name ip port; do
+      got=$(< "${work}/${phase}.${environment}.${name}")
+      if [[ ${got} == "${wanted}" ]]; then
+        ok "${environment}: ${name} (${ip}:${port}) ${text}"
+      elif [[ ${wanted} == open ]]; then
+        bad "${environment}: ${name} (${ip}:${port}) no responde sin las reglas: la prueba no probaría nada"
+      else
+        bad "${environment}: ${name} (${ip}:${port}) responde con las reglas puestas"
+      fi
+    done < <(targets_of "${environment}")
+  done
+}
+
+# Lo que tiene que seguir funcionando con las reglas: internet, DNS, PostgreSQL, el SMTP de prueba y Caddy
+positives() {
+  local environment container
+  for environment in "${ENVIRONMENTS[@]}"; do
+    container=$(app_of "${environment}")
+    assert "${environment}: internet (1.1.1.1:443)" docker exec "${container}" nc -w 5 1.1.1.1 443
+    assert "${environment}: DNS (example.com)" docker exec "${container}" nslookup example.com
+    assert "${environment}: PostgreSQL (postgres:5432)" docker exec "${container}" nc -w 3 postgres 5432
+    assert "${environment}: SMTP de prueba (mailpit:1025)" docker exec "${container}" nc -w 3 mailpit 1025
+    [[ $(status "${environment}" /actuator/health/readiness) == 200 ]] \
+      && ok "${environment}: la readiness responde a través de Caddy" || bad "${environment}: la readiness no responde a través de Caddy"
+  done
+}
+
+# Otra red de Docker. Un contenedor de ella no responde, pero lo para Docker antes de que el paquete llegue a FORWARD (una
+# regla DROP en raw/PREROUTING hacia cada IP de contenedor desde fuera de su bridge), así que ahí no hay nada que
+# atribuir a OpsWatch. Lo que sí se comprueba es el resto de esa red, donde Docker no tiene ninguna regla: una IP sin
+# contenedor, que sin firewall se perdería sola (la ARP no se resuelve) y que solo para la regla de OpsWatch, con su
+# contador. 192.168.0.0/16 no lo usa ningún otro destino de la prueba
+drop_packets() {
+  iptables -w -nvxL OPSWATCH-FORWARD | awk -v bridge="$1" -v range="$2" '$3 == "DROP" && $6 == bridge && $9 == range { print $1 }'
+}
+
+start_other_network() {
+  docker rm -f "${OTHER_CONTAINER}" > /dev/null 2>&1
+  docker network inspect "${OTHER_NET}" > /dev/null 2>&1 || docker network create --subnet "${OTHER_SUBNET}" "${OTHER_NET}" > /dev/null
+  docker run -d --rm --name "${OTHER_CONTAINER}" --network "${OTHER_NET}" --ip "${OTHER_IP}" --entrypoint sh "${OPSWATCH_IMAGE}" \
+    -c 'while true; do nc -l -p 9000 > /dev/null 2>&1; done' > /dev/null
+  other_up() { [[ $(docker inspect -f '{{.State.Running}}' "${OTHER_CONTAINER}") == true ]]; }
+  wait_for 15 other_up
+}
+
+other_network() {
+  local environment container before after
+  start_other_network || { bad "no arrancó el contenedor de la otra red de Docker"; return; }
+  for environment in "${ENVIRONMENTS[@]}"; do
+    container=$(app_of "${environment}")
+    docker exec "${container}" nc -w 3 "${OTHER_IP}" 9000 && bad "${environment}: un contenedor de otra red de Docker (${OTHER_IP}) responde" \
+      || ok "${environment}: un contenedor de otra red de Docker no responde (lo para Docker en raw/PREROUTING)"
+    before=$(drop_packets "ow-${environment}-edge" 192.168.0.0/16)
+    if docker exec "${container}" nc -w 3 "${OTHER_FREE_IP}" 9000; then
+      bad "${environment}: ${OTHER_FREE_IP}, de otra red de Docker, responde"
+    else
+      after=$(drop_packets "ow-${environment}-edge" 192.168.0.0/16)
+      ((after > before)) && ok "${environment}: el resto de otra red de Docker (${OTHER_FREE_IP}) lo descarta la regla de OpsWatch (${before} -> ${after} paquetes)" \
+        || bad "${environment}: ${OTHER_FREE_IP} no responde, pero no por la regla de OpsWatch (contador ${before} -> ${after})"
+    fi
+  done
+}
+
+no_global_ipv6() {
+  local environment container global
+  for environment in "${ENVIRONMENTS[@]}"; do
+    container=$(app_of "${environment}")
+    global=$(docker exec "${container}" cat /proc/net/if_inet6 | awk '$4 == "00"' | wc -l)
+    [[ ${global} == 0 ]] && ok "${environment}: el contenedor no tiene IPv6 global" || bad "${environment}: el contenedor tiene ${global} dirección(es) IPv6 global"
+  done
+}
+
+# ---------------------------------------------------------------- sin reglas
+
+check_begin "Sin las reglas, todo responde"
+if "${FIREWALL}" check > /dev/null 2>&1; then
+  bad "check da por buenas unas reglas que no están"
+else
+  ok "check falla sin las reglas"
+fi
+probe_all before
+expect_all before open
+
+# ---------------------------------------------------------------- con reglas
+
+check_begin "Con las reglas puestas"
+"${FIREWALL}" apply > /dev/null && ok "apply" || bad "apply falló"
+"${FIREWALL}" check > /dev/null && ok "check da por buenas las reglas" || bad "check falla con las reglas puestas: $("${FIREWALL}" check 2>&1)"
+probe_all after
+expect_all after closed
+other_network
+positives
+no_global_ipv6
+
+check_begin "apply es idempotente y check vigila"
+snapshot() {
+  iptables -w -S OPSWATCH-FORWARD
+  iptables -w -S OPSWATCH-INPUT
+  iptables -w -S DOCKER-USER
+  iptables -w -S INPUT
+}
+rules_before=$(snapshot)
+"${FIREWALL}" apply > /dev/null
+[[ $(snapshot) == "${rules_before}" ]] && ok "apply otra vez deja las mismas reglas" || bad "apply otra vez cambió las reglas"
+
+# Cada cosa que check vigila, rota a propósito: tiene que fallar diciendo qué, y apply la arregla
+breaks() {
+  local description=$1 expected=$2 output
+  shift 2
+  "$@" > /dev/null 2>&1
+  if output=$("${FIREWALL}" check 2>&1); then
+    bad "check no ve que ${description}"
+  elif [[ ${output} == *"${expected}"* ]]; then
+    ok "check falla si ${description}"
+  else
+    bad "check falla si ${description}, pero no lo dice (esperaba «${expected}»): ${output}"
+  fi
+  "${FIREWALL}" apply > /dev/null 2>&1
+  "${FIREWALL}" check > /dev/null 2>&1 || bad "apply no arregló: ${description}"
+}
+breaks "falta una regla de OPSWATCH-FORWARD" "OPSWATCH-FORWARD le faltan" iptables -w -D OPSWATCH-FORWARD 5
+breaks "falta una regla de OPSWATCH-INPUT" "OPSWATCH-INPUT le faltan" iptables -w -D OPSWATCH-INPUT 2
+breaks "sobra una regla en OPSWATCH-INPUT" "sobra alguna" iptables -w -A OPSWATCH-INPUT -j ACCEPT
+breaks "falta el salto de DOCKER-USER" "DOCKER-USER no salta a OPSWATCH-FORWARD" iptables -w -D DOCKER-USER -j OPSWATCH-FORWARD
+breaks "falta el salto de INPUT" "INPUT no salta a OPSWATCH-INPUT" iptables -w -D INPUT -j OPSWATCH-INPUT
+# Las reglas ajenas que se ponen delante se quitan después: apply no las toca, y la comparación de abajo las vería
+breaks "otra regla va antes en DOCKER-USER" "no en la primera" iptables -w -I DOCKER-USER 1 -p tcp --dport 65000 -j RETURN
+iptables -w -D DOCKER-USER -p tcp --dport 65000 -j RETURN
+breaks "otra regla va antes en INPUT" "no en la primera" iptables -w -I INPUT 1 -p tcp --dport 65001 -j ACCEPT
+iptables -w -D INPUT -p tcp --dport 65001 -j ACCEPT
+breaks "falta la cadena OPSWATCH-FORWARD" "falta la cadena OPSWATCH-FORWARD" bash -c 'iptables -w -D DOCKER-USER -j OPSWATCH-FORWARD && iptables -w -F OPSWATCH-FORWARD && iptables -w -X OPSWATCH-FORWARD'
+breaks "DOCKER-USER salta dos veces" "salta 2 veces" iptables -w -A DOCKER-USER -j OPSWATCH-FORWARD
+iptables -w -C FORWARD -j DOCKER-USER > /dev/null 2>&1 && ok "FORWARD pasa por DOCKER-USER (Docker usa el backend de iptables)" || bad "FORWARD no pasa por DOCKER-USER"
+[[ $(snapshot) == "${rules_before}" ]] && ok "tras romperlas y volver a aplicar, quedan las mismas reglas" || bad "las reglas no son las de antes"
+
+# ---------------------------------------------------------------- la unidad y el reinicio de Docker
+
+check_begin "La unidad de systemd y el reinicio de Docker"
+if [[ ! -d /run/systemd/system ]]; then
+  bad "este equipo no corre systemd: no se puede probar la unidad"
+  finish
+fi
+# La unidad de verdad, con la ruta de la instalación de prueba en lugar de /opt/opswatch, en /run para no dejar nada
+sed "s#/opt/opswatch#${PREFIX}#g" "${ROOT}/deploy/systemd/${UNIT}" > "${UNIT_PATH}"
+chmod 0644 "${UNIT_PATH}"
+verify=$(systemd-analyze verify "${UNIT_PATH}" 2>&1)
+[[ -z ${verify} ]] && ok "systemd-analyze verify no dice nada" || bad "systemd-analyze verify: ${verify}"
+systemctl daemon-reload
+systemctl enable --runtime --now "${UNIT}" > /dev/null 2>&1 && ok "la unidad se activa con enable --now" || bad "enable --now falló"
+[[ $(systemctl is-active "${UNIT}") == active ]] && ok "la unidad queda activa (RemainAfterExit)" || bad "la unidad no queda activa"
+[[ -L /run/systemd/system/docker.service.wants/${UNIT} ]] && ok "docker.service la arrastra al arrancar (WantedBy)" || bad "docker.service no la tiene en sus Wants"
+
+# El orden, tal como lo ve systemd: antes de docker.service (si no, en un arranque dockerd podría lanzar contenedores
+# antes que las reglas) y atada a él (reiniciar Docker la reinicia)
+[[ " $(systemctl show -p Before --value "${UNIT}") " == *" docker.service "* ]] && ok "la unidad va antes de docker.service" || bad "la unidad no va antes de docker.service"
+[[ " $(systemctl show -p PartOf --value "${UNIT}") " == *" docker.service "* ]] && ok "la unidad es PartOf de docker.service" || bad "la unidad no es PartOf de docker.service"
+
+# Sin reglas: solo la unidad puede volver a ponerlas
+"${FIREWALL}" remove > /dev/null
+"${FIREWALL}" check > /dev/null 2>&1 && bad "las reglas siguen puestas antes del reinicio"
+systemctl restart docker
+docker_up() { docker info > /dev/null 2>&1; }
+wait_for 120 docker_up && ok "Docker volvió" || bad "Docker no volvió tras el reinicio"
+"${FIREWALL}" check > /dev/null 2>&1 && ok "las reglas están puestas tras el reinicio, sin que nadie las aplicara" || bad "las reglas no volvieron: $("${FIREWALL}" check 2>&1)"
+fw_done=$(systemctl show -p ExecMainExitTimestampMonotonic --value "${UNIT}")
+docker_started=$(systemctl show -p ExecMainStartTimestampMonotonic --value docker.service)
+if [[ ${fw_done} =~ ^[0-9]+$ && ${docker_started} =~ ^[0-9]+$ ]] && ((fw_done > 0 && fw_done <= docker_started)); then
+  ok "las reglas estaban puestas antes de que dockerd arrancara (${fw_done} <= ${docker_started} µs): ningún contenedor arranca sin ellas"
+else
+  bad "la unidad no terminó antes de que arrancara dockerd (${fw_done} y ${docker_started} µs)"
+fi
+
+# La pila vuelve sola (restart: unless-stopped), salvo Mailpit, que no lleva política de reinicio
+dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+stack_ready() {
+  local environment
+  for environment in "${ENVIRONMENTS[@]}"; do
+    [[ $(status "${environment}" /actuator/health/readiness) == 200 ]] || return 1
+    [[ $(docker inspect -f '{{.State.Health.Status}}' "$(app_of "${environment}")") == healthy ]] || return 1
+    [[ $(docker inspect -f '{{.State.Health.Status}}' "$(container_of "${environment}" postgres)") == healthy ]] || return 1
+  done
+}
+wait_for 240 stack_ready && ok "los dos entornos vuelven a estar listos a través de Caddy" || bad "la pila no volvió tras reiniciar Docker"
+
+probe_all restart
+expect_all restart closed
+other_network
+positives
+no_global_ipv6
+
+finish

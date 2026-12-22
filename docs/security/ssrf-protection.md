@@ -208,11 +208,27 @@ Las reglas de los headers viven en `egress.HeaderPolicy` (OW-022). Se aplican al
 
 ### Capa 6: red (infraestructura)
 
-Si todo lo anterior fallara por un bug, la red debería seguir impidiendo lo peor:
+Si todo lo anterior fallara por un bug, la red debería seguir impidiendo lo peor. Implementada en OW-057: [`deploy/bin/egress-firewall.sh`](../../deploy/bin/egress-firewall.sh) y su unidad de systemd. Cómo se instala y se activa: [Docker, firewall de salida](../devops/docker.md#firewall-de-salida).
 
-- En el VPS, reglas en la cadena `DOCKER-USER` de iptables o nftables que **descartan el tráfico saliente de los contenedores de la aplicación hacia `169.254.169.254`** y hacia las redes privadas del proveedor, con excepción de la red interna de Docker donde vive PostgreSQL.
+- **Qué se bloquea.** Desde los contenedores de la aplicación, todo destino de los rangos IPv4 no públicos: los mismos que `IpRangeClassifier` (0/8, 10/8, 100.64/10, 127/8, 169.254/16 con la metadata de la nube, 172.16/12, 192.168/16, multicast y reservados, entre otros). Cubre la metadata, las redes privadas del proveedor y las demás redes de Docker. Una comprobación de `deploy-check` compara las dos listas y falla si se separan.
+- **Dos puntos de control**, porque el tráfico de un contenedor sigue dos caminos:
+  - lo que se **reenvía** (a otra máquina, a internet) pasa por `DOCKER-USER`, que Docker consulta antes que sus propias reglas. Ahí salta la cadena `OPSWATCH-FORWARD`;
+  - lo que va **al propio host** (SSH, un servicio en `0.0.0.0`) no se reenvía: entra por `INPUT`, donde salta `OPSWATCH-INPUT`. Solo deja pasar las respuestas a lo que el host inició. Por el gateway de la red `data` también se llega al host, así que cubre las dos redes.
+- **Por interfaz, no por IP.** Las reglas casan por el bridge de entrada (`ow-<entorno>-edge` y `ow-<entorno>-data`, de nombre fijo en `deploy/compose.yml`), así que valen aunque la red todavía no exista. Dentro de un mismo bridge todo pasa: con `br_netfilter`, Caddy a la aplicación y la aplicación a PostgreSQL también cruzan `FORWARD`.
+- **Solo toca lo suyo.** Dos cadenas propias, cargadas de golpe con `iptables-restore`, y un salto en la primera posición de `DOCKER-USER` y de `INPUT`. No vacía cadenas ajenas, y si `DOCKER-USER` no existe todavía la crea (Docker la respeta). Es idempotente.
+- **Las reglas vuelven solas.** La unidad `opswatch-egress-firewall.service` va **antes** de `docker.service` y atada a él: se aplican antes de que Docker arranque ningún contenedor y otra vez cada vez que se reinicia. Sin ellas, un contenedor con `restart: unless-stopped` arrancaría sin protección.
+- **`check`** sale con error, y dice qué falta, si las cadenas no están, tienen reglas de más o de menos, los saltos no son los primeros, o `FORWARD` no pasa por `DOCKER-USER` (lo que pasa si Docker usa el backend nftables). El despliegue (OW-059) lo ejecutará antes de levantar una versión.
+- **DNS.** Los contenedores resuelven con 1.1.1.1 y 9.9.9.9 (`dns:` en Compose, también en Caddy). Si usaran el DNS del servidor y este fuera una dirección de enlace local o privada, la misma regla que bloquea la metadata los dejaría sin resolver.
 - PostgreSQL escucha solo en la red interna de Docker. El puerto de management (8081) no se publica.
 - En la [Etapa 3](../architecture/evolution.md), el servicio de Monitoring puede vivir en una red que **solo** tenga salida a internet y acceso a su base de datos. Más adelante, un proxy de salida dedicado (tipo Smokescreen) centralizaría la política.
+
+**Límites conocidos:**
+
+- **OpsWatch no puede vigilar sitios de su propio servidor.** Un destino que sea la IP pública del servidor llega, tras el DNAT, como una dirección privada de Docker: la capa 2 lo ve como una dirección pública y lo deja pasar, y el firewall lo descarta.
+- **Solo IPv4.** Las redes de Compose no tienen IPv6 y no hay reglas de `ip6tables`. El check de la prueba confirma que los contenedores no reciben una dirección IPv6 global. Habilitarlo exige reglas nuevas.
+- **Las reglas son de iptables, y otro programa puede quitarlas.** Recargar `firewalld`, vaciar `iptables` a mano o una herramienta que reescriba las cadenas las borra sin avisar. `egress-firewall.sh check` lo detecta, pero no se ejecuta solo: lo ejecuta el despliegue. Con el backend nftables de Docker (sin `DOCKER-USER`), `check` falla en vez de dar las reglas por buenas.
+- **Otra red de Docker** la para antes Docker mismo (una regla en `raw/PREROUTING` descarta lo que llega a la IP de un contenedor desde fuera de su bridge). La regla de OpsWatch cubre el resto de esa red y cualquier otro destino no público.
+- **Falta comprobarla en un servidor real**: la prueba corre en un runner de GitHub y en un laboratorio. Se repite en el servidor en la F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md).
 
 ### Capa 7: límites de abuso
 

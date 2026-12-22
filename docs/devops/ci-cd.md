@@ -112,7 +112,7 @@ El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un
 | [`codeql.yml`](../../.github/workflows/codeql.yml): CodeQL | `analyze` | PR, push a `main` y los lunes a las 05:30 UTC | Sí (el check `CodeQL` de code scanning) | 5 (OW-042) |
 | [`api-contract.yml`](../../.github/workflows/api-contract.yml): comparación del OpenAPI | `openapi-diff` | PR (también al poner o quitar etiquetas) | Sí | 5 (OW-042) |
 | [`zap.yml`](../../.github/workflows/zap.yml): API scan de ZAP | `zap` | Push a `main`, los lunes a las 05:17 UTC y a mano | No: no corre en los PR | 5 (OW-042) |
-| [`deploy-check.yml`](../../.github/workflows/deploy-check.yml): paquete de despliegue | `shellcheck` y `stack` | PR y push a `main` que cambian `deploy/**`, el `Dockerfile`, `application*.yml`, `DeploymentGuardrails.java` o el propio workflow | No, de momento | 6 (OW-056) |
+| [`deploy-check.yml`](../../.github/workflows/deploy-check.yml): paquete de despliegue | `shellcheck` y `stack` | PR y push a `main` que cambian `deploy/**`, el `Dockerfile`, `application*.yml`, `DeploymentGuardrails.java`, `IpRangeClassifier.java` (el firewall de salida usa su lista de rangos) o el propio workflow | No, de momento | 6 (OW-056) |
 | Release (`release.yml`) | — | Tag `v*` | — | 6 |
 
 **`deploy-check`** (`contents: read`, sin secretos del repositorio). Son dos jobs que corren a la vez:

@@ -1743,19 +1743,21 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** `docker.md`, `environments.md`, `ci-cd.md` y `versioning.md` al día.
 
 ### OW-057 · Firewall de salida (capa 6 de SSRF)
-`security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F2 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). Es la única capa de la [protección SSRF](../security/ssrf-protection.md#capa-6-red-infraestructura) que falta. Si las demás fallaran por un bug, la red debe seguir impidiendo lo peor.
 - **Objective:** desde los contenedores de la aplicación no se alcanza la metadata, las redes privadas ni el propio host, aunque se salte la aplicación.
 - **Tasks:**
-  - [ ] `egress-firewall.sh`, idempotente: reglas en `DOCKER-USER` para el tráfico reenviado y en `INPUT` para el que va al host.
-  - [ ] Unidad systemd ligada a `docker.service`, para que las reglas vuelvan tras un reinicio.
-  - [ ] `deploy/test/checks/egress.sh` en `deploy-check`.
+  - [x] `egress-firewall.sh` (`apply`, `check` y `remove`), idempotente: reglas en `DOCKER-USER` para el tráfico reenviado y en `INPUT` para el que va al host, en cadenas propias cargadas de golpe, por interfaz y sin tocar cadenas ajenas. Los rangos son los de `IpRangeClassifier`.
+  - [x] Unidad systemd ligada a `docker.service` (`Before=`, `PartOf=`, `WantedBy=`), para que las reglas estén antes de que arranque ningún contenedor y vuelvan tras un reinicio.
+  - [x] `deploy/test/checks/egress.sh` en `deploy-check`.
+  - [x] **Añadido:** bridges con nombre fijo en `deploy/compose.yml` (`ow-<entorno>-edge` y `ow-<entorno>-data`); `dns:` públicos también en Caddy; `install.sh` recarga systemd si cambió una unidad y avisa de activar el firewall; `run.sh` lo aplica en `up` y lo quita en `down`; `IpRangeClassifier.java` entra en los disparadores de `deploy-check`.
+  - [x] **Corregido (de OW-056):** el contenedor de PostgreSQL no volvía tras reiniciarse (`find: Permission denied` sobre su directorio de datos, `0700` de `postgres`, sin `DAC_READ_SEARCH`). El primer arranque pasaba porque el volumen vacío es de root. Lo destapó la prueba tras `systemctl restart docker`.
 - **Acceptance Criteria:**
   - desde el contenedor de la aplicación no responden `169.254.169.254`, el gateway de su red ni un contenedor de otra red;
   - sí responden internet, PostgreSQL y el DNS;
   - lo mismo después de reiniciar Docker.
-- **Testing:** `egress.sh` comprueba antes de aplicar las reglas que la metadata del runner responde: sin eso, la prueba pasaría aunque las reglas no hicieran nada.
+- **Testing:** `egress.sh` comprueba antes de aplicar las reglas que cada destino responde (la metadata del runner si la tiene, y si no una simulada en `169.254.169.254`): sin eso, la prueba pasaría aunque las reglas no hicieran nada. Se probó también en rojo: sin una regla de `INPUT` y sin un rango en el script, y sin el `Before=` de la unidad. Un contenedor de otra red de Docker lo para Docker mismo (`raw/PREROUTING`) antes de `FORWARD`: la regla de OpsWatch se comprueba con una IP sin contenedor de esa red, con su contador. Sin probar en un servidor real: es la F4.
 - **Security considerations:** T-20. Límite aceptado: OpsWatch no puede vigilar sitios de su propio servidor, porque tras el DNAT el destino es una dirección privada.
 - **Dependencies:** OW-056.
 - **Definition of Done:** `ssrf-protection.md`, T-20 en el threat model y R-05 en el registro de riesgos al día.

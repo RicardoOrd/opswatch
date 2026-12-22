@@ -14,6 +14,8 @@
 # y crea con sus permisos los directorios del contrato: /etc/opswatch/<entorno>/secrets (0700, root) y
 # /var/backups/opswatch/<entorno> (0700, root). No instala paquetes, no abre puertos ni crea usuarios: eso es el alta del
 # servidor (runbook). Tampoco genera secretos (gen-secrets.sh) ni toca image.env, que escribe el despliegue.
+# Si cambió alguna unidad de systemd, recarga systemd (solo en una instalación de verdad), pero no activa ninguna: el
+# firewall de salida lo activa una persona antes de levantar los entornos (mensaje final).
 #
 # Una persona la ejecuta; el pipeline de despliegue no puede: solo compara su hash con deploy.sha256 y se detiene si no
 # coincide.
@@ -134,6 +136,9 @@ for environment in "${environments[@]}"; do
 done
 
 if [[ -d ${source_dir}/systemd ]]; then
+  # Aparte de `changed`, para saber si hay que recargar systemd: solo cuenta lo que cambió en las unidades
+  was_changed=${changed}
+  changed=0
   keep=""
   while IFS= read -r -d '' unit; do
     rel=${unit#"${source_dir}"/systemd/}
@@ -141,6 +146,14 @@ if [[ -d ${source_dir}/systemd ]]; then
     keep+="${prefix}/systemd/${rel}"$'\n'
   done < <(find "${source_dir}/systemd" -type f -print0)
   prune "${prefix}/systemd" "${keep}"
+  units_changed=${changed}
+  changed=$((changed || was_changed))
+  # Solo en una instalación de verdad: las pruebas (OPSWATCH_PREFIX) no tocan el systemd del equipo. No activa ni arranca
+  # nada: de eso se ocupa una persona (último mensaje)
+  if ((units_changed)) && [[ -z ${OPSWATCH_PREFIX:-} ]] && [[ -d /run/systemd/system ]] && command -v systemctl > /dev/null; then
+    systemctl daemon-reload
+    echo "systemd recargado"
+  fi
 fi
 
 # El hash va al final: si algo de arriba falló, deploy.sha256 sigue describiendo la instalación anterior
@@ -157,4 +170,7 @@ if ((changed == 0)); then
 else
   echo "Instalado deploy/ en ${prefix} (${hash})"
 fi
-echo "Siguiente: gen-secrets.sh <staging|prod> para los secretos, y la contraseña del SMTP a mano"
+echo "Siguiente:"
+echo "  - systemctl enable --now ${prefix}/systemd/opswatch-egress-firewall.service, el firewall de salida: antes de levantar"
+echo "    ningún entorno, o un contenedor arrancaría sin él (la unidad lo aplica también tras cada reinicio de Docker)"
+echo "  - gen-secrets.sh <staging|prod> para los secretos, y la contraseña del SMTP a mano"
