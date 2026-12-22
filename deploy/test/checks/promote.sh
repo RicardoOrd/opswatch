@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # La promoción de la imagen (OW-059): los tags X.Y.Z y X.Y salen sobre el MISMO digest que ya pasó la CI, y un tag de versión
-# no se mueve nunca (.github/scripts/promote.sh), y las condiciones de git que exige release.yml antes de desplegar: el commit
-# está en main y el pom.xml lleva la versión del tag (.github/scripts/resolve.sh git).
+# no se mueve nunca (.github/scripts/promote.sh), y lo que exige release.yml antes de desplegar (.github/scripts/resolve.sh):
+# el commit está en main y el pom.xml lleva la versión del tag (git), `ci` pasó en ese commit (ci, con un `gh` sustituto), la
+# imagen se construyó desde él (image) y el hash de deploy/ es el que calcula el servidor (hash).
 #
 # Contra el registro local de la pila de pruebas ($TEST_REGISTRY, run.sh up): imágenes vacías sin capas, con una etiqueta que
 # las distingue, en un repositorio propio de esta ejecución. Las condiciones de git, en un repositorio temporal.
@@ -206,5 +207,62 @@ out=$(cd "${REAL}" && EVENT_NAME=workflow_dispatch REF=refs/heads/main SHA=${rea
   GITHUB_OUTPUT=${WORK}/output bash "${RESOLVE}" git 2>&1) && rc=0 || rc=$?
 [[ ${rc} -eq 0 && -n ${expected} && $(grep -c "^version=${expected}$" "${WORK}/output") -eq 1 ]] \
   && ok "el pom.xml del repo da ${expected}, no la versión de su parent" || bad "pom.xml real: salida ${rc}, esperada ${expected}: ${out}"
+
+# ---------------------------------------------------------------- resolve.sh hash, image y ci
+
+check_begin "resolve.sh: hash de deploy/, imagen del commit y resultado de ci"
+# step <subcomando> <commit> [VARIABLE=valor…]: la salida en $out, su código en $rc y lo que emitió en ${WORK}/output
+step() {
+  local command=$1 commit=$2
+  shift 2
+  : > "${WORK}/output"
+  out=$(cd "${REAL}" && env COMMIT="${commit}" GITHUB_OUTPUT="${WORK}/output" "$@" bash "${RESOLVE}" "${command}" 2>&1) && rc=0 || rc=$?
+}
+
+cp -R "${ROOT}/deploy" "${REAL}/deploy"
+git -C "${REAL}" add deploy
+git -C "${REAL}" -c user.name=check -c user.email=check@example.invalid commit -q -m deploy
+real_commit=$(git -C "${REAL}" rev-parse HEAD)
+# Un cambio sin confirmar no cuenta: el hash es el del commit, no el del directorio
+echo "# sin confirmar" >> "${REAL}/deploy/compose.yml"
+mkdir -p "${WORK}/tmp"
+step hash "${real_commit}" TMPDIR="${WORK}/tmp"
+expected=$(bash "${ROOT}/deploy/bin/deploy-hash.sh" "${ROOT}/deploy")
+[[ ${rc} -eq 0 && $(< "${WORK}/output") == "hash=${expected}" ]] && ok "hash: el de deploy/ en ese commit, igual al que guarda install.sh" \
+  || bad "hash: salida ${rc}, «$(< "${WORK}/output")», esperado ${expected}: ${out}"
+[[ -z $(ls -A "${WORK}/tmp") ]] && ok "hash: no deja nada en el directorio temporal" || bad "hash: dejó $(ls -A "${WORK}/tmp")"
+
+# Imágenes como las que publica ci.yml: sha-<7>, con el commit entero en su etiqueta de revisión
+push_revision() {
+  tar -cT /dev/null | docker import --change "LABEL org.opencontainers.image.revision=$2" - "${REPO_NAME}:$1" > /dev/null \
+    && docker push "${REPO_NAME}:$1" > /dev/null
+  docker image rm -f "${REPO_NAME}:$1" > /dev/null 2>&1
+}
+push_revision "sha-${real_commit:0:7}" "${real_commit}"
+step image "${real_commit}" IMAGE_REPO="${REPO_NAME}"
+[[ ${rc} -eq 0 && $(< "${WORK}/output") == "digest=$(digest_of "${REPO_NAME}:sha-${real_commit:0:7}")" ]] && ok "image: el digest de la imagen de ese commit" \
+  || bad "image: salida ${rc}, «$(< "${WORK}/output")»: ${out}"
+push_revision "sha-${MAIN_COMMIT:0:7}" "${NEXT_COMMIT}"
+step image "${MAIN_COMMIT}" IMAGE_REPO="${REPO_NAME}"
+[[ ${rc} -ne 0 && ${out} == *"construido desde"* && ! -s ${WORK}/output ]] && ok "image: falla si la imagen dice venir de otro commit" || bad "image de otro commit: salida ${rc}: ${out}"
+step image "${SIDE_COMMIT}" IMAGE_REPO="${REPO_NAME}"
+[[ ${rc} -ne 0 && ${out} == *"no existe"* && ! -s ${WORK}/output ]] && ok "image: falla si ese commit no tiene imagen" || bad "image sin publicar: salida ${rc}: ${out}"
+
+# Un `gh` que contesta lo que diga GH_RUNS, con la forma de `gh run list --json status,conclusion,url`
+mkdir -p "${WORK}/bin"
+# shellcheck disable=SC2016  # Lo expande el sustituto al ejecutarse
+printf '#!/bin/sh\n[ "$1 $2" = "run list" ] || exit 9\nprintf "%%s\\n" "${GH_RUNS}"\n' > "${WORK}/bin/gh"
+chmod +x "${WORK}/bin/gh"
+ci_case() {
+  step ci "${real_commit}" PATH="${WORK}/bin:${PATH}" REPO=example/repo GH_RUNS="$1"
+}
+ci_case '[{"status":"completed","conclusion":"failure","url":"u2"},{"status":"completed","conclusion":"success","url":"u1"}]'
+[[ ${rc} -eq 0 ]] && ok "ci: basta con que una ejecución de ese commit pasara entera" || bad "ci en verde: salida ${rc}: ${out}"
+ci_case '[{"status":"in_progress","conclusion":"","url":"u1"}]'
+[[ ${rc} -ne 0 && ${out} == *"sigue en curso"* ]] && ok "ci: falla si sigue en curso" || bad "ci en curso: salida ${rc}: ${out}"
+ci_case '[{"status":"completed","conclusion":"failure","url":"u1"}]'
+[[ ${rc} -ne 0 && ${out} == *"no pasó"*"failure (u1)"* ]] && ok "ci: falla si no pasó, y dice cuál fue" || bad "ci en rojo: salida ${rc}: ${out}"
+ci_case '[]'
+[[ ${rc} -ne 0 && ${out} == *"no hay ninguna ejecución"* ]] && ok "ci: falla si nunca corrió en ese commit" || bad "ci sin ejecuciones: salida ${rc}: ${out}"
 
 finish

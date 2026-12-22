@@ -95,7 +95,8 @@ resolve_image() {
 }
 
 resolve_hash() {
-  local commit=${COMMIT:?} dir
+  local commit=${COMMIT:?}
+  # Sin `local`: el trap de EXIT corre cuando la función ya terminó, y con `set -u` una variable local haría fallar el script
   dir=$(mktemp -d)
   trap 'rm -rf -- "${dir}"' EXIT
   git archive "${commit}" deploy | tar -x -C "${dir}"

@@ -444,6 +444,7 @@ dep first-good staging 1.0.1 "${DIGEST[g1]}"
 check_begin "staging: la conexión se corta a medias (HUP al grupo y la tubería de la salida cerrada)"
 # El lector de la salida se va tras la primera línea; después llega un HUP a todo el grupo, con el cambio en marcha
 rm -f "${W}/out/hup.rc"
+# shellcheck disable=SC2016  # Lo expande el bash de dentro, con sus argumentos
 setsid bash -c 'trap "" HUP; bash "$1" staging deploy 1.0.6 "$2" "$3" 2>&1 | { read -r _; }; echo "${PIPESTATUS[0]}" > "$4"' _ "${RUNNER}" "${DIGEST[slow]}" "${HASH}" "${W}/out/hup.rc" > /dev/null 2>&1 &
 hup_pid=$!
 bg_pids+=("${hup_pid}")
