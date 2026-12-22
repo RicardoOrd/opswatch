@@ -1,0 +1,17 @@
+# Prueba de restauración de la última copia diaria en una base desechable (OW-058).
+[Unit]
+Description=Prueba de restauración de la última copia de OpsWatch (%i)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/opswatch/bin/restore-check.sh %i
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full

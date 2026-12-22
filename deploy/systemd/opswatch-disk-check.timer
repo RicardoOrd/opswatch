@@ -1,0 +1,11 @@
+# Comprobación de disco cada hora.
+[Unit]
+Description=Comprobación horaria del disco de OpsWatch
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

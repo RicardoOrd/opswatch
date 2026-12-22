@@ -1,0 +1,18 @@
+# Copia de seguridad cifrada de un entorno (OW-058). Solo se activa el timer de prod (docs/devops/docker.md#copias-de-seguridad).
+[Unit]
+Description=Copia de seguridad cifrada de OpsWatch (%i)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/opswatch/bin/backup.sh %i daily
+# Un volcado grande y una subida lenta no son un fallo; uno colgado sí
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
