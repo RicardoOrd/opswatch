@@ -6,30 +6,37 @@
 # Copia a /opt/opswatch lo que el servidor ejecuta:
 #
 #   bin/                    los scripts de deploy/bin
-#   caddy/                  compose.yml, Caddyfile y caddy.env
+#   caddy/                  opswatch.caddy, la plantilla de los dos sitios (la instala caddy-site.sh en el Caddy del servidor)
+#   tools/                  para age y rclone (install-tools.sh): install.sh no lo toca ni lo poda
 #   staging/, prod/         compose.yml y opswatch.env del entorno
 #   ssh/                    sudoers y authorized_keys.example del usuario de CI (activarlos es del alta del servidor)
 #   systemd/                las unidades, si deploy/ las trae
 #   deploy.sha256           el hash de deploy/ (bin/deploy-hash.sh) del que salió todo lo anterior
 #
-# y crea con sus permisos los directorios del contrato: /etc/opswatch/<entorno>/secrets (0700, root) y
-# /var/backups/opswatch/<entorno> (0700, root). No instala paquetes, no abre puertos ni crea usuarios: eso es el alta del
-# servidor (runbook). Tampoco genera secretos (gen-secrets.sh) ni toca los ficheros de estado que escribe el despliegue
+# y crea con sus permisos los directorios del contrato: /etc/opswatch/<entorno>/secrets (0700, root), /etc/opswatch/caddy (0710, root
+# y grupo caddy: Caddy atraviesa hasta la clave de staging sin poder listarlo) y /var/backups/opswatch/<entorno> (0700, root). No
+# instala paquetes, no abre puertos ni crea usuarios: eso es el alta del servidor (runbook). Comprueba que están los programas que
+# necesitan los scripts (jq, curl, unzip, iptables, Caddy 2.8 o superior y su grupo `caddy`) y se niega si falta alguno. Tampoco genera secretos (gen-secrets.sh) ni toca los ficheros de estado que escribe el despliegue
 # (deploy.sh): image.env, previous.env y deploying.env.
 # Si cambió alguna unidad de systemd, recarga systemd (solo en una instalación de verdad), pero no activa ninguna: el
-# firewall de salida lo activa una persona antes de levantar los entornos (mensaje final).
+# firewall de salida y los vigilantes los activa una persona (mensaje final). Un servidor que ya tuviera activado el firewall con la
+# versión anterior de la unidad (requisito de Docker, enlace en docker.service.requires/) lo recibe con el enlace nuevo
+# (docker.service.wants/): si no, un fallo del firewall seguiría impidiendo que arrancara Docker. Nunca reinicia ni para nada.
 #
 # Una persona la ejecuta; el pipeline de despliegue no puede: solo compara su hash con deploy.sha256 y se detiene si no
 # coincide.
 #
-# Variables, para las pruebas: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_ETC (/etc/opswatch) y OPSWATCH_BACKUPS
-# (/var/backups/opswatch).
+# Variables, para las pruebas: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_ETC (/etc/opswatch), OPSWATCH_BACKUPS
+# (/var/backups/opswatch), OPSWATCH_CADDY_GROUP (caddy) y OPSWATCH_SYSTEMD_DIR (/etc/systemd/system, donde está el enlace del firewall;
+# con ella se hace la migración del enlace aunque haya OPSWATCH_PREFIX).
 set -euo pipefail
 
 source_dir=$(cd "$(dirname "$0")/.." && pwd)
 prefix=${OPSWATCH_PREFIX:-/opt/opswatch}
 etc=${OPSWATCH_ETC:-/etc/opswatch}
 backups=${OPSWATCH_BACKUPS:-/var/backups/opswatch}
+caddy_group=${OPSWATCH_CADDY_GROUP:-caddy}
+systemd_dir=${OPSWATCH_SYSTEMD_DIR:-/etc/systemd/system}
 environments=(staging prod)
 
 # Requisitos: se listan todos los que faltan antes de parar
@@ -37,7 +44,7 @@ missing=()
 if [[ $(id -u) -ne 0 ]]; then
   missing+=("ejecutarlo como root")
 fi
-for tool in openssl flock sha256sum install find sort cmp; do
+for tool in openssl flock sha256sum install find sort cmp jq curl unzip iptables; do
   command -v "${tool}" > /dev/null || missing+=("el comando ${tool}")
 done
 if ! command -v docker > /dev/null; then
@@ -58,13 +65,24 @@ else
     missing+=("Docker Compose 2.20 o superior (hay ${compose})")
   fi
 fi
+# El Caddy del servidor (lo instala el alta: paquete oficial, con su usuario y su unidad). Ya no hay un contenedor de Caddy de OpsWatch
+if ! command -v caddy > /dev/null; then
+  missing+=("Caddy (el del servidor: caddy-site.sh instala los sitios de OpsWatch en él)")
+else
+  caddy_version=$(caddy version 2> /dev/null | cut -d' ' -f1)
+  caddy_version=${caddy_version#v}
+  if [[ -z ${caddy_version} ]] || [[ $(printf '%s\n2.8.0\n' "${caddy_version}" | sort -V | head -n 1) != 2.8.0 ]]; then
+    missing+=("Caddy 2.8 o superior (hay ${caddy_version:-una versión que no se reconoce})")
+  fi
+fi
+getent group "${caddy_group}" > /dev/null || missing+=("el grupo ${caddy_group} (lo crea el paquete de Caddy: la clave de staging es suya)")
 if ((${#missing[@]} > 0)); then
   echo "Error: falta" >&2
   printf '  - %s\n' "${missing[@]}" >&2
   exit 1
 fi
 
-for file in compose.yml caddy/compose.yml caddy/Caddyfile env/caddy.env bin/deploy-hash.sh ssh/sudoers ssh/authorized_keys.example; do
+for file in compose.yml caddy/opswatch.caddy bin/deploy-hash.sh bin/supervise.sh bin/caddy-site.sh ssh/sudoers ssh/authorized_keys.example; do
   [[ -f ${source_dir}/${file} ]] || {
     echo "Error: no es un deploy/ completo, falta ${source_dir}/${file}" >&2
     exit 1
@@ -105,16 +123,19 @@ prune() {
   done < <(find "${dir}" -type f -print0)
 }
 
-for dir in "${prefix}" "${prefix}/bin" "${prefix}/caddy" "${etc}"; do
+# ${prefix}/tools es de install-tools.sh (age y rclone): aquí solo se crea, y nada lo poda
+for dir in "${prefix}" "${prefix}/bin" "${prefix}/caddy" "${prefix}/tools"; do
   install -d -m 0755 -o 0 -g 0 "${dir}"
 done
+# 0711: quien no es root atraviesa /etc/opswatch hasta la clave de Caddy sin poder listarlo
+install -d -m 0711 -o 0 -g 0 "${etc}"
 for environment in "${environments[@]}"; do
   install -d -m 0755 -o 0 -g 0 "${prefix}/${environment}"
   install -d -m 0750 -o 0 -g 0 "${etc}/${environment}"
   install -d -m 0700 -o 0 -g 0 "${etc}/${environment}/secrets"
   install -d -m 0700 -o 0 -g 0 "${backups}/${environment}"
 done
-install -d -m 0700 -o 0 -g 0 "${etc}/caddy"
+install -d -m 0710 -o 0 -g "${caddy_group}" "${etc}/caddy"
 install -d -m 0700 -o 0 -g 0 "${backups}"
 
 keep=""
@@ -125,10 +146,8 @@ for script in "${source_dir}"/bin/*; do
 done
 prune "${prefix}/bin" "${keep}"
 
-put 644 "${source_dir}/caddy/compose.yml" "${prefix}/caddy/compose.yml"
-put 644 "${source_dir}/caddy/Caddyfile" "${prefix}/caddy/Caddyfile"
-put 644 "${source_dir}/env/caddy.env" "${prefix}/caddy/caddy.env"
-prune "${prefix}/caddy" "${prefix}/caddy/compose.yml"$'\n'"${prefix}/caddy/Caddyfile"$'\n'"${prefix}/caddy/caddy.env"
+put 644 "${source_dir}/caddy/opswatch.caddy" "${prefix}/caddy/opswatch.caddy"
+prune "${prefix}/caddy" "${prefix}/caddy/opswatch.caddy"
 
 for environment in "${environments[@]}"; do
   put 644 "${source_dir}/compose.yml" "${prefix}/${environment}/compose.yml"
@@ -165,6 +184,23 @@ if [[ -d ${source_dir}/systemd ]]; then
   fi
 fi
 
+# El firewall de salida ya no es requisito de Docker. Quien lo activó con la unidad anterior tiene su enlace en
+# docker.service.requires/: se cambia por uno de docker.service.wants/ al mismo fichero, sin reiniciar nada (el efecto es el de la
+# próxima vez que arranque Docker). Con la unidad nueva, el enlace viejo haría que un fallo del firewall impidiera arrancar Docker
+legacy_link=${systemd_dir}/docker.service.requires/opswatch-egress-firewall.service
+if [[ -L ${legacy_link} ]] && [[ -z ${OPSWATCH_PREFIX:-} || -n ${OPSWATCH_SYSTEMD_DIR:-} ]]; then
+  unit_target=$(readlink "${legacy_link}")
+  install -d -m 0755 "${systemd_dir}/docker.service.wants"
+  ln -sfn "${unit_target}" "${systemd_dir}/docker.service.wants/opswatch-egress-firewall.service"
+  rm -f -- "${legacy_link}"
+  rmdir --ignore-fail-on-non-empty "${systemd_dir}/docker.service.requires" 2> /dev/null || true
+  echo "Firewall de salida: el enlace de docker.service.requires/ pasa a docker.service.wants/ (ya no impide arrancar Docker)"
+  changed=1
+  if [[ -z ${OPSWATCH_PREFIX:-} ]] && [[ -d /run/systemd/system ]] && command -v systemctl > /dev/null; then
+    systemctl daemon-reload
+  fi
+fi
+
 # El hash va al final: si algo de arriba falló, deploy.sha256 sigue describiendo la instalación anterior
 hash=$("${source_dir}/bin/deploy-hash.sh" "${source_dir}")
 if [[ ! -f ${prefix}/deploy.sha256 ]] || [[ $(< "${prefix}/deploy.sha256") != "${hash}" ]]; then
@@ -181,5 +217,8 @@ else
 fi
 echo "Siguiente:"
 echo "  - systemctl enable --now ${prefix}/systemd/opswatch-egress-firewall.service, el firewall de salida: antes de levantar"
-echo "    ningún entorno, o un contenedor arrancaría sin él (la unidad lo aplica también tras cada reinicio de Docker)"
+echo "    ningún entorno (la unidad lo aplica también cada vez que arranca Docker, y si falla, Docker arranca igual)"
+echo "  - ${prefix}/bin/install-tools.sh, para age y rclone en ${prefix}/tools (nunca en /usr/local/bin)"
 echo "  - gen-secrets.sh <staging|prod> para los secretos, y la contraseña del SMTP a mano"
+echo "  - ${prefix}/bin/caddy-site.sh install, los dos sitios en el Caddy del servidor (valida la configuración entera antes)"
+echo "  - systemctl enable --now ${prefix}/systemd/opswatch-supervise@<staging|prod>.timer, quien levanta los contenedores"

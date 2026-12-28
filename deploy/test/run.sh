@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Prueba el paquete de despliegue en un Linux limpio con Docker (runner de GitHub o un contenedor con su propio Docker):
 # instala deploy/ con install.sh, genera los secretos con gen-secrets.sh y levanta staging y producción a la vez detrás
-# de Caddy (certificado interno) con un SMTP de prueba con STARTTLS y autenticación. Después ejecuta los
-# deploy/test/checks/*.sh.
+# de un Caddy instalado en el sistema (como el del servidor: binario 2.11.4 oficial, usuario `caddy`, unidad de systemd y un Caddyfile
+# propio con otro sitio, el vecino; certificado interno), al que caddy-site.sh añade los dos sitios de OpsWatch, con un SMTP de prueba
+# con STARTTLS y autenticación. Después ejecuta los deploy/test/checks/*.sh.
 #
-#   OPSWATCH_IMAGE=opswatch:ci bash deploy/test/run.sh [up|checks|down|all] [--keep]
+#   OPSWATCH_IMAGE=opswatch:ci bash deploy/test/run.sh [up|checks|down|all] [--keep] [check…]
 #
 # La imagen de la aplicación llega ya construida (OPSWATCH_IMAGE): construirla es un paso aparte del workflow, con su
 # caché. Sin argumentos hace todo: `up`, `checks` y, siempre, `down`. Por partes, para depurar: `up` y `checks`
@@ -20,25 +21,39 @@
 # `up` levanta además un registro de imágenes (registry:3 en 127.0.0.1:15000, TEST_REGISTRY): las imágenes de prueba de los
 # checks que despliegan tienen en él su digest.
 #
-# Necesita root, Docker con Compose, openssl, curl, jq, flock, iptables, python3, ip y los puertos 80 y 443 libres. El check
+# Con nombres de check detrás (`run.sh checks supervise neighbour`), corre solo esos: sirve para depurar.
+#
+# Necesita root, Docker con Compose, systemd, openssl, curl, jq, flock, iptables, python3, ip, unzip y los puertos 80 y 443 libres. El check
 # del smoke (checks/smoke.sh) necesita además Node (el de e2e/.node-version, con `npm ci` hecho en e2e/, y accesible para root)
-# y Google Chrome. Al empezar se niega a seguir si ya hay proyectos de Compose con los nombres de los entornos o las reglas
-# del firewall de salida: no pisa una instalación de verdad.
+# y un navegador (Google Chrome, o el Chromium de Playwright con SMOKE_BROWSER=chromium). Al empezar se niega a seguir si ya hay
+# proyectos de Compose con los nombres de los entornos, las reglas del firewall de salida, un Caddy o un usuario `caddy`: no pisa
+# una instalación de verdad. Lo instalado fuera de Docker (Caddy y su usuario) lo quita `down`; el resto de la instalación vive en
+# `$SANDBOX` (/var/lib/opswatch-deploy-test), no en /tmp: la unidad de Caddy trae PrivateTmp y no vería la clave de staging.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TESTDIR=${ROOT}/deploy/test
 STATE=${DEPLOY_TEST_STATE:-/tmp/opswatch-deploy-test}
-PROJECTS=(opswatch-prod opswatch-staging opswatch-caddy opswatch-test)
+PROJECTS=(opswatch-prod opswatch-staging opswatch-test)
+# Fuera de /tmp (la unidad de Caddy, como la del paquete oficial, usa PrivateTmp): ahí viven la instalación de prueba y la clave de staging
+SANDBOX=${DEPLOY_TEST_SANDBOX:-/var/lib/opswatch-deploy-test}
 
 mode=all
 keep=0
+only=()
 for arg in "$@"; do
   case ${arg} in
     up | checks | down | all) mode=${arg} ;;
     --keep) keep=1 ;;
+    [a-z]*)
+      [[ -f ${TESTDIR}/checks/${arg}.sh ]] || {
+        echo "No existe el check ${arg}" >&2
+        exit 2
+      }
+      only+=("${arg}")
+      ;;
     *)
-      echo "Uso: $0 [up|checks|down|all] [--keep]" >&2
+      echo "Uso: $0 [up|checks|down|all] [--keep] [check…]" >&2
       exit 2
       ;;
   esac
@@ -67,7 +82,6 @@ down() {
     # Mailpit y el registro comparten proyecto (opswatch-test): sin --remove-orphans, cada uno quita solo lo suyo
     dc_registry down -v > /dev/null 2>&1
     dc_mailpit down -v > /dev/null 2>&1
-    dc_caddy down -v --remove-orphans > /dev/null 2>&1
     dc prod down -v --remove-orphans > /dev/null 2>&1
     dc staging down -v --remove-orphans > /dev/null 2>&1
   fi
@@ -88,8 +102,19 @@ down() {
   # final, con los contenedores ya fuera
   if ((had_state)); then
     bash "${ROOT}/deploy/bin/egress-firewall.sh" remove > /dev/null 2>&1
+    # La unidad del firewall y los vigilantes que un check pudo dejar, y el Caddy de la prueba (install-caddy.sh solo quita lo que
+    # puso esta prueba)
+    systemctl stop 'opswatch-supervise@*.timer' 'opswatch-supervise@*.service' opswatch-egress-firewall.service > /dev/null 2>&1
+    rm -f /run/systemd/system/opswatch-*.service /run/systemd/system/opswatch-*.timer
+    rm -rf /run/systemd/system/opswatch-egress-firewall.service.d
+    systemctl daemon-reload > /dev/null 2>&1
+    bash "${TESTDIR}/install-caddy.sh" remove > /dev/null 2>&1
+    # Solo lo que esta prueba creó: la instalación y los secretos de /var/lib/opswatch-deploy-test (no se borra una ruta que otra
+    # persona haya elegido con DEPLOY_TEST_SANDBOX sin que sea un directorio propio de la prueba)
+    if [[ -f ${SANDBOX}/.deploy-test-sandbox ]]; then
+      rm -rf "${SANDBOX}"
+    fi
   fi
-  # Las dos redes edge las crean los entornos, pero Caddy y Mailpit las usan: si algo las dejó, se quitan
   rm -rf "${STATE}"
   return 0
 }
@@ -99,7 +124,7 @@ down() {
 check_requirements() {
   local missing=() tool
   [[ $(id -u) -eq 0 ]] || missing+=("root")
-  for tool in docker openssl curl jq flock sha256sum iptables iptables-restore python3 ip; do
+  for tool in docker openssl curl jq flock sha256sum iptables iptables-restore python3 ip unzip systemctl useradd; do
     command -v "${tool}" > /dev/null || missing+=("${tool}")
   done
   docker compose version > /dev/null 2>&1 || missing+=("docker compose")
@@ -118,6 +143,8 @@ check_requirements() {
   if iptables -w -n -L OPSWATCH-FORWARD > /dev/null 2>&1 || iptables -w -n -L OPSWATCH-INPUT > /dev/null 2>&1; then
     die "ya están las reglas del firewall de salida: esto no es un servidor de pruebas"
   fi
+  [[ -d /run/systemd/system ]] || die "este equipo no corre systemd: Caddy y las unidades de la prueba lo necesitan"
+  [[ ! -e ${SANDBOX} ]] || die "ya existe ${SANDBOX}: ejecuta \`$0 down\` antes"
   local port
   for port in 80 443; do
     if (exec 3<> "/dev/tcp/127.0.0.1/${port}") 2> /dev/null; then
@@ -131,15 +158,14 @@ pull_images() {
   local image
   while read -r image; do
     docker image inspect "${image}" > /dev/null 2>&1 || docker pull -q "${image}" > /dev/null
-  done < <(grep -hoE '^[[:space:]]+image: [^$ ]+' "${ROOT}/deploy/compose.yml" "${ROOT}/deploy/caddy/compose.yml" \
+  done < <(grep -hoE '^[[:space:]]+image: [^$ ]+' "${ROOT}/deploy/compose.yml" \
     "${TESTDIR}/mailpit/compose.yml" "${TESTDIR}/registry/compose.yml" | awk '{print $2}')
 }
 
 # Los dos entornos se instalan igual que en un servidor, solo que bajo un directorio de pruebas
 prepare() {
   mkdir -p "${STATE}/out"
-  local sandbox=${STATE}/sandbox
-  export OPSWATCH_PREFIX=${sandbox}/opt/opswatch OPSWATCH_ETC=${sandbox}/etc/opswatch OPSWATCH_BACKUPS=${sandbox}/backups
+  export OPSWATCH_PREFIX=${PREFIX} OPSWATCH_ETC=${ETC} OPSWATCH_BACKUPS=${SANDBOX}/backups
 
   log "install.sh"
   bash "${ROOT}/deploy/bin/install.sh" > "${STATE}/out/install.log" 2>&1 || {
@@ -165,6 +191,8 @@ prepare() {
       || die "gen-secrets.sh ${environment} no generó la clave JWT"
     printf 'OPSWATCH_IMAGE=%s\n' "${OPSWATCH_IMAGE}" > "${OPSWATCH_PREFIX}/${environment}/image.env"
   done
+  # La clave de staging la lee Caddy, que corre como el usuario `caddy`: los directorios hasta ella se atraviesan
+  chmod 0755 "${SANDBOX}" "${SANDBOX}/opt" "${SANDBOX}/etc"
 
   # Certificado del SMTP de pruebas (STARTTLS)
   mkdir -p "${STATE}/certs"
@@ -181,12 +209,6 @@ SPRING_MAIL_HOST=mailpit
 SPRING_MAIL_PORT=1025
 EOF
   done
-  cat > "${STATE}/caddy.test.env" <<EOF
-DEPLOY_PROD_DOMAIN=${PROD_HOST}
-DEPLOY_STAGING_DOMAIN=${STAGING_HOST}
-CADDY_GLOBAL_OPTIONS=local_certs
-CADDY_STAGING_KEY_FILE=${OPSWATCH_ETC}/caddy/staging-key
-EOF
   cat > "${STATE}/mailpit.test.env" <<EOF
 TEST_SMTP_PASSWORD=${TEST_SMTP_PASSWORD}
 TEST_CERTS_DIR=${STATE}/certs
@@ -197,22 +219,32 @@ up() {
   PROD_HOST=prod.opswatch.test
   STAGING_HOST=staging.opswatch.test
   TEST_SMTP_PASSWORD=$(openssl rand -hex 12)
-  PREFIX=${STATE}/sandbox/opt/opswatch
+  PREFIX=${SANDBOX}/opt/opswatch
   PREFIX_BIN=${PREFIX}/bin
-  ETC=${STATE}/sandbox/etc/opswatch
+  ETC=${SANDBOX}/etc/opswatch
+  CADDY_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
 
-  mkdir -p "${STATE}"
+  mkdir -p "${STATE}/out" "${SANDBOX}"
+  # Lo que `down` puede borrar de $SANDBOX: solo un directorio que ha creado esta prueba
+  : > "${SANDBOX}/.deploy-test-sandbox"
+  chmod 0755 "${SANDBOX}"
   # Si algo de aquí falla, `all` y el trap de abajo lo recogen. Lo escrito en env.sh es lo que ve cada check
   {
     printf 'export ROOT=%q TESTDIR=%q STATE=%q\n' "${ROOT}" "${TESTDIR}" "${STATE}"
     printf 'export PREFIX=%q ETC=%q OPSWATCH_IMAGE=%q\n' "${PREFIX}" "${ETC}" "${OPSWATCH_IMAGE}"
-    printf 'export OPSWATCH_PREFIX=%q OPSWATCH_ETC=%q OPSWATCH_BACKUPS=%q\n' "${PREFIX}" "${ETC}" "${STATE}/sandbox/backups"
+    printf 'export OPSWATCH_PREFIX=%q OPSWATCH_ETC=%q OPSWATCH_BACKUPS=%q SANDBOX=%q\n' "${PREFIX}" "${ETC}" "${SANDBOX}/backups" "${SANDBOX}"
     printf 'export PROD_HOST=%q STAGING_HOST=%q\n' "${PROD_HOST}" "${STAGING_HOST}"
     printf 'export CADDY_CA=%q MAILPIT_API=%q\n' "${STATE}/caddy-root.crt" "http://127.0.0.1:18025/api/v1"
     # El registro de las pruebas: donde las imágenes de los checks tienen digest
     printf 'export TEST_REGISTRY=%q\n' "127.0.0.1:15000"
   } > "${STATE}/env.sh"
 
+  # El Caddy del «servidor»: antes que install.sh, que lo exige, y que gen-secrets.sh, que necesita el grupo caddy
+  log "Caddy del sistema"
+  bash "${TESTDIR}/install-caddy.sh" install > "${STATE}/out/install-caddy.log" 2>&1 || {
+    cat "${STATE}/out/install-caddy.log"
+    die "no se pudo instalar Caddy"
+  }
   pull_images &
   local pull_pid=$!
   prepare
@@ -247,16 +279,11 @@ up() {
     die "un entorno no quedó listo"
   fi
 
-  log "Caddy, SMTP y registro de prueba"
+  log "SMTP y registro de prueba"
   (dc_mailpit up -d --wait --wait-timeout 60 > "${STATE}/out/up-mailpit.log" 2>&1) &
   local mail_pid=$!
   (dc_registry up -d --wait --wait-timeout 60 > "${STATE}/out/up-registry.log" 2>&1) &
   local registry_pid=$!
-  dc_caddy up -d --wait --wait-timeout 60 > "${STATE}/out/up-caddy.log" 2>&1 || {
-    cat "${STATE}/out/up-caddy.log"
-    dc_caddy logs --no-color --tail 40 2>&1
-    die "Caddy no arrancó"
-  }
   wait "${mail_pid}" || {
     cat "${STATE}/out/up-mailpit.log"
     die "Mailpit no arrancó"
@@ -265,16 +292,22 @@ up() {
     cat "${STATE}/out/up-registry.log"
     die "el registro de pruebas no arrancó"
   }
+  # Los dos sitios de OpsWatch en el Caddy del servidor, con el script que los instala en producción
+  log "Sitios de OpsWatch en Caddy (caddy-site.sh)"
+  OPSWATCH_PROD_DOMAIN=${PROD_HOST} OPSWATCH_STAGING_DOMAIN=${STAGING_HOST} bash "${PREFIX_BIN}/caddy-site.sh" install \
+    > "${STATE}/out/caddy-site.log" 2>&1 || {
+    cat "${STATE}/out/caddy-site.log"
+    die "caddy-site.sh install falló"
+  }
   # La CA interna de Caddy: con ella los checks verifican el certificado en vez de ignorarlo
-  wait_for 30 docker cp "$(container_of caddy caddy)":/data/caddy/pki/authorities/local/root.crt "${STATE}/caddy-root.crt" \
-    || die "Caddy no creó su CA interna"
+  wait_for 30 cp "${CADDY_ROOT}" "${STATE}/caddy-root.crt" || die "Caddy no creó su CA interna"
   for environment in prod staging; do
     # shellcheck disable=SC2154  # CADDY_CA lo define env.sh
     wait_for 30 curl -fsS --cacert "${CADDY_CA}" --resolve "$(host_of "${environment}"):443:127.0.0.1" \
       "https://$(host_of "${environment}")/actuator/health/readiness" \
       || die "${environment} no responde su readiness a través de Caddy"
   done
-  log "Listo: dos entornos detrás de Caddy"
+  log "Listo: dos entornos detrás del Caddy del sistema"
 }
 
 # ---------------------------------------------------------------- checks
@@ -297,6 +330,10 @@ checks() {
   local file name parallel=() alone=() pids=()
   for file in "${TESTDIR}"/checks/*.sh; do
     [[ -e ${file} ]] || continue
+    # Con nombres en la línea de órdenes, solo esos
+    if ((${#only[@]} > 0)) && [[ " ${only[*]} " != *" $(basename "${file}" .sh) "* ]]; then
+      continue
+    fi
     if is_alone "${file}"; then
       alone+=("${file}")
     else
@@ -353,7 +390,8 @@ save_logs() {
   for environment in prod staging; do
     dc "${environment}" logs --no-color > "${STATE}/out/logs/${environment}.log" 2>&1
   done
-  dc_caddy logs --no-color > "${STATE}/out/logs/caddy.log" 2>&1
+  journalctl -u caddy --no-pager > "${STATE}/out/logs/caddy.log" 2>&1
+  journalctl -t opswatch-supervise --no-pager > "${STATE}/out/logs/supervise.log" 2>&1
   dc_mailpit logs --no-color > "${STATE}/out/logs/mailpit.log" 2>&1
   dc_registry logs --no-color > "${STATE}/out/logs/registry.log" 2>&1
   echo "Logs de los servicios en ${STATE}/out/logs"

@@ -12,16 +12,23 @@
 #   10  petición no válida (también una versión -SNAPSHOT en prod)
 #   11  el deploy/ instalado en el servidor no es el del tag; no cambió nada
 #   12  falló la copia previa (solo prod; se omite si no hay datos que copiar); no cambió nada
-#   13  falló otra comprobación previa (firewall, imagen que no se descarga, candado, rollback sin versión anterior, Docker);
-#       no cambió nada
+#   13  falló otra comprobación previa (firewall, imagen que no se descarga, candado, rollback sin versión anterior, Docker) o el
+#       entorno está parado a propósito (supervise.sh stop: /etc/opswatch/<entorno>/stopped); no cambió nada
 #   20  la versión pedida no quedó lista (o no es la que se pidió) y ya se volvió a la que había
 #   21  no quedó lista y no hay a qué volver, o la anterior no volvió: el entorno puede estar caído, hace falta una persona
 #       (sin a qué volver, image.env se quita para que nadie tome por buena la versión que no arrancó)
 #
 # `deploy`: valida, toma el candado, compara el hash con deploy.sha256 (11), baja el digest si no está en local (13), aplica y
-# comprueba el firewall de salida (13), hace la copia previa en prod (12) y cambia: escribe image.env, `docker compose up -d
+# comprueba el firewall de salida (13), hace la copia previa en prod (12; si PostgreSQL está parado, antes lo levanta: ya no lo hace
+# Docker, ver más abajo) y cambia: escribe image.env, `docker compose up -d
 # --wait` y comprueba dentro del contenedor que corre ese digest, que la readiness responde y que /actuator/info publica la
 # versión pedida. Si algo falla, restaura el image.env de antes, vuelve a levantar y sale con 20 (o 21).
+#
+# Servidor compartido (OW-063): los contenedores llevan `restart: "no"` y los arranca supervise.sh después de comprobar el firewall;
+# este script los arranca con `docker compose up`, que lo hace en el momento y con el firewall comprobado justo antes. Con el
+# entorno parado a propósito, `deploy` y `rollback` salen con 13 sin tocar nada. Tras un despliegue bueno borra las imágenes de
+# OpsWatch que ya no son la actual ni la anterior de ningún entorno (solo de `OPSWATCH_IMAGE_REPO`, nunca con -f ni con prune: una
+# imagen en uso no se borra), y un fallo al borrar no hace fallar el despliegue.
 #
 # Estado, en /opt/opswatch/<entorno>/ (install.sh lo conserva):
 #   image.env      OPSWATCH_IMAGE=<repositorio>@<digest> y OPSWATCH_VERSION=<versión> (esta puede faltar en una instalación a
@@ -81,10 +88,12 @@ work_env=""
 action=""
 request_note=""
 compose_args=()
+compose_args_no_image=()
 GOOD_IMAGE=""
 GOOD_VERSION=""
 GOOD_SOURCE=none
 NO_DATA_REASON=""
+new_image_ref=""
 
 # ------------------------------------------------------------------ mensajes
 
@@ -225,6 +234,11 @@ set_compose_args() {
   [[ -z ${OPSWATCH_EXTRA_COMPOSE_FILE:-} ]] || compose_args+=(-f "${OPSWATCH_EXTRA_COMPOSE_FILE}")
   compose_args+=(--env-file "${env_dir}/opswatch.env" --env-file "${image_env}")
   [[ -z ${OPSWATCH_EXTRA_ENV_FILE:-} ]] || compose_args+=(--env-file "${OPSWATCH_EXTRA_ENV_FILE}")
+  # Sin image.env: para levantar solo la base antes de que haya una imagen buena (la imagen va entonces por el entorno)
+  compose_args_no_image=(-f "${env_dir}/compose.yml")
+  [[ -z ${OPSWATCH_EXTRA_COMPOSE_FILE:-} ]] || compose_args_no_image+=(-f "${OPSWATCH_EXTRA_COMPOSE_FILE}")
+  compose_args_no_image+=(--env-file "${env_dir}/opswatch.env")
+  [[ -z ${OPSWATCH_EXTRA_ENV_FILE:-} ]] || compose_args_no_image+=(--env-file "${OPSWATCH_EXTRA_ENV_FILE}")
 }
 
 # Las consultas a Docker, con un tope: con el demonio colgado, un `docker ps` sin límite dejaría este proceso con el candado, quizá
@@ -235,7 +249,24 @@ dk() {
 
 # Levanta el entorno con lo que diga image.env y espera a que esté sano
 compose_up() {
+  # Un `supervise.sh stop` que llega a mitad de un despliegue gana: no se levanta nada con la marca puesta
+  if is_stopped; then
+    detail "el entorno se paró a propósito mientras se desplegaba: no se levanta"
+    return 1
+  fi
   run timeout $((wait_timeout + 120)) docker compose "${compose_args[@]}" up -d --wait --wait-timeout "${wait_timeout}"
+}
+
+# ¿Está el entorno parado a propósito (supervise.sh stop)?
+is_stopped() {
+  [[ -e ${BACKUP_ETC}/${ENVIRONMENT}/stopped ]]
+}
+
+# El entorno está parado a propósito: no cambia nada
+refuse_if_stopped() {
+  if is_stopped; then
+    abort 13 "${ENVIRONMENT} está parado a propósito (supervise.sh stop): supervise.sh start ${ENVIRONMENT} lo reactiva. No cambió nada"
+  fi
 }
 
 # El contenedor de la aplicación, en marcha o no (vacío si no hay)
@@ -323,6 +354,7 @@ preflight() {
   dk info > /dev/null 2>&1 || abort 13 "Docker no responde"
   dk compose version > /dev/null 2>&1 || abort 13 "falta el plugin Docker Compose"
   [[ -f ${env_dir}/compose.yml && -f ${env_dir}/opswatch.env ]] || abort 13 "${env_dir} no tiene compose.yml y opswatch.env (¿se ejecutó install.sh?)"
+  refuse_if_stopped
 }
 
 take_deploy_lock() {
@@ -330,6 +362,8 @@ take_deploy_lock() {
   if ! flock -w "${lock_wait}" 8; then
     abort 13 "otro despliegue o una restauración de ${ENVIRONMENT} sigue en curso"
   fi
+  # Un `stop` pudo llegar mientras esperaba el candado
+  refuse_if_stopped
 }
 
 # Baja la imagen si no está ya en el servidor
@@ -342,6 +376,44 @@ ensure_image() {
 firewall() {
   run "${BACKUP_PREFIX}/bin/egress-firewall.sh" apply || return 1
   run "${BACKUP_PREFIX}/bin/egress-firewall.sh" check
+}
+
+# La base de producción, en marcha antes de la copia previa. Con `restart: "no"`, tras un reinicio de Docker o del servidor la base no
+# sube sola hasta que pasa el vigilante (hasta un minuto), y backup.sh se niega si no la encuentra: se levanta aquí, sola, con la
+# imagen pedida (la aplicación no se toca). Sin volumen no hay datos y no hace falta. Un fallo solo se anota: la copia previa dirá
+# después, con su motivo, si no hay base
+ensure_database_running() {
+  local pg volumes
+  volumes=$(dk volume ls --quiet --filter "name=^${COMPOSE_PROJECT}_postgres-data\$" 2> /dev/null) || return 0
+  [[ $'\n'${volumes}$'\n' == *$'\n'"${COMPOSE_PROJECT}_postgres-data"$'\n'* ]] || return 0
+  pg=$(dk ps --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --filter "label=com.docker.compose.service=postgres" \
+    --filter status=running 2> /dev/null | sed -n 1p) || return 0
+  [[ -z ${pg} ]] || return 0
+  detail "PostgreSQL de ${ENVIRONMENT} parado: se levanta antes de la copia previa"
+  run env OPSWATCH_IMAGE="${new_image_ref}" timeout $((wait_timeout + 120)) docker compose "${compose_args_no_image[@]}" up -d --wait \
+    --wait-timeout "${wait_timeout}" postgres || detail "no se pudo levantar PostgreSQL antes de la copia previa"
+}
+
+# Borra las imágenes de OpsWatch que no son la actual ni la anterior de ningún entorno. Solo las del repositorio de la aplicación,
+# una a una y sin -f: Docker se niega con una que tenga un contenedor, y las de otros servicios ni se miran. No es un `prune`
+prune_images() {
+  local environment file keep=" " ref digest
+  for environment in staging prod; do
+    for file in image.env previous.env deploying.env; do
+      ref=$(env_value "${BACKUP_PREFIX}/${environment}/${file}" OPSWATCH_IMAGE)
+      [[ ${ref} =~ ${IMAGE_RE} ]] && keep+="${ref##*@} "
+    done
+  done
+  while read -r ref digest; do
+    [[ ${ref} == "${image_repo}" && ${digest} =~ ${DIGEST_RE} ]] || continue
+    [[ ${keep} != *" ${digest} "* ]] || continue
+    if dk image rm "${image_repo}@${digest}" >&3 2>&3; then
+      detail "imagen ${digest:0:19} borrada: ya no es la actual ni la anterior de ningún entorno"
+    else
+      detail "imagen ${digest:0:19}: no se pudo borrar (¿está en uso?)"
+    fi
+  done < <(dk image ls --digests --no-trunc --format '{{.Repository}} {{.Digest}}' 2> /dev/null || true)
+  return 0
 }
 
 # ------------------------------------------------------------------ cambio de versión
@@ -482,6 +554,8 @@ do_deploy() {
   fi
 
   if [[ ${ENVIRONMENT} == prod ]]; then
+    new_image_ref=${new_image}
+    ensure_database_running
     if has_data_to_copy; then
       say "Copia previa de ${ENVIRONMENT}"
       run "${BACKUP_PREFIX}/bin/backup.sh" prod predeploy || abort 12 "falló la copia previa: no se cambió nada"
@@ -500,6 +574,7 @@ do_deploy() {
       fi
       rm -f -- "${work_env}"
       say "Desplegada la versión ${req_version} (${req_digest:0:19}) en ${ENVIRONMENT}"
+      prune_images || true
       ;;
     20)
       say "Error: la versión ${req_version} no quedó lista en ${ENVIRONMENT}; se volvió a ${good_version:-${good_image##*@}}"

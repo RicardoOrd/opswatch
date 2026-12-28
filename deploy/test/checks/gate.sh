@@ -13,7 +13,7 @@
 # Se niega a empezar si el usuario o el sudoers ya existen. Instala openssh-server si falta.
 # Las funciones que llama el trap (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar. Un `a && ok || bad` es
 # seguro: ok y bad solo hacen echo y siempre salen con 0
-# shellcheck disable=SC2015,SC2317,SC2329
+# shellcheck disable=SC2015,SC2317,SC2329,SC2016
 # shellcheck source=deploy/test/lib.sh
 source "$(dirname "$0")/../lib.sh"
 
@@ -87,6 +87,7 @@ prefix=$(cd "$(dirname "$0")/.." && pwd)
   printf '\n'
   env | sort | grep -E '^(OPSWATCH|SSH_|LD_|SENT_)' | sed 's/^/ENV /'
   echo "UID $(id -u)"
+  echo "PATH $PATH"
 } >> "${prefix}/calls.log"
 code=0
 [[ ! -f ${prefix}/next-exit ]] || code=$(< "${prefix}/next-exit")
@@ -322,6 +323,18 @@ before=$(calls)
 OPSWATCH_PREFIX=/tmp/evil SENT_VAR=1 LD_LIBRARY_PATH=/tmp/evil rawssh staging -o SendEnv="OPSWATCH_PREFIX SENT_VAR LD_LIBRARY_PATH" -- status > /dev/null 2>&1
 [[ $(calls) -eq $((before + 1)) ]] && ! tail -n 6 "${SB}/calls.log" | grep -qE 'ENV (OPSWATCH_PREFIX|SENT_VAR|LD_LIBRARY_PATH)' \
   && ok "SendEnv: las variables que manda el cliente no llegan a deploy.sh" || bad "SendEnv: una variable del cliente llegó a deploy.sh"
+
+echo "-- las herramientas de OpsWatch, primero en el PATH"
+# age y rclone viven en <prefijo>/tools, nunca en /usr/local/bin: la puerta limpia el entorno y tiene que ponerlas ella
+last_path() { grep '^PATH ' "${SB}/calls.log" | tail -n 1; }
+SSH_ORIGINAL_COMMAND=status "${SB}/bin/gate.sh" staging > /dev/null 2>&1
+[[ $(last_path) == "PATH ${SB}/tools:/usr/local/sbin:"* ]] && ok "deploy.sh arranca con ${SB}/tools el primero en el PATH" || bad "el PATH de deploy.sh no empieza por tools: $(last_path)"
+# En rojo: la misma puerta sin ese directorio, y la comprobación lo ve
+sed 's|PATH="\${tools_dir}:|PATH="|' "${SB}/bin/gate.sh" > "${SB}/bin/gate-sin-tools.sh"
+chmod 755 "${SB}/bin/gate-sin-tools.sh"
+SSH_ORIGINAL_COMMAND=status "${SB}/bin/gate-sin-tools.sh" staging > /dev/null 2>&1
+[[ $(last_path) != "PATH ${SB}/tools:"* ]] && ok "sin esa línea, el PATH ya no lleva tools: la comprobación de arriba discrimina" || bad "quitar tools de la puerta no cambia el PATH: la comprobación no discrimina"
+rm -f "${SB}/bin/gate-sin-tools.sh"
 
 echo "-- traducción de los códigos de salida de deploy.sh"
 declare -A MEANING=([10]="no válida" [11]="no es el de este commit" [12]="copia previa" [13]="comprobación previa" [20]="volvió a la anterior" [21]="puede estar caído")

@@ -1,5 +1,12 @@
 # Un entorno de OpsWatch (staging o producción): aplicación y PostgreSQL. El mismo fichero para los dos; lo que cambia
-# vive en deploy/env/<entorno>.env (docs/devops/docker.md#producción). Caddy es otro proyecto: deploy/caddy/compose.yml.
+# vive en deploy/env/<entorno>.env (docs/devops/docker.md#producción). La entrada es el Caddy del servidor, que llega a la
+# aplicación por su IP fija: deploy/caddy/opswatch.caddy.
+#
+# Servidor compartido: OpsWatch no puede tumbar a los demás servicios ni salir a internet sin su firewall. Por eso `restart:
+# "no"`: Docker, al arrancar, levanta por su cuenta lo que tenga `always`, `unless-stopped` o `on-failure` (y la aplicación
+# termina con 143), y OpsWatch podría salir antes de que estén las reglas. Los arranca deploy/bin/supervise.sh (unidad
+# opswatch-supervise@<entorno>), que antes comprueba el firewall. Además, topes de CPU, de procesos y de memoria, y un
+# `oom_score_adj` positivo: si el kernel se queda sin memoria, mata antes a OpsWatch que a un vecino.
 #
 # En el servidor, install.sh lo deja en /opt/opswatch/<entorno>/ junto a opswatch.env, y se levanta con:
 #
@@ -9,7 +16,7 @@
 # image.env lo escribe el despliegue y solo lleva OPSWATCH_IMAGE=ghcr.io/ricardoord/opswatch@sha256:<digest>. Sin él, o
 # con la variable vacía, Compose no arranca nada: una versión se pide siempre por digest.
 #
-# Sin `build` ni puertos publicados: el servidor no compila y solo Caddy escucha fuera. Los secretos son ficheros
+# Sin `build` ni puertos publicados: el servidor no compila y solo su Caddy escucha fuera. Los secretos son ficheros
 # montados en /run/secrets (leídos con configtree), nunca variables de entorno.
 name: opswatch-${DEPLOY_ENV:?define DEPLOY_ENV (staging o prod) en opswatch.env}
 
@@ -24,7 +31,7 @@ services:
     # Mismo digest que docker-compose.yml, que es el que usan los tests (PostgresTestcontainer): Dependabot sube los dos
     # en el mismo PR
     image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
-    restart: unless-stopped
+    restart: "no"
     command:
       - postgres
       - -c
@@ -74,12 +81,17 @@ services:
       - SETGID
       - SETUID
     mem_limit: ${DEPLOY_DB_MEMORY:-256m}
+    # Topes de un servidor compartido (deploy/env/<entorno>.env). max_connections=50 caben de sobra en 128 procesos
+    cpus: ${DEPLOY_DB_CPUS:?define DEPLOY_DB_CPUS en opswatch.env}
+    pids_limit: 128
+    # Positivo: si falta memoria en el servidor, el kernel mata antes a OpsWatch que a un vecino (a la aplicación, la primera)
+    oom_score_adj: 500
     logging: *logging
 
   app:
     # Siempre por digest: image.env lo fija, y el despliegue lo cambia
     image: ${OPSWATCH_IMAGE:?define OPSWATCH_IMAGE=<imagen>@sha256:<digest> (lo escribe el despliegue, en image.env)}
-    restart: unless-stopped
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
@@ -95,9 +107,9 @@ services:
       OPSWATCH_API_BASE_URL: https://${DEPLOY_DOMAIN:?}
       OPSWATCH_SECURITY_JWT_ISSUER: https://${DEPLOY_DOMAIN:?}
       OPSWATCH_SECURITY_ENCRYPTION_ACTIVEKEYID: "0"
-      # Solo Caddy (IP fija en la red edge de cada entorno) puede decir quién es el cliente en X-Forwarded-For
-      # (DeploymentGuardrails exige la notación CIDR)
-      SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: ${DEPLOY_CADDY_IP:?}/32
+      # Solo el Caddy del servidor puede decir quién es el cliente en X-Forwarded-For. Llega desde el host, y la aplicación
+      # lo ve con la IP del gateway de su red edge (DeploymentGuardrails exige la notación CIDR)
+      SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: ${DEPLOY_EDGE_GATEWAY:?}/32
       # Sin límites de velocidad aquí: los de application.yml valen igual en staging que en producción
     # Sin IPv6 del todo. Las redes ya van sin IPv6, pero hubo versiones de Docker (CVE-2024-32473, en la 26.0) que dejaban
     # una dirección fe80:: en ellas: con ella se llega al host sin pasar por ninguna regla del firewall de salida, que solo
@@ -114,10 +126,8 @@ services:
       - spring.mail.password
     networks:
       edge:
-        # Caddy llega a cada aplicación por un nombre propio: las dos redes edge tienen un servicio `app`, y Caddy
-        # está en las dos
-        aliases:
-          - app-${DEPLOY_ENV}
+        # IP fija: el Caddy del servidor llega a la aplicación por ella (deploy/caddy/opswatch.caddy)
+        ipv4_address: ${DEPLOY_APP_IP:?}
       data: {}
     # Resolvedores públicos a propósito: si el DNS del servidor es una dirección de enlace local, la regla de salida
     # que bloquea la metadata (OW-057) también cortaría la resolución de nombres de la aplicación
@@ -143,11 +153,14 @@ services:
     cap_drop:
       - ALL
     mem_limit: ${DEPLOY_APP_MEMORY:-768m}
-    cpus: ${DEPLOY_APP_CPUS:-2}
+    cpus: ${DEPLOY_APP_CPUS:?define DEPLOY_APP_CPUS en opswatch.env}
+    # Una JVM con Tomcat, Hikari y los planificadores no llega a la mitad: el tope solo frena una bifurcación descontrolada
+    pids_limit: 512
+    oom_score_adj: 700
     logging: *logging
 
 networks:
-  # Caddy y la aplicación, con salida a internet. El nombre es fijo porque Caddy se une a las dos desde otro proyecto
+  # La aplicación, con salida a internet y alcanzable desde el host (el Caddy del servidor)
   edge:
     name: opswatch-${DEPLOY_ENV}-edge
     enable_ipv6: false
@@ -157,9 +170,10 @@ networks:
       com.docker.network.bridge.name: ow-${DEPLOY_ENV}-edge
     ipam:
       config:
-        # La mitad alta es para lo que Compose reparte solo. Sin esto, la aplicación se quedaba con la .2 antes de que
-        # arrancara Caddy, que la necesita fija (deploy/caddy/compose.yml)
+        # El gateway (.1) es como la aplicación ve al servidor, y el único proxy de confianza. La mitad alta es para lo que
+        # Compose reparte solo (el SMTP de las pruebas, por ejemplo): la .2 es de la aplicación
         - subnet: ${DEPLOY_EDGE_SUBNET:?}
+          gateway: ${DEPLOY_EDGE_GATEWAY:?}
           ip_range: ${DEPLOY_EDGE_DYNAMIC_RANGE:?}
   # La aplicación y PostgreSQL, sin salida: nada de aquí llega a internet ni al host
   data:

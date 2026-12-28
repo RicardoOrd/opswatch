@@ -5,8 +5,8 @@
 #
 #   - versión buena (y su `status`); una que no arranca, una que no queda sana y una que dice otra versión: salen con 20, la
 #     anterior sigue en marcha y responde a través de Caddy, y la versión guardada no se pierde;
-#   - lo que no cambia nada: hash de deploy/ distinto (11), copia previa fallida en prod (12), firewall que no se puede comprobar
-#     o imagen que no existe (13): mismo contenedor, mismos ficheros de estado, sin copia nueva;
+#   - lo que no cambia nada: hash de deploy/ distinto (11), copia previa fallida en prod (12), firewall que no se puede comprobar,
+#     imagen que no existe o entorno parado a propósito (supervise.sh stop) (13): mismo contenedor, mismos ficheros de estado, sin copia nueva;
 #   - producción con copia previa buena: hay una copia `predeploy` nueva;
 #   - dos despliegues a la vez: el segundo espera, y `status` no espera;
 #   - `rollback` vuelve a la anterior y un segundo da 13; un corte a medias (kill -9) y un despliegue que falla después vuelven a
@@ -323,6 +323,22 @@ d invalid staging deploy 1.0.1 "sha256:abc" "${HASH}"
 d invalid staging reinicia
 [[ ${RC} == 10 ]] && ok "una acción que no existe: 10" || bad "una acción que no existe salió con ${RC}"
 [[ $(snapshot staging) == "${before}" ]] && ok "y no cambió nada" || bad "una petición no válida cambió algo"
+
+check_begin "staging: parado a propósito (supervise.sh stop): deploy y rollback salen con 13 y no cambian nada"
+# La marca es un fichero de /etc/opswatch/<entorno>/stopped. Con ella, ni un despliegue ni un rollback tocan el entorno
+before=$(snapshot staging)
+mkdir -p "${DEPLOY_ETC}/staging"
+: > "${DEPLOY_ETC}/staging/stopped"
+dep stopped staging 1.0.1 "${DIGEST[g1]}"
+[[ ${RC} == 13 ]] && ok "deploy con la marca sale con 13" || bad "deploy con la marca salió con ${RC}: $(< "${W}/out/stopped.txt")"
+grep -q 'parado a propósito' "${W}/out/stopped.txt" && ok "y dice que está parado a propósito y cómo reactivarlo" || bad "el mensaje del 13 no dice que está parado: $(< "${W}/out/stopped.txt")"
+d stopped-rollback staging rollback
+[[ ${RC} == 13 ]] && ok "rollback con la marca sale con 13" || bad "rollback con la marca salió con ${RC}: $(< "${W}/out/stopped-rollback.txt")"
+[[ $(snapshot staging) == "${before}" ]] && ok "13 (parado): mismo contenedor, mismos ficheros de estado" || bad "13 (parado) cambió algo: $(diff <(echo "${before}") <(snapshot staging))"
+d stopped-status staging status
+[[ ${RC} == 0 ]] && ok "status sigue respondiendo con la marca" || bad "status con la marca salió con ${RC}"
+rm -f "${DEPLOY_ETC}/staging/stopped"
+# En rojo: sin la marca, el mismo despliegue (el de abajo, con la misma versión) sale con 0: la marca es lo que lo detenía
 
 check_begin "staging: versión buena, con la imagen bajada del registro"
 dep good1 staging 1.0.1 "${DIGEST[g1]}"

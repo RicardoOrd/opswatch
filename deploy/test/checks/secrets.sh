@@ -58,8 +58,29 @@ for name in opswatch.security.jwt.private-key opswatch.security.encryption.keys.
     && bad "${name} es igual en prod y en staging" || ok "${name} difiere entre prod y staging"
 done
 staging_key=${ETC}/caddy/staging-key
-[[ $(stat -c '%a %u' "${staging_key}") == "400 0" ]] && ok "staging-key: 0400 de root" || bad "staging-key: $(stat -c '%a %u' "${staging_key}")"
-[[ -s ${staging_key} ]] && ok "staging-key no está vacía" || bad "staging-key está vacía: Caddy aceptaría una clave vacía"
+# La clave de staging la lee el Caddy del servidor, que corre como `caddy`: 0440 de root y del grupo caddy
+[[ $(stat -c '%a %U:%G' "${staging_key}") == "440 root:caddy" ]] && ok "staging-key: 0440 de root y del grupo caddy" || bad "staging-key: $(stat -c '%a %U:%G' "${staging_key}")"
+[[ -s ${staging_key} ]] && ok "staging-key no está vacía" || bad "staging-key está vacía: sin la guarda de la plantilla, Caddy aceptaría una clave vacía"
+[[ $(stat -c '%a %U:%G' "${ETC}/caddy") == "710 root:caddy" ]] && ok "/etc/opswatch/caddy: 0710 de root y del grupo caddy (se atraviesa, no se lista)" || bad "/etc/opswatch/caddy: $(stat -c '%a %U:%G' "${ETC}/caddy")"
+[[ $(stat -c '%a' "${ETC}") == 711 ]] && ok "/etc/opswatch: 0711 (se atraviesa, no se lista)" || bad "/etc/opswatch: $(stat -c '%a' "${ETC}"), debería ser 711"
+
+check_begin "El usuario caddy lee la clave de staging y no ve nada más"
+can() { runuser -u caddy -- "$@" > /dev/null 2>&1; }
+can cat "${staging_key}" && ok "caddy lee staging-key" || bad "caddy no puede leer staging-key: Caddy no abriría staging"
+can ls "${ETC}" && bad "caddy lista /etc/opswatch" || ok "caddy no lista /etc/opswatch"
+can ls "${ETC}/caddy" && bad "caddy lista /etc/opswatch/caddy" || ok "caddy no lista /etc/opswatch/caddy"
+can ls "${ETC}/prod" && bad "caddy lista /etc/opswatch/prod" || ok "caddy no entra en /etc/opswatch/prod"
+for environment in prod staging; do
+  for name in "${APP_SECRETS[@]}" postgres.password; do
+    can cat "${ETC}/${environment}/secrets/${name}" && bad "caddy lee ${environment}/${name}" || ok "caddy no lee ${environment}/secrets/${name}"
+  done
+done
+# En rojo: la misma clave con los permisos de antes (0400 de root) no la lee caddy, y la comprobación de arriba lo vería
+mkdir -p "${STATE}/secrets-check"
+install -m 0400 -o 0 -g 0 "${staging_key}" "${STATE}/secrets-check/key-0400"
+chmod 0755 "${STATE}/secrets-check"
+can cat "${STATE}/secrets-check/key-0400" && bad "una clave 0400 de root la lee caddy: la prueba de arriba no discrimina" || ok "una clave 0400 de root no la lee caddy: la prueba de arriba discrimina"
+rm -rf "${STATE}/secrets-check"
 
 check_begin "gen-secrets.sh no sobrescribe"
 snapshot() { find "${ETC}" -type f ! -name '.gen-secrets.lock' -print0 | sort -z | xargs -0 sha256sum; }

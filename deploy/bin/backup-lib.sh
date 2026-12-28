@@ -3,7 +3,8 @@
 # ejecuta. Quien la carga define SCRIPT_NAME antes y, si avisa a un vigilante externo, llama a job_begin.
 #
 # Variables, las mismas que usa install.sh: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_ETC (/etc/opswatch) y
-# OPSWATCH_BACKUPS (/var/backups/opswatch). OPSWATCH_TOOLS_DIR (/usr/local/bin) es donde install-tools.sh dejó age y rclone.
+# OPSWATCH_BACKUPS (/var/backups/opswatch). OPSWATCH_TOOLS_DIR (<prefijo>/tools, es decir /opt/opswatch/tools) es donde install-tools.sh dejó age y rclone: va el
+# primero en el PATH de los scripts, y nunca se instalan en /usr/local/bin, que es de otros servicios del servidor.
 #
 # La configuración es /etc/opswatch/backup.env (deploy/env/backup.env.example): se carga como un script de shell, 0400 y de
 # root. Los avisos son los de Healthchecks.io: <url>/start al empezar, <url> al acabar bien y <url>/fail con el motivo si
@@ -13,7 +14,7 @@
 BACKUP_ETC=${OPSWATCH_ETC:-/etc/opswatch}
 BACKUP_ROOT=${OPSWATCH_BACKUPS:-/var/backups/opswatch}
 BACKUP_PREFIX=${OPSWATCH_PREFIX:-/opt/opswatch}
-BACKUP_TOOLS_DIR=${OPSWATCH_TOOLS_DIR:-/usr/local/bin}
+BACKUP_TOOLS_DIR=${OPSWATCH_TOOLS_DIR:-${BACKUP_PREFIX}/tools}
 export PATH="${BACKUP_TOOLS_DIR}:${PATH}"
 # Los remotos de rclone salen de variables RCLONE_CONFIG_<REMOTO>_* (backup.env): sin fichero de configuración, y sin el aviso
 # de que no existe

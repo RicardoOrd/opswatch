@@ -2,7 +2,7 @@
 # deploy-check: alone
 # El firewall de salida (OW-057, capa 6 de SSRF): desde el contenedor de la aplicación de cada entorno, la metadata de la
 # nube, el gateway de edge y el de data (el propio host), una red privada que Docker no aísla por su cuenta y otra red de
-# Docker no responden; internet, DNS, PostgreSQL, el SMTP de prueba y Caddy sí. Se prueba sin las reglas (todo lo que
+# Docker no responden; internet, DNS, PostgreSQL, el SMTP de prueba y el Caddy del servidor sí. Se prueba sin las reglas (todo lo que
 # debe quedar bloqueado responde: si no, la prueba no probaría nada), con ellas, y otra vez tras reiniciar Docker con la
 # unidad de systemd de verdad.
 #   - los rangos del script son los de IpRangeClassifier;
@@ -12,12 +12,12 @@
 #     bridge que las reglas esperan (se prueba con un `docker` de pega, sin tocar las redes de la pila) y si Docker no
 #     responde;
 #   - tras `systemctl restart docker`, y con las reglas quitadas antes, la unidad las pone otra vez antes de que dockerd
-#     arranque, así que ningún contenedor con `restart: unless-stopped` arranca sin ellas;
-#   - falla cerrada: con la unidad rota, Docker no arranca (ni reiniciándolo ni por docker.socket) y no corre ningún
-#     contenedor; al arreglarla, vuelve todo con las reglas puestas;
+#     arranque, y OpsWatch (`restart: "no"`) no vuelve solo: lo levanta el vigilante (supervise.sh ensure);
+#   - servidor compartido: la unidad es `Wants` de docker.service, no `Requires` ni `PartOf`. Con la unidad rota, Docker arranca
+#     igual, no corre ningún contenedor de OpsWatch (sin reglas no sale ninguno) y el vigilante aplica las reglas y lo levanta;
 #   - los contenedores de la aplicación no tienen ninguna dirección IPv6, ni en `lo`.
-# Va solo porque quita las reglas, reinicia Docker dos veces y deja la pila parada unos segundos. Termina, aunque se
-# corte a la mitad, con Docker arrancado, las reglas puestas y la pila arriba, como la encontró.
+# Va solo porque quita las reglas, reinicia Docker dos veces y deja la pila parada. Termina, aunque se corte a la mitad, con
+# Docker arrancado, las reglas puestas y la pila arriba (con el vigilante: Docker ya no la levanta), como la encontró.
 # Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0. Las funciones que solo llaman wait_for o
 # el trap (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar
 # shellcheck disable=SC2015,SC2317,SC2329
@@ -51,16 +51,17 @@ cleanup() {
   for pid in "${bg_pids[@]}"; do
     kill "${pid}" 2> /dev/null
   done
-  # La unidad es Requires de docker.service: romperla o pararla para Docker. Primero se quitan el parche que la rompe, la
-  # unidad y su enlace, y se recarga systemd; después se ponen las reglas y solo entonces se arranca Docker, si la prueba
-  # lo dejó parado, para que ningún contenedor suba sin ellas
+  # Se quitan el parche que rompe la unidad, la unidad y su enlace, y se recarga systemd; después se ponen las reglas y solo
+  # entonces se arranca Docker, si la prueba lo dejó parado, para que ningún contenedor suba sin ellas
   rm -rf "${UNIT_PATH}.d"
   rm -f "${UNIT_PATH}" "/run/systemd/system/docker.service.requires/${UNIT}" "/run/systemd/system/docker.service.wants/${UNIT}"
   systemctl daemon-reload > /dev/null 2>&1
   systemctl reset-failed docker docker.socket "${UNIT}" > /dev/null 2>&1
   bash "${FIREWALL}" apply > /dev/null 2>&1
   systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1
-  # Sin ExecStop: parar la unidad no quita las reglas, que se quedan puestas para el siguiente paso de run.sh
+  # Con `restart: "no"` Docker no levanta la pila: la levanta el vigilante, y Mailpit (sin política de reinicio) se levanta aparte
+  ensure_stack
+  dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1  # Sin ExecStop: parar la unidad no quita las reglas, que se quedan puestas para el siguiente paso de run.sh
   systemctl stop "${UNIT}" > /dev/null 2>&1
   docker rm -f "${OTHER_CONTAINER}" > /dev/null 2>&1
   docker network rm "${OTHER_NET}" > /dev/null 2>&1
@@ -76,8 +77,14 @@ app_of() {
   container_of "$1" app
 }
 
-gateway_of() {
-  docker network inspect "opswatch-$1-$2" -f '{{(index .IPAM.Config 0).Gateway}}'
+# El vigilante de los dos entornos (supervise.sh ensure): levanta lo que falte con el firewall comprobado. Con `restart: "no"`
+# Docker no lo hace, así que tras parar Docker o quitar un contenedor hay que llamarlo
+ensure_stack() {
+  local environment
+  for environment in "${ENVIRONMENTS[@]}"; do
+    OPSWATCH_EXTRA_COMPOSE_FILE="${TESTDIR}/compose.test.yml" OPSWATCH_EXTRA_ENV_FILE="${STATE}/${environment}.test.env" \
+      bash "${PREFIX}/bin/supervise.sh" ensure "${environment}" > /dev/null 2>&1
+  done
 }
 
 # ¿Acepta conexiones <ip>:<puerto> en el espacio de red <ns> (o en el del host, con -)?
@@ -197,7 +204,7 @@ expect_all() {
   done
 }
 
-# Lo que tiene que seguir funcionando con las reglas: internet, DNS, PostgreSQL, el SMTP de prueba y Caddy
+# Lo que tiene que seguir funcionando con las reglas: internet, DNS, PostgreSQL, el SMTP de prueba y el Caddy del servidor
 positives() {
   local environment container
   for environment in "${ENVIRONMENTS[@]}"; do
@@ -376,16 +383,19 @@ verify=$(systemd-analyze verify "${UNIT_PATH}" docker.service 2>&1 | grep -F "${
 [[ -z ${verify} ]] && ok "systemd-analyze verify (con docker.service) no dice nada de la unidad" || bad "systemd-analyze verify: ${verify}"
 systemctl daemon-reload
 systemctl enable --runtime --now "${UNIT}" > /dev/null 2>&1 && ok "la unidad se activa con enable --now" || bad "enable --now falló"
-[[ $(systemctl is-active "${UNIT}") == active ]] && ok "la unidad queda activa (RemainAfterExit)" || bad "la unidad no queda activa"
-[[ -L /run/systemd/system/docker.service.requires/${UNIT} ]] && ok "docker.service la requiere (RequiredBy)" || bad "docker.service no la tiene en sus Requires"
-[[ " $(systemctl show -p Requires --value docker.service) " == *" ${UNIT} "* ]] && ok "docker.service no arranca sin ella" || bad "docker.service no depende de la unidad"
+[[ $(systemctl show -p Result --value "${UNIT}") == success ]] && ok "la unidad aplicó las reglas (Result=success)" || bad "la unidad no terminó bien: $(systemctl show -p Result --value "${UNIT}")"
 
+# Servidor compartido: Docker la QUIERE (Wants) y ya no la REQUIERE (Requires) ni va atada a él (PartOf). Si falla, Docker arranca
+[[ -L /run/systemd/system/docker.service.wants/${UNIT} ]] && ok "docker.service la quiere (docker.service.wants/, WantedBy)" || bad "docker.service no la tiene en sus Wants"
+[[ ! -e /run/systemd/system/docker.service.requires/${UNIT} ]] && ok "no hay enlace en docker.service.requires/ (RequiredBy)" || bad "docker.service todavía la requiere por un enlace"
+[[ " $(systemctl show -p Requires --value docker.service) " != *" ${UNIT} "* ]] && ok "docker.service no la requiere: un fallo suyo no impide arrancar Docker" || bad "docker.service depende de la unidad (Requires)"
+[[ " $(systemctl show -p Wants --value docker.service) " == *" ${UNIT} "* ]] && ok "docker.service la tiene en Wants: arrancarlo la arrastra, y se aplica antes que él" || bad "docker.service no la tiene en Wants"
+[[ " $(systemctl show -p PartOf --value "${UNIT}") " != *" docker.service "* ]] && ok "la unidad no es PartOf de docker.service: parar o reiniciar la unidad no toca a Docker" || bad "la unidad es PartOf de docker.service"
 # El orden, tal como lo ve systemd: antes de docker.service (si no, en un arranque dockerd podría lanzar contenedores
-# antes que las reglas) y atada a él (reiniciar Docker la reinicia)
+# antes que las reglas)
 [[ " $(systemctl show -p Before --value "${UNIT}") " == *" docker.service "* ]] && ok "la unidad va antes de docker.service" || bad "la unidad no va antes de docker.service"
-[[ " $(systemctl show -p PartOf --value "${UNIT}") " == *" docker.service "* ]] && ok "la unidad es PartOf de docker.service" || bad "la unidad no es PartOf de docker.service"
 
-# Sin reglas: solo la unidad puede volver a ponerlas
+# Sin reglas: solo la unidad puede volver a ponerlas, y lo hace cada vez que arranca Docker
 "${FIREWALL}" remove > /dev/null
 "${FIREWALL}" check > /dev/null 2>&1 && bad "las reglas siguen puestas antes del reinicio"
 systemctl restart docker
@@ -400,8 +410,7 @@ else
   bad "la unidad no terminó antes de que arrancara dockerd (${fw_done} y ${docker_started} µs)"
 fi
 
-# La pila vuelve sola (restart: unless-stopped), salvo Mailpit, que no lleva política de reinicio
-dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+# Con `restart: "no"`, Docker no levanta nada de OpsWatch al volver: lo hace el vigilante, con el firewall comprobado
 stack_ready() {
   local environment
   for environment in "${ENVIRONMENTS[@]}"; do
@@ -410,7 +419,17 @@ stack_ready() {
     [[ $(docker inspect -f '{{.State.Health.Status}}' "$(container_of "${environment}" postgres)") == healthy ]] || return 1
   done
 }
-wait_for 240 stack_ready && ok "los dos entornos vuelven a estar listos a través de Caddy" || bad "la pila no volvió tras reiniciar Docker"
+none_running() {
+  local project
+  for project in opswatch-prod opswatch-staging; do
+    [[ -z $(docker ps -q --filter "label=com.docker.compose.project=${project}" --filter status=running) ]] || return 1
+  done
+}
+none_running && ok "tras reiniciar Docker no corre ningún contenedor de OpsWatch (restart: \"no\"): nada sube sin que alguien compruebe el firewall" \
+  || bad "Docker volvió a levantar contenedores de OpsWatch por su cuenta"
+ensure_stack
+dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+wait_for 240 stack_ready && ok "el vigilante (supervise.sh ensure) levanta los dos entornos y vuelven a estar listos a través de Caddy" || bad "la pila no volvió tras reiniciar Docker"
 
 probe_all restart
 expect_all restart closed
@@ -418,33 +437,28 @@ other_network
 positives
 no_ipv6
 
-# ---------------------------------------------------------------- falla cerrada
+# ---------------------------------------------------------------- si la unidad falla
 
-check_begin "Si la unidad falla, Docker no arranca"
-# Un parche en /run que hace fallar ExecStart, y sin reglas: si Docker arrancara igual, los contenedores subirían sin ellas
-# (Antes, que sí hay contenedores corriendo: sin esto, la búsqueda de más abajo pasaría aunque no encontrara nada)
-pgrep -f 'containerd-shim-runc-v2 -namespace' > /dev/null && ok "con Docker arriba hay contenedores corriendo" || bad "no se ven los contenedores en marcha: la búsqueda de procesos no sirve"
+check_begin "Si la unidad falla, Docker arranca igual y OpsWatch no corre"
+# Un parche en /run que hace fallar ExecStart, y sin reglas. Antes, que sí hay contenedores de OpsWatch en marcha
+none_running && bad "no hay contenedores de OpsWatch en marcha antes de romper la unidad: la prueba no probaría nada" || ok "con la pila arriba hay contenedores de OpsWatch corriendo"
 "${FIREWALL}" remove > /dev/null
 mkdir -p "${UNIT_PATH}.d"
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "${UNIT_PATH}.d/fail.conf"
 systemctl daemon-reload
-systemctl restart docker > /dev/null 2>&1 && bad "systemctl restart docker salió bien con la unidad rota" || ok "systemctl restart docker falla con la unidad rota"
-[[ $(systemctl is-active docker) != active ]] && ok "Docker queda parado" || bad "Docker arrancó con la unidad rota"
-pgrep -x dockerd > /dev/null && bad "dockerd está corriendo" || ok "no hay ningún dockerd"
-pgrep -f 'containerd-shim-runc-v2 -namespace' > /dev/null && bad "queda algún contenedor corriendo" || ok "no corre ningún contenedor"
-# Un `docker info` despierta a docker.socket, que lo intenta y no puede
-timeout 30 docker info > /dev/null 2>&1 && bad "docker info responde con la unidad rota" || ok "docker info no responde: docker.socket no lo despierta"
-pgrep -x dockerd > /dev/null && bad "docker.socket arrancó dockerd con la unidad rota" || ok "tras el intento de docker.socket, sigue sin haber dockerd"
-"${FIREWALL}" check > /dev/null 2>&1 && bad "check da por buenas unas reglas que no están" || ok "las reglas no están (y ningún contenedor las necesita)"
+systemctl restart docker > /dev/null 2>&1 && ok "systemctl restart docker sale bien con la unidad rota" || bad "systemctl restart docker falla con la unidad rota: Docker no arranca y caerían todos los servicios"
+wait_for 120 docker_up && ok "Docker está arriba con la unidad rota" || bad "Docker no arranca con la unidad rota"
+[[ $(systemctl is-active docker) == active ]] && ok "docker.service está activo" || bad "docker.service no está activo"
+systemctl is-failed --quiet "${UNIT}" && ok "la unidad quedó en fallo (se ve en systemctl --failed)" || bad "la unidad no figura en fallo"
+none_running && ok "no corre ningún contenedor de OpsWatch: sin reglas no sale ninguno" || bad "corre algún contenedor de OpsWatch sin las reglas"
+"${FIREWALL}" check > /dev/null 2>&1 && bad "check da por buenas unas reglas que no están" || ok "las reglas no están"
 
-# Salir de ahí, como lo dice la documentación: quitar la causa y reset-failed de los tres, que fallan juntos (docker.socket
-# por el límite de activaciones)
+# Salir de ahí: quitar la causa. Y el vigilante, que no depende de la unidad, aplica las reglas por su cuenta y levanta la pila
 rm -rf "${UNIT_PATH}.d"
 systemctl daemon-reload
-systemctl reset-failed docker docker.socket "${UNIT}" > /dev/null 2>&1
-systemctl start docker > /dev/null 2>&1 && ok "systemctl start docker levanta Docker al arreglar la unidad" || bad "systemctl start docker falló tras arreglar la unidad"
-wait_for 120 docker_up && ok "Docker volvió" || bad "Docker no volvió tras arreglar la unidad"
-"${FIREWALL}" check > /dev/null 2>&1 && ok "las reglas están puestas" || bad "las reglas no volvieron: $("${FIREWALL}" check 2>&1)"
+systemctl reset-failed "${UNIT}" docker > /dev/null 2>&1
+ensure_stack
+"${FIREWALL}" check > /dev/null 2>&1 && ok "las reglas están puestas (las aplicó el vigilante)" || bad "las reglas no volvieron: $("${FIREWALL}" check 2>&1)"
 dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
 wait_for 240 stack_ready && ok "los dos entornos vuelven a estar listos a través de Caddy" || bad "la pila no volvió tras arreglar la unidad"
 probe_all recovered

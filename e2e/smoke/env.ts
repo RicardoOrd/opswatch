@@ -3,7 +3,9 @@
  * (never its value: the password and the staging key are secrets).
  *
  * `SMOKE_IGNORE_TLS=1` and `SMOKE_RESOLVE_IP` exist only for deploy/test/checks/smoke.sh, whose environments have an
- * internal certificate and names that no DNS knows. The real deploy sets neither.
+ * internal certificate and names that no DNS knows. The real deploy sets neither. `SMOKE_BROWSER=chromium` is for runners
+ * without Google Chrome (the arm64 ones of GitHub): the smoke then uses the Chromium that Playwright installs. Without it, the
+ * browser is Google Chrome.
  */
 const problems: string[] = [];
 
@@ -33,5 +35,7 @@ export const SMOKE_ACCOUNT = { email, password };
 /** The key that opens staging (`X-Staging-Key`); absent in production. */
 export const STAGING_KEY = process.env.STAGING_KEY === '' ? undefined : process.env.STAGING_KEY;
 export const IGNORE_TLS = process.env.SMOKE_IGNORE_TLS === '1';
+/** `chromium` is Playwright's own Chromium; anything else (or nothing) is the Google Chrome of the machine. */
+export const BROWSER_CHANNEL = process.env.SMOKE_BROWSER === 'chromium' ? undefined : 'chrome';
 /** Sends the name of SMOKE_URL to this IP, for the browser and for the raw requests alike. */
 export const RESOLVE_IP = process.env.SMOKE_RESOLVE_IP === '' ? undefined : process.env.SMOKE_RESOLVE_IP;

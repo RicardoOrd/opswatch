@@ -21,7 +21,7 @@ if [[ -f ${STATE}/env.sh ]]; then
 fi
 # Lo que env.sh deja a los checks (el contrato de esta librería): rutas de la instalación de prueba, la imagen, los
 # dominios, la CA de Caddy, la API de Mailpit y el registro de imágenes de las pruebas
-: "${ROOT:=}" "${TESTDIR:=}" "${PREFIX:=}" "${ETC:=}" "${OPSWATCH_IMAGE:=}"
+: "${ROOT:=}" "${TESTDIR:=}" "${PREFIX:=}" "${ETC:=}" "${SANDBOX:=}" "${OPSWATCH_IMAGE:=}"
 : "${PROD_HOST:=}" "${STAGING_HOST:=}" "${CADDY_CA:=}" "${MAILPIT_API:=}" "${TEST_REGISTRY:=}"
 
 checks_failed=0
@@ -95,11 +95,6 @@ dc() {
     --env-file "${STATE}/${environment}.test.env" "$@"
 }
 
-dc_caddy() {
-  docker compose -f "${PREFIX}/caddy/compose.yml" \
-    --env-file "${PREFIX}/caddy/caddy.env" --env-file "${STATE}/caddy.test.env" "$@"
-}
-
 dc_mailpit() {
   docker compose -f "${TESTDIR}/mailpit/compose.yml" --env-file "${STATE}/mailpit.test.env" "$@"
 }
@@ -110,12 +105,23 @@ dc_registry() {
   docker compose -f "${TESTDIR}/registry/compose.yml" "$@"
 }
 
-# Id del contenedor de un servicio: container_of <prod|staging|caddy> <servicio>
+# Id del contenedor de un servicio: container_of <prod|staging> <servicio>
 container_of() {
-  case $1 in
-    caddy) dc_caddy ps -q "$2" ;;
-    *) dc "$1" ps -q "$2" ;;
-  esac
+  dc "$1" ps -q "$2"
+}
+
+# Lo que dice el Caddy del sistema (journald): caddy_log [argumentos de journalctl, p. ej. --since]
+caddy_log() {
+  journalctl -u caddy --no-pager -o cat "$@" 2>&1
+}
+
+# La IP de la aplicación de un entorno en su red edge, y su gateway (el servidor, que es como la ve la aplicación)
+app_ip_of() {
+  docker inspect -f "{{(index .NetworkSettings.Networks \"opswatch-$1-edge\").IPAddress}}" "$(container_of "$1" app)"
+}
+
+gateway_of() {
+  docker network inspect "opswatch-$1-$2" -f '{{(index .IPAM.Config 0).Gateway}}'
 }
 
 # Repite un comando hasta que sale bien o se acaba el tiempo: wait_for <segundos> <comando…>. Espera por condición,
