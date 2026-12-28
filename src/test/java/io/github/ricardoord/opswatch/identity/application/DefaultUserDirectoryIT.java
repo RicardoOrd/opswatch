@@ -54,4 +54,16 @@ class DefaultUserDirectoryIT {
                 .containsEntry(another.id(), another.email());
         assertThat(directory.verifiedEmailsOf(List.of())).isEmpty();
     }
+
+    /** The base is shared and other tests leave disabled accounts in it: the ones made here are the ones to look for. */
+    @Test
+    void disabledIdsAreTheDisabledAccountsAndNoOther() {
+        var disabled = users.save(aUser().verified().disabled().build());
+        var unverifiedDisabled = users.save(aUser().disabled().build());
+        var active = users.save(aUser().verified().build());
+
+        assertThat(directory.disabledIds())
+                .contains(disabled.id(), unverifiedDisabled.id())
+                .doesNotContain(active.id());
+    }
 }

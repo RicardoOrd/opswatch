@@ -1,6 +1,6 @@
 # Catálogo de endpoints `/api/v1`
 
-Estado: diseño inicial · Última revisión: 2026-12-14 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 · Convenciones: [api-guidelines.md](api-guidelines.md) · Permisos: [authorization-model.md](../security/authorization-model.md)
 
 **Existen `POST /api/v1/auth/register` (OW-012), `POST /api/v1/auth/login` y `GET /api/v1/me` (OW-013), y `POST /api/v1/auth/refresh` y `POST /api/v1/auth/logout` (OW-014), con rate limiting desde OW-015, `POST /api/v1/auth/verify-email` y `POST /api/v1/auth/verify-email/resend` (OW-037, que cambia el registro: ver abajo), `POST /api/v1/auth/password-reset` y `POST /api/v1/auth/password-reset/confirm` (OW-047), `PATCH /api/v1/me` y `POST /api/v1/me/password` (OW-045), los cinco endpoints de organizaciones (OW-016), los tres de miembros (OW-017; el cuarto, el alta por email, se retiró en OW-038), los seis de invitaciones (OW-038), los cinco de proyectos (OW-019) y, en los canales de notificación, `POST /api/v1/notification-recipients/confirm` y `POST /api/v1/notification-channels/{channelId}/recipients/resend` (OW-046, que cambia la forma de `email.recipients`: ver abajo), y el audit log, `GET /api/v1/organizations/{orgId}/audit-log` (OW-040). El resto está planificado.** La columna "Fase" indica cuándo se implementa cada uno. Los errores comunes a todos los endpoints autenticados (`401`, `404` a quien no es miembro, `429` y `500`) no se repiten en cada tabla. El `429` común viene del límite general de 300 peticiones por minuto y usuario (OW-041, [seguridad §8](../security/security-architecture.md#8-rate-limiting)), que se suma a los de cada endpoint.
 
@@ -8,7 +8,7 @@ Estado: diseño inicial · Última revisión: 2026-12-14 · Convenciones: [api-g
 
 | Método | Ruta | Autenticación | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/auth/register` | Pública | `202` sin cuerpo ni `Location`, exista o no el email (no inicia sesión). **Cambio incompatible con la v0.4.0** (`201` o `409`) | `400` (formato, `password-policy`, `common-password`), `429 rate-limited` (más de 5 por hora desde una IP). Ya no hay `409` | 1 |
+| `POST` | `/api/v1/auth/register` | Pública | `202` sin cuerpo ni `Location`, exista o no el email (no inicia sesión). **Cambio incompatible con la v0.4.0** (`201` o `409`) | `400` (formato, `password-policy`, `common-password`), `403 registration-closed` (el operador cerró el registro: OW-061, ver abajo), `429 rate-limited` (más de 5 por hora desde una IP). Ya no hay `409` | 1 |
 | `POST` | `/api/v1/auth/login` | Pública | `200` y cookie de refresh | `400`, `401 invalid-credentials` (el mismo cuerpo exista o no el email, con contraseña incorrecta o cuenta deshabilitada), `403 email-not-verified` (contraseña correcta de una cuenta activa cuyo email no está verificado: sin tokens ni cookie), `429 rate-limited` (más de 10 por minuto desde una IP o más de 5 contra un email) | 1 |
 | `POST` | `/api/v1/auth/verify-email` | Pública | `204` (también si la cuenta ya estaba verificada) | `400 validation-error` (falta `token`), `400 invalid-token` (token usado, caducado, sustituido por otro, mal formado o de otro propósito: el mismo cuerpo siempre), `429 rate-limited` (más de 10 por minuto desde una IP) | 1 |
 | `POST` | `/api/v1/auth/verify-email/resend` | Pública | `202` sin cuerpo, siempre: exista o no la cuenta, esté o no verificada | `400 validation-error` (falta `email` o no es una dirección válida), `429 rate-limited` (más de 5 por hora desde una IP o más de 3 por hora para un mismo email, desde cualquier IP) | 1 |
@@ -72,6 +72,14 @@ Validaciones: `email` con formato válido, solo ASCII imprimible y hasta 254 car
 - **El registro no revela si un email tiene cuenta** ([T-06](../security/threat-model.md)). Responde `202` sin cuerpo ni `Location` y con los mismos headers para un email nuevo y para uno registrado, y los dos caminos hacen el mismo trabajo caro: calculan el bcrypt de la contraseña recibida. Queda una diferencia de milisegundos en las escrituras (la cuenta nueva y su evento frente al aviso, que no se escribe si ya hubo uno en la última hora), aceptada en T-06 y acotada por el límite del registro. Las contraseñas comunes (`common-password`) y las demás validaciones de formato se rechazan antes de mirar el email, así que dan el mismo `400` en los dos casos. El resultado le llega al dueño del email:
   - **email nuevo:** se crea la cuenta (sin verificar) y, después del commit, se envía un email con un token de verificación;
   - **email registrado:** la cuenta no se toca y su dueño recibe un aviso de que alguien intentó registrarse con su email, como mucho uno por cuenta y hora. Dos registros simultáneos con el mismo email acaban igual: `202`.
+- **Registro cerrado (OW-061).** El operador lo cierra con un `UPDATE` ([runbook 7.4](../devops/runbook.md#74-emails-que-no-llegan)) y entonces `register` da `403 registration-closed`, con el mismo cuerpo para todos: `Registration is closed.` Es para **todos**, también para quien tiene una invitación y todavía no tiene cuenta; quien ya tiene cuenta entra y acepta invitaciones igual. Si falta la fila del interruptor, cuenta como cerrado. El orden de las comprobaciones importa, y es el siguiente:
+  1. La validación del cuerpo (`400`, campos y formato).
+  2. El límite por IP (`429`, 5 por hora): también cuenta los intentos rechazados por el `403`.
+  3. **El interruptor** (`403`). No mira la contraseña ni el email: la respuesta es la misma tenga cuenta o no ese email ([T-06](../security/threat-model.md)), no manda ningún correo y no gasta bcrypt.
+  4. La contraseña común (`400 common-password`).
+  5. El email: cuenta nueva o aviso.
+
+  Con el registro cerrado, una contraseña común da `403` y no `400`.
 - **Cambio incompatible con la v0.4.0:** el registro daba `201` con la cuenta (`id`, `email`, `displayName`, `createdAt`) y `Location: /api/v1/me`, o `409 conflict`. Un cliente que lea el cuerpo o espere el `409` debe cambiar: ahora la cuenta se lee con `GET /api/v1/me` después de verificar el email e iniciar sesión.
 - **Verificación.** Sin verificar el email no hay sesión: `POST /api/v1/auth/login` con la contraseña correcta da `403 email-not-verified`, y con una incorrecta el `401` de siempre (quien no conoce la contraseña no averigua que la cuenta existe). El email de verificación lleva el token (`ovt_…`, de un solo uso, caduca a las 24 h) y explica cómo usarlo con `POST /api/v1/auth/verify-email`. Con `opswatch.web.base-url` puesta añade el enlace `<base-url>/verify-email#token=<token>`: el token va en el fragmento y no llega a ningún servidor en una petición.
 - `POST /api/v1/auth/verify-email/resend` pide otro email de verificación y siempre responde `202` sin cuerpo. Solo envía si la cuenta existe, está activa y su email no está verificado; el token nuevo sustituye al anterior, que da `400 invalid-token`. El tiempo de respuesta puede diferir unos milisegundos entre una cuenta que existe y una que no; los límites por IP y por email lo acotan ([T-06](../security/threat-model.md)).
@@ -204,13 +212,13 @@ Sumar miembros a una organización es cosa de las invitaciones (OW-038): las cre
 
 | Método | Ruta | Permiso | Éxito | Errores específicos | Fase |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/projects/{projectId}/monitors` | `MONITOR_WRITE` | `201` y `ETag` | `400`, `403`, `409` (nombre duplicado), `422 target-not-allowed`, `422 quota-exceeded` (50 monitores por organización) | 2 |
+| `POST` | `/api/v1/projects/{projectId}/monitors` | `MONITOR_WRITE` | `201` y `ETag` | `400`, `403`, `409 conflict` (nombre duplicado), `409 business-rule-violation` (la organización no tiene un `OWNER` activo, o la cuenta de quien pide está deshabilitada: OW-061), `422 target-not-allowed`, `422 quota-exceeded` (50 monitores por organización) | 2 |
 | `GET` | `/api/v1/projects/{projectId}/monitors` | `MONITOR_READ` | `200`, paginado. Filtros `status` y `q` (nombre). `sort` por `name` (por defecto), `status` o `createdAt` | `400 invalid-parameter` | 2 |
 | `GET` | `/api/v1/projects/{projectId}/monitors/summary` | `MONITOR_READ` | `200`: monitores del proyecto por estado | — | 2 |
 | `GET` | `/api/v1/monitors/{monitorId}` | `MONITOR_READ` | `200` y `ETag` | — | 2 |
 | `PATCH` | `/api/v1/monitors/{monitorId}` | `MONITOR_WRITE` | `200` y `ETag` nuevo | `400`, `403`, `409` (nombre duplicado o cambio concurrente), `412`, `422 target-not-allowed` | 2 |
 | `POST` | `/api/v1/monitors/{monitorId}/pause` | `MONITOR_WRITE` | `200` con el monitor y su `ETag` (desde OW-032, resuelve el incidente activo) | `403`, `409` (ya pausado) | 2 |
-| `POST` | `/api/v1/monitors/{monitorId}/resume` | `MONITOR_WRITE` | `200` con el monitor y su `ETag` | `403`, `409` (no estaba pausado) | 2 |
+| `POST` | `/api/v1/monitors/{monitorId}/resume` | `MONITOR_WRITE` | `200` con el monitor y su `ETag` | `403`, `409 conflict` (no estaba pausado), `409 business-rule-violation` (monitor suspendido, o la cuenta de quien pide está deshabilitada: OW-061) | 2 |
 | `DELETE` | `/api/v1/monitors/{monitorId}` | `MONITOR_WRITE` | `204` | `403`, `409` (cambio concurrente) | 2 |
 
 ```jsonc
@@ -255,6 +263,12 @@ Validaciones: ver el [modelo de dominio](../architecture/domain-model.md#monitor
 
 - La URL se guarda y se devuelve **normalizada** (esquema y host en minúsculas, host en punycode, sin fragmento).
 - Un monitor nace en `PENDING`. No hay campo `enabled`: un monitor está pausado cuando su estado es `PAUSED`, y solo `pause` y `resume` lo cambian.
+- **Monitores suspendidos (OW-061).** Un monitor está suspendido cuando su creador tiene la cuenta deshabilitada o su organización no tiene ningún `OWNER` activo. `SuspendedMonitorsJob` lo pausa solo ([motor](../architecture/monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)), en menos de un minuto, y desde entonces:
+  - `POST …/resume` da `409 business-rule-violation`. El `detail` dice qué hacer y no nombra la cuenta: si el creador está deshabilitado, `This monitor is suspended. Create it again to keep checking its URL.`; si la organización no tiene `OWNER` activo, `Monitoring is suspended in this organization: it has no active owner.`
+  - `POST …/monitors` da el mismo `409` con `Monitoring is suspended in this organization: it has no active owner.` si la organización no tiene un `OWNER` activo.
+  - Las dos operaciones dan también `409 business-rule-violation` (`This account cannot start monitors.`) a quien pide con la cuenta deshabilitada y un access token que aún no caducó (hasta 15 minutos). Esa cuenta sí puede editar, pausar y borrar un monitor de su organización durante ese rato: es el residual aceptado en [T-26](../security/threat-model.md).
+  - Reactivar la cuenta no reanuda nada: los reanuda su dueño con `resume`. Los de una persona deshabilitada que sigue en un equipo con otro `OWNER` activo no los puede reanudar nadie más: se crean de nuevo.
+  - El código es `business-rule-violation` y no `conflict`: `conflict` es de los duplicados, y la interfaz enseña el `detail` del primero.
 - Las invariantes (por ejemplo, `timeoutMs` menor que el intervalo) se comprueban sobre el estado resultante: un `PATCH` que solo cambia uno de los dos puede dar `400`. El error es un `validation-error` sobre el campo que la rompe, con los códigos `not-below-interval` (`timeoutMs`), `above-timeout` (`degradedThresholdMs`) y `min-above-max` (`expectedStatus`).
 - En `POST`, un campo opcional ausente o `null` toma su valor por defecto. En `PATCH`, `degradedThresholdMs: null` desactiva el estado degradado; los demás campos no admiten `null`. `expectedStatus` cambia solo los extremos que vienen (`{"max": 204}` conserva `min`). `headers` reemplaza la lista entera si viene en el cuerpo, y `[]` los quita todos.
 - Un `PATCH` con `url` la vuelve a validar con la política SSRF, aunque sea la misma.
@@ -463,7 +477,7 @@ No hay endpoint de escritura: las entradas las escribe el servidor al hacerse ca
 - **Filtros.** `action=` vacío equivale a no filtrar, como `status=` en el historial de checks. `actorId` es un UUID en su forma completa de 36 caracteres. Con varios filtros, la entrada tiene que cumplirlos todos; con varias `action`, basta una.
 - **Cada `item`:** `id`, `occurredAt`, `action`, `actor`, `target` (`type` e `id`), `details` y `requestId`. `nextCursor` es `null` en la última página. Paginación y cursor: [guía de la API](api-guidelines.md#por-cursor-keyset-series-temporales).
 - **Orden.** `occurredAt` descendente y, a igualdad, `id` descendente. Varias entradas de una misma transacción comparten instante (borrar una organización con sus proyectos), y el cursor lleva el `id` para que ninguna se salte entre páginas.
-- **`actor`** es `{ "id", "displayName" }`, con el nombre que la cuenta tiene hoy, resuelto en lote para toda la página. Si la cuenta ya no existe, el `id` se mantiene y `displayName` es `null`. Todo el `actor` es `null` cuando no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta. Nunca lleva el email.
+- **`actor`** es `{ "id", "displayName" }`, con el nombre que la cuenta tiene hoy, resuelto en lote para toda la página. Si la cuenta ya no existe, el `id` se mantiene y `displayName` es `null`. Todo el `actor` es `null` cuando no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta, o la pausa de un monitor la hizo el sistema (`monitor.paused` con `cause` `account-disabled`). Nunca lleva el email.
 - **`requestId`** es el `X-Request-Id` de la petición que provocó la acción: el que mandó el cliente o, si no mandó uno válido, el que generó el servidor. Lo elige el cliente, así que es un dato para correlacionar con los logs, no una prueba. Es `null` en las bajas en cascada, que corren en listeners asíncronos fuera de la petición.
 - **Permiso.** `AUDIT_READ` lo tienen `OWNER` y `ADMIN`. Un `MEMBER` o un `VIEWER` reciben `403`, y quien no es miembro, `404`. La organización borrada también da `404`: sus entradas se conservan hasta la purga, para soporte, pero la API no las lee.
 - **Solo se escribe cuando algo cambia.** Un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no dejan entrada. Una acción que se revierte tampoco, y si la entrada no se puede escribir, la acción falla (fail-closed).
@@ -483,7 +497,7 @@ No hay endpoint de escritura: las entradas las escribe el servidor al hacerse ca
 | `member.left` | `member` | `{ "role" }` | El que se va |
 | `project.deleted` | `project` | `{ "name", "cause": "request" \| "organization-deleted" }` | Quien borra el proyecto o la organización |
 | `monitor.deleted` | `monitor` | `{ "name", "projectId", "cause": "request" \| "project-deleted" }` | Quien borra el monitor o el proyecto |
-| `monitor.paused` | `monitor` | `{ "projectId" }` | Quien pausa |
+| `monitor.paused` | `monitor` | `{ "projectId", "cause": "request" \| "account-disabled" }` | Quien pausa. Ninguno con `account-disabled`: la pausa es del sistema (OW-061). Las entradas anteriores a OW-061 no llevan `cause` y siguen siendo válidas |
 | `monitor.resumed` | `monitor` | `{ "projectId" }` | Quien reanuda |
 | `channel.created` | `channel` | `{ "name", "type", "projectId" }` (`projectId` nulo: todos los proyectos) | Quien crea |
 | `channel.updated` | `channel` | `{ "changed": [...] }`: los nombres de los campos que cambiaron, sin sus valores (`name`, `enabled`, `projectId`, `email`, `webhook`) | Quien edita |

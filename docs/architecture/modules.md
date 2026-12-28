@@ -1,6 +1,6 @@
 # Módulos
 
-Estado: diseño inicial · Última revisión: 2026-12-12 · Decisiones: [ADR-001](../adr/ADR-001-modular-monolith.md), [ADR-003](../adr/ADR-003-spring-modulith.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 · Decisiones: [ADR-001](../adr/ADR-001-modular-monolith.md), [ADR-003](../adr/ADR-003-spring-modulith.md)
 
 ## 1. Criterios para definir un módulo
 
@@ -30,9 +30,9 @@ Resultado: **ocho módulos**: `shared`, `egress`, `identity`, `organization`, `m
 
 ### `identity`
 
-- **Es dueño de:** `users` y `refresh_tokens`.
-- **Hace:** registro, login, emisión y validación de JWT, refresh token con rotación, logout, perfil del usuario actual, rate limiting de autenticación y la configuración de Spring Security (`SecurityFilterChain`).
-- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario y `verifiedEmailOf`: el email de una cuenta activa que lo verificó, para decidir sobre algo que exige que el email sea suyo, como aceptar una invitación, OW-038, y `verifiedEmailsOf`: lo mismo para varias cuentas en una sola consulta, OW-046).
+- **Es dueño de:** `users`, `refresh_tokens` y `registration_settings` (el interruptor del registro, OW-061).
+- **Hace:** registro (que consulta el interruptor antes de mirar el email o la contraseña), login, emisión y validación de JWT, refresh token con rotación, logout, perfil del usuario actual, rate limiting de autenticación y la configuración de Spring Security (`SecurityFilterChain`).
+- **API pública:** `UserDirectory` (buscar usuario por id o email, resumen de usuario y `verifiedEmailOf`: el email de una cuenta activa que lo verificó, para decidir sobre algo que exige que el email sea suyo, como aceptar una invitación, OW-038, y `verifiedEmailsOf`: lo mismo para varias cuentas en una sola consulta, OW-046, y `disabledIds`: los ids de todas las cuentas `DISABLED` en una consulta que no carga entidades, para los módulos que detienen lo que esas cuentas tienen en marcha, OW-061).
 - **Publica:** nada en V1.
 - **Escucha:** nada.
 
@@ -40,10 +40,10 @@ Resultado: **ocho módulos**: `shared`, `egress`, `identity`, `organization`, `m
 
 - **Es dueño de:** `organizations`, `memberships`, `projects` e `invitations`.
 - **Hace:** CRUD de organizaciones y proyectos, gestión de miembros y roles, invitaciones (crear, reenviar, revocar y aceptar: la única forma de sumar miembros, OW-038), invariante del último `OWNER` y **decisiones de autorización**.
-- **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), `OrganizationDirectory` (`verifiedMemberEmails`: los emails de los miembros con la cuenta activa y el email verificado, y `nameOf`: el nombre de una organización no borrada; OW-046), los enums `Role` y `Permission`.
+- **API pública:** `AccessControl` (¿puede el usuario U ejercer el permiso P en la organización O o en el proyecto X?), `ProjectDirectory` (bloquear un proyecto no borrado mientras se le añade un monitor), `OrganizationDirectory` (`verifiedMemberEmails`: los emails de los miembros con la cuenta activa y el email verificado, y `nameOf`: el nombre de una organización no borrada; OW-046), los enums `Role` y `Permission`, y `AccountSuspensions` (OW-061): `current()` devuelve una `Suspensions` con las cuentas deshabilitadas y las organizaciones que se quedaron sin ningún `OWNER` activo, y `covers(organizationId, createdBy)` dice si algo de esa organización creado por esa cuenta está suspendido. Se calcula en cada llamada y no se guarda: reactivar una cuenta o sumar un `OWNER` levanta la suspensión al momento, y sin cuentas deshabilitadas, que es lo normal, es una sola consulta. Pasa por `organization` y no por `monitoring` porque solo ella conoce las membresías.
 - **Publica:** `ProjectDeleted`, `OrganizationDeleted` e `InvitationEmailRequested`, y los de las acciones sensibles que escucha `audit` (OW-040): `OrganizationRenamed`, `InvitationCreated`, `InvitationRevoked`, `MemberJoined`, `MemberRoleChanged` y `MemberRemoved`. `OrganizationDeleted` y `ProjectDeleted` llevan además quién borró y, el segundo, el nombre y la causa ([eventos](events.md)).
 - **Escucha:** `InvitationEmailRequested`, su propio evento: el listener (`InvitationEmailListener`) genera el token, guarda su hash y envía el email después del commit, fuera de toda transacción. Pasar por un evento y no llamar al envío desde el servicio mantiene el SMTP fuera de la transacción que bloquea la organización, y deja el reintento al registro de publicaciones ([eventos](events.md)).
-- **Usa:** `UserDirectory` de `identity`, `shared.mail` para enviar y `shared.token` para generar y resumir los tokens.
+- **Usa:** `UserDirectory` de `identity` (también `disabledIds`, para `AccountSuspensions`), `shared.mail` para enviar y `shared.token` para generar y resumir los tokens.
 - **Por qué `OrganizationDirectory`:** `notification` necesita saber qué direcciones son de miembros verificados para decidir a quién envía, y `identity` no está entre sus dependencias permitidas. La pregunta pasa por `organization`, que sí conoce a los miembros y se apoya en `UserDirectory.verifiedEmailsOf` para resolver sus cuentas con una sola consulta, en lugar de una por miembro.
 
 ### `monitoring`
@@ -51,8 +51,9 @@ Resultado: **ocho módulos**: `shared`, `egress`, `identity`, `organization`, `m
 - **Es dueño de:** `monitors`, `monitor_state` y `monitor_checks`.
 - **Hace:** CRUD de monitores, pausa y reanudación, programación de checks, ejecución, evaluación del resultado, máquina de estados del monitor, historial, uptime y percentiles, y retención de checks.
 - **API pública:** `MonitorDirectory` (resúmenes de monitores para otros módulos) y los eventos.
-- **Publica:** `MonitorWentDown`, `MonitorRecovered`, `MonitorPaused`, `MonitorResumed` y `MonitorDeleted`. `MonitorResumed` solo lo escucha `audit`; `MonitorDeleted` lleva el nombre y la causa para el audit log (OW-040).
+- **Publica:** `MonitorWentDown`, `MonitorRecovered`, `MonitorPaused`, `MonitorResumed` y `MonitorDeleted`. `MonitorPaused` lleva la causa (`REQUEST` o `ACCOUNT_DISABLED`) y `pausedBy` nulo cuando pausa el sistema (OW-061). `MonitorResumed` solo lo escucha `audit`; `MonitorDeleted` lleva el nombre y la causa para el audit log (OW-040).
 - **Escucha:** `ProjectDeleted`.
+- **Usa:** `AccountSuspensions` de `organization` (OW-061), para pausar los monitores suspendidos (`SuspendedMonitorsJob`) y para rechazar crear o reanudar uno. **No gana dependencias:** ya dependía de `organization`, y `organization` de `identity`, así que cada módulo lee solo sus tablas y `monitoring` nunca llega a `UserDirectory`.
 
 ### `incident`
 
@@ -170,15 +171,16 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── BlockedTargetException.java       ← API pública
 │   └── internal/     TargetUrlParser, IpRangeClassifier, HostResolver, GuardedDnsResolver, RedirectValidator
 ├── identity/
-│   ├── UserDirectory.java, UserSummary.java          ← API pública (UserDirectory incluye verifiedEmailOf y verifiedEmailsOf)
+│   ├── UserDirectory.java, UserSummary.java          ← API pública (UserDirectory incluye verifiedEmailOf, verifiedEmailsOf y disabledIds)
 │   ├── domain/       User, RefreshToken, UserRepository, RefreshTokenRepository
-│   ├── application/  RegistrationService, AuthenticationService, RefreshTokenService
+│   ├── application/  RegistrationService, RegistrationSwitch, RegistrationClosedException, AuthenticationService, RefreshTokenService
 │   ├── security/     SecurityConfiguration, JwtConfiguration, AuthRateLimiter
 │   └── web/          AuthController, MeController, DTOs
 ├── organization/
 │   ├── AccessControl.java, Permission.java, Role.java  ← API pública
 │   ├── ProjectDirectory.java, ProjectRef.java           ← API pública
 │   ├── OrganizationDirectory.java                       ← API pública (OW-046; DefaultOrganizationDirectory en application)
+│   ├── AccountSuspensions.java, Suspensions.java        ← API pública (OW-061; DefaultAccountSuspensions en application)
 │   ├── ProjectDeleted.java, OrganizationDeleted.java,
 │   │   InvitationEmailRequested.java                    ← eventos publicados
 │   ├── OrganizationRenamed.java, InvitationCreated.java, InvitationRevoked.java,
@@ -196,7 +198,8 @@ src/main/java/io/github/ricardoord/opswatch/
 │   ├── domain/       Monitor, MonitorState, MonitorStatus, MonitorSettings, MonitorSnapshot,
 │   │                 CheckStatus, CheckOutcome, StateTransition, StateChange,
 │   │                 repositorios (MonitorCheckRepository, con JDBC)
-│   ├── application/  MonitorService, MonitorAccess, CheckResultRecorder, MonitorStatsQueries, CheckRetentionJob
+│   ├── application/  MonitorService, MonitorAccess, CheckResultRecorder, MonitorStatsQueries, CheckRetentionJob,
+│   │                 SuspendedMonitorsJob
 │   ├── engine/       CheckDispatcher, CheckClaimer, ClaimedCheck, OverdueChecks, EngineMetrics, HttpMonitorClient,
 │   │                 ProbeRequest, HttpObservation, CheckEvaluator, MonitoringEngineProperties
 │   │   └── http/     ApacheHttpMonitorClient, Deadline, Redirects, Failures

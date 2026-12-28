@@ -1,6 +1,6 @@
 # Diseño de base de datos
 
-Estado: diseño inicial · Última revisión: 2026-12-12 · Decisiones: [ADR-002](../adr/ADR-002-postgresql.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 · Decisiones: [ADR-002](../adr/ADR-002-postgresql.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
 
 El modelo conceptual está en [Modelo de dominio](../architecture/domain-model.md). Este documento baja a PostgreSQL: tipos, claves, índices, bloqueos y un DDL preliminar. **El DDL es un borrador de diseño.** La versión válida será la de `src/main/resources/db/migration` cuando exista.
 
@@ -74,6 +74,7 @@ Cassandra resolvería un volumen de escritura de checks que OpsWatch no tendrá 
 |---|---|---|
 | `organizations`, `projects`, `monitors` | **Lógico** (`deleted_at`) | Tienen historial dependiente (checks, incidentes) que debe sobrevivir, y borrar millones de checks dentro de una petición HTTP sería inaceptable |
 | `memberships`, `notification_channels`, `refresh_tokens` | Físico | Sin historial que conservar. El audit log (OW-040) registra quién borró o quitó a los miembros y los canales, también los canales que se van en cascada con su proyecto o su organización (`ChannelCleanupListener` publica un `ChannelDeleted` por cada uno) |
+| `registration_settings` | Ninguno | Una sola fila (`CHECK (id = 1)`), que el operador actualiza. Si falta, el registro cuenta como cerrado |
 | `monitor_checks` | Físico, por retención | Serie temporal |
 | `audit_log_entries` | Físico, solo por retención | Nada la edita ni la borra salvo la purga por antigüedad (365 días) |
 | `incidents`, `incident_timeline` | Se conservan | Historial |
@@ -96,6 +97,8 @@ Consecuencias del borrado lógico:
 | **Restricciones únicas** | Un incidente activo por monitor, una entrega por (canal, incidente, tipo), email único | Última línea de defensa ante carreras e idempotencia |
 
 **Orden de bloqueos de las confirmaciones de destinatarios (OW-046):** el advisory lock `CHANNELS_OF_ORGANIZATION`, después las filas de `recipient_confirmations` (y las de `channel_recipients`) y al final la fila del canal, que `update` escribe en el `flush` con su `@Version`, sin `FOR UPDATE` previo. Crear un canal toma el advisory lock antes de insertarlo, y `resend`, antes de leer el canal. Borrar un canal (o su proyecto) no toma el advisory lock: si el borrado confirma mientras `update` o `resend` escriben las referencias del mismo canal, la FK de `channel_recipients` hace fallar el cambio con un `500` y se deshace entero, en vez del `409` de un conflicto de versión. Es una carrera rara y no deja nada a medias. Confirmar y el listener que envía el email tocan cada uno una sola fila con un `UPDATE` y no esperan nada más, así que no forman ciclo. La purga toma las filas con `FOR UPDATE SKIP LOCKED` y no espera a nadie. Detalle en el [modelo de dominio](../architecture/domain-model.md#recipientconfirmation).
+
+**Cuentas suspendidas (OW-061):** `SuspendedMonitorsJob` pausa cada monitor en su transacción, con el orden de siempre: `monitor_state` (`FOR UPDATE`) y después `monitors`. No añade ningún orden nuevo. Las consultas que lo alimentan (`MembershipRepository.findOrganizationsWithoutActiveOwner` y `MonitorRepository.findScheduledIdsSuspendedBy`) son de solo lectura y no bloquean. El `UPDATE users` del operador (deshabilitar o reactivar) **sube `version`**: es un escritor más de una fila con `@Version`, y sin la subida un guardado simultáneo de la cuenta, que cargó la fila antes, escribiría `ACTIVE` encima sin fallar ([runbook](../devops/runbook.md#78-queja-por-abuso)). `registration_settings` se lee sin bloqueo en cada registro.
 
 **Audit log (OW-040):** escribir una entrada es un `INSERT` en una tabla sin FK, así que no bloquea filas padre (`FOR KEY SHARE`) ni cambia ningún orden de bloqueos de esta sección. Va en la transacción de la acción y después de sus bloqueos. `ChannelCleanupListener` pasa de `DELETE` a `DELETE … RETURNING id, organization_id, name, type` sobre las mismas filas, para publicar un `ChannelDeleted` por canal.
 
@@ -180,6 +183,15 @@ CREATE TABLE refresh_tokens (
 CREATE UNIQUE INDEX ux_refresh_tokens_token_hash ON refresh_tokens (token_hash);
 CREATE INDEX ix_refresh_tokens_family ON refresh_tokens (family_id);
 CREATE INDEX ix_refresh_tokens_user   ON refresh_tokens (user_id);
+
+-- OW-061 (V16): el interruptor del registro. Una sola fila, que el operador cambia por SQL y la aplicación lee en cada registro.
+-- Sin la fila, el registro cuenta como cerrado. Aditiva: una versión anterior no conoce la tabla y sigue funcionando.
+CREATE TABLE registration_settings (
+    id                smallint PRIMARY KEY DEFAULT 1,
+    registration_open boolean  NOT NULL,
+    CONSTRAINT ck_registration_settings_single CHECK (id = 1)
+);
+INSERT INTO registration_settings (registration_open) VALUES (true);
 
 -- ============ organization ============
 CREATE TABLE organizations (

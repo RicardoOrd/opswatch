@@ -40,6 +40,8 @@ import org.springframework.security.web.FilterChainProxy;
             "opswatch.notification.delivery.enabled=false",
             // The retry would resubmit the failed publications of the shared database, as the engine would check
             "opswatch.events.retry.enabled=false",
+            // The job would pause the monitors of the disabled accounts that other tests leave in the shared database
+            "opswatch.monitoring.suspension.enabled=false",
             // Required in every environment (OW-037)
             "opswatch.mail.from=OpsWatch <alerts@opswatch.test>",
             // An SMTP server that is not there: the application must stay healthy and ready without it

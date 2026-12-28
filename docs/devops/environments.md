@@ -1,6 +1,6 @@
 # Entornos, configuración y secretos
 
-Estado: diseño inicial · Última revisión: 2026-12-18
+Estado: diseño inicial · Última revisión: 2026-12-28
 
 ## Perfiles
 
@@ -133,6 +133,8 @@ Los rangos de validación del dominio (intervalo de 30 a 3600 s, timeout de 1 a 
 | `opswatch.monitoring.engine.overdue-threshold` | `5s` | Cuánto tiene que llevar vencido un monitor para contar en `opswatch_monitor_checks_overdue`, que se recalcula cada 15 s (OW-030) |
 | `opswatch.monitoring.engine.shutdown-grace` | `5s` | En el apagado, lo que se espera a los checks en vuelo después del deadline más lejano de ellos. Lo que siga en vuelo se abandona sin guardar su resultado (OW-026) |
 | `opswatch.monitoring.engine.user-agent` | `OpsWatch-Monitor/<versión del pom> (+https://github.com/RicardoOrd/opswatch)` | En `application.yml`: Maven pone la versión al copiar los recursos. No puede quedar vacío |
+| `opswatch.monitoring.suspension.enabled` | `true` | Activa `SuspendedMonitorsJob`, que pausa los monitores de las cuentas deshabilitadas y de las organizaciones sin `OWNER` activo (OW-061, [detalle](../architecture/monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)). `false` en el perfil `test` (pausaría, a mitad de otro test, los monitores de las cuentas que ese test deshabilita en la base compartida) y en todo contexto de test sin ese perfil. Es independiente del motor: con `engine.enabled=false` y el job activo, la instancia sigue pausando. Corre en cada instancia que lo tenga activo; dos a la vez no se pisan |
+| `opswatch.monitoring.suspension.interval` | `30s` | Cada cuánto corre (`fixedRate`, no `fixedDelay`: [por qué](../architecture/monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)). Con ninguna cuenta deshabilitada, cada vuelta es una consulta. Es el tiempo hasta la pausa: baja el valor para acortarlo, sube el coste en consultas |
 
 ### Egress
 

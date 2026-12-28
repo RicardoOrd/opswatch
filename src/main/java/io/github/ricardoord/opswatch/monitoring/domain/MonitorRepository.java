@@ -72,4 +72,20 @@ public interface MonitorRepository extends JpaRepository<Monitor, UUID> {
             WHERE m.projectId = :projectId AND m.deletedAt IS NULL
             GROUP BY s.status""")
     List<StatusCount> countActiveByStatus(UUID projectId);
+
+    /**
+     * The monitors not deleted and not paused that a suspension covers: created by one of the accounts, or in one of the
+     * organizations. Ids and not entities, as {@link #findActiveIdsOfProject}: whoever pauses each one reads it
+     * afterwards, locked.
+     *
+     * <p>Native, with the ids as {@code uuid[]} parameters: an {@code IN} list takes a bind parameter per id, and the
+     * driver stops at 65 535 of them. Either array may be empty.
+     */
+    @Query(nativeQuery = true, value = """
+            SELECT m.id FROM monitors m
+            JOIN monitor_state s ON s.monitor_id = m.id
+            WHERE m.deleted_at IS NULL AND s.status <> 'PAUSED'
+                AND (m.created_by = ANY (:accountIds) OR m.organization_id = ANY (:organizationIds))
+            ORDER BY m.id""")
+    List<UUID> findScheduledIdsSuspendedBy(UUID[] accountIds, UUID[] organizationIds);
 }

@@ -241,6 +241,49 @@ describe('MonitorFormPage (new)', () => {
     expect(messageOf(app, field(app.root, 'Name'))).toContain('already exists');
   });
 
+  it('shows the detail of a 409 business-rule-violation in the alert and marks no field', async () => {
+    const app = await openNew();
+    type(field(app.root, 'Name'), 'Payments');
+    type(field(app.root, 'URL'), 'https://api.example.org/');
+
+    await submit(app, 'Create monitor');
+    (await app.next(POST)).flush(
+      {
+        code: 'business-rule-violation',
+        status: 409,
+        detail: 'This account cannot start monitors.',
+        requestId: 'req-rule',
+      },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await app.settle();
+
+    const alert = app.root.querySelector('[role="alert"]');
+    expect(text(alert)).toContain('This account cannot start monitors.');
+    expect(text(alert)).not.toContain('business-rule-violation');
+    expect(text(alert)).not.toContain('req-rule');
+    expect(app.root.querySelector('[aria-invalid="true"]')).toBeNull();
+    expect(TestBed.inject(Router).url).toBe('/orgs/o1/projects/p1/monitors/new');
+  });
+
+  it('shows the generic message for a 409 business-rule-violation without detail', async () => {
+    const app = await openNew();
+    type(field(app.root, 'Name'), 'Payments');
+    type(field(app.root, 'URL'), 'https://api.example.org/');
+
+    await submit(app, 'Create monitor');
+    (await app.next(POST)).flush(
+      { code: 'business-rule-violation', status: 409, requestId: 'req-rule' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await app.settle();
+
+    const alert = app.root.querySelector('[role="alert"]');
+    expect(text(alert)).toContain('That action is not allowed in the current state.');
+    expect(text(alert)).not.toContain('req-rule');
+    expect(app.root.querySelector('[aria-invalid="true"]')).toBeNull();
+  });
+
   it('does not offer the form to a viewer', async () => {
     const app = await openNew('VIEWER');
 

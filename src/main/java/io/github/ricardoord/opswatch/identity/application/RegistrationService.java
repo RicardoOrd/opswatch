@@ -38,6 +38,7 @@ public class RegistrationService {
 
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
+    private final RegistrationSwitch registrationSwitch;
     private final CommonPasswords commonPasswords;
     private final RegistrationNotices notices;
     private final IdGenerator ids;
@@ -48,6 +49,7 @@ public class RegistrationService {
     public RegistrationService(
             UserRepository users,
             PasswordEncoder passwordEncoder,
+            RegistrationSwitch registrationSwitch,
             CommonPasswords commonPasswords,
             RegistrationNotices notices,
             IdGenerator ids,
@@ -56,6 +58,7 @@ public class RegistrationService {
             ApplicationEventPublisher events) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
+        this.registrationSwitch = registrationSwitch;
         this.commonPasswords = commonPasswords;
         this.notices = notices;
         this.ids = ids;
@@ -72,9 +75,15 @@ public class RegistrationService {
      * @param password already validated against {@link io.github.ricardoord.opswatch.identity.domain.PasswordRules}
      * @param clientAddress for the security log only
      * @return what happened, for the log and the tests: the API answers the same for both
+     * @throws RegistrationClosedException if the operator closed registration (403). Checked first of all, before the
+     *     password, the email and the hash: the answer is the same for every email and costs no bcrypt
      * @throws InvalidFieldException with {@code common-password} on {@code password} if it is a common password
      */
     public RegistrationOutcome register(String email, String displayName, String password, String clientAddress) {
+        if (!registrationSwitch.isOpen()) {
+            logRejected(clientAddress);
+            throw new RegistrationClosedException();
+        }
         // Before looking at the email: the answer about the password must not depend on whether the account exists
         commonPasswords.rejectIfCommon("password", password);
         String normalizedEmail = User.normalizeEmail(email);
@@ -132,6 +141,16 @@ public class RegistrationService {
                 .addKeyValue("user.email.hash", EmailHash.of(normalizedEmail))
                 .addKeyValue("client.address", clientAddress)
                 .log("Registration requested");
+    }
+
+    /** A security event: the address only. The email was never read, and nothing that identifies it is kept. */
+    private static void logRejected(String clientAddress) {
+        log.atInfo()
+                .addKeyValue("event.category", "security")
+                .addKeyValue("event.action", "auth.register.rejected")
+                .addKeyValue("event.outcome", "closed")
+                .addKeyValue("client.address", clientAddress)
+                .log("Registration rejected: it is closed");
     }
 
     private static @Nullable String violatedConstraint(Throwable ex) {

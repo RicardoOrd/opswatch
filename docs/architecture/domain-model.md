@@ -1,6 +1,6 @@
 # Modelo de dominio
 
-Estado: diseño inicial · Última revisión: 2026-12-12
+Estado: diseño inicial · Última revisión: 2026-12-28
 
 Este documento define las entidades, su responsabilidad, campos, reglas y ciclo de vida. El DDL preliminar está en [Diseño de base de datos](../database/database-design.md). Los límites configurables (cuotas, rangos, TTL) están en el [catálogo de propiedades](../devops/environments.md#catálogo-de-propiedades).
 
@@ -201,7 +201,7 @@ erDiagram
 - `passwordHash` nunca sale del módulo, ni en DTOs ni en logs.
 - Un usuario `DISABLED` no puede hacer login ni refresh. Sus refresh tokens se revocan al deshabilitarlo.
 
-**Ciclo de vida:** registrado (`ACTIVE`) → `DISABLED`, por acción administrativa futura. El borrado de cuenta queda para después de V1: borra las membresías y pone a nulo las referencias de autoría.
+**Ciclo de vida:** registrado (`ACTIVE`) → `DISABLED`, que hace el operador con un `UPDATE` por SQL: no hay pantalla ni API de administración, y la aplicación no escribe `DISABLED` nunca ([runbook](../devops/runbook.md#78-queja-por-abuso)). Ese `UPDATE` sube `version`; si no, un guardado simultáneo de la cuenta la devuelve a `ACTIVE`. Se vuelve a `ACTIVE` con el `UPDATE` inverso. Desde OW-061, deshabilitar una cuenta pausa sus monitores ([suspensión](monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)); reactivarla no los reanuda. El borrado de cuenta queda para después de V1: borra las membresías y pone a nulo las referencias de autoría.
 
 ### RefreshToken
 
@@ -224,6 +224,20 @@ erDiagram
 - Si llega un token ya rotado, se asume robo: se revoca **toda la familia** (`REUSE_DETECTED`) y se registra un evento de seguridad.
 - Cambiar la contraseña revoca todas las familias del usuario.
 - Un job purga los tokens vencidos hace más de 7 días.
+
+### RegistrationSettings
+
+**Responsabilidad:** si el registro está abierto (OW-061). No es una entidad JPA: `RegistrationSwitch` la lee con `JdbcClient` en cada registro y nunca la guarda en memoria, así que cerrarlo es un `UPDATE` con efecto inmediato en todas las instancias.
+
+| Campo | Tipo SQL | Restricciones |
+|---|---|---|
+| `id` | `smallint` | PK, por defecto `1`; `CHECK (id = 1)`: solo puede haber una fila |
+| `registration_open` | `boolean` | Obligatorio. La migración V16 inserta la fila con `true` |
+
+**Reglas:**
+- **Sin la fila, el registro cuenta como cerrado.**
+- Cerrado es para todos, también para quien tiene una invitación y todavía no tiene cuenta. No afecta a quien ya la tiene.
+- Lo cambia el operador por SQL ([runbook 7.4](../devops/runbook.md#74-emails-que-no-llegan)). La aplicación no lo escribe.
 
 ## 5. Módulo `organization`
 
@@ -264,6 +278,7 @@ erDiagram
 - **Siempre hay al menos un `OWNER`.** Cualquier cambio que pueda dejar la organización sin dueño (degradar, expulsar o abandonar) toma antes un bloqueo `SELECT … FOR UPDATE` sobre la fila de `organizations`. Así, dos `OWNER` que se degradan el uno al otro a la vez no pueden dejarla huérfana.
 - Solo un `OWNER` asigna o retira los roles `OWNER` y `ADMIN`.
 - Un `ADMIN` gestiona `MEMBER` y `VIEWER`: los invita, les cambia el rol entre esos dos y los expulsa.
+- **Un `OWNER` deshabilitado no cuenta como dueño** (OW-061). Una organización con `OWNER` y ninguno activo queda suspendida: todos sus monitores se pausan, sean de quien sean. Con otro `OWNER` activo, solo caen los que creó la cuenta deshabilitada ([`AccountSuspensions`](modules.md#organization)).
 - Cualquier miembro puede abandonar la organización, salvo el último `OWNER`. Por lo mismo, puede bajarse su propio rol sin permiso de gestión; subírselo, nunca.
 - Máximo `opswatch.limits.members-per-organization` miembros. La cuota cuenta también las [invitaciones](#invitation) pendientes sin caducar.
 - **Un miembro entra solo aceptando una invitación** (OW-038), o creando la organización. No hay alta directa por email: `POST …/members` se retiró porque su `404` decía si un email tenía cuenta ([T-06](../security/threat-model.md)).
@@ -362,6 +377,7 @@ En una sola fila, cada check incrementaría `version` y casi toda edición human
 - Las invariantes se comprueban sobre el estado resultante de cada cambio, no solo sobre los campos que llegan.
 - La URL se valida al crear y al editar: sintaxis, esquema, puerto y resolución DNS actual. La validación de seguridad definitiva ocurre en cada conexión.
 - Los nombres de header no pueden estar en la lista de bloqueados (`Host`, `Content-Length`, `Connection`, `Transfer-Encoding`, `Proxy-*`, `Cookie` y los de metadata cloud; ver [SSRF](../security/ssrf-protection.md#capa-4-restricciones-de-la-petición)). Nombres y valores no pueden contener `CR` ni `LF`.
+- **Suspendido (OW-061):** un monitor está suspendido cuando su `createdBy` tiene la cuenta `DISABLED` o su organización no tiene ningún `OWNER` activo. `SuspendedMonitorsJob` lo pausa solo; mientras la suspensión dure, `resume` da `409 business-rule-violation`. Si `createdBy` es nulo (la cuenta se borró), solo cuenta la organización. Reactivar la cuenta no lo reanuda.
 - Cambiar `intervalSeconds` reprograma `next_check_at`, salvo si el monitor está pausado. Cambiar la URL no reinicia el estado: los siguientes checks lo corrigen de forma natural.
 - Los headers se cifran con el id del monitor en el dato asociado, de forma explícita en el servicio y no con un `AttributeConverter`, que al leer no conoce el id ([cifrado](../security/security-architecture.md#cifrado-de-datos-sensibles-en-la-base-de-datos)).
 
@@ -428,7 +444,8 @@ stateDiagram-v2
 | `DOWN` | `DOWN` | — | `DOWN` | — |
 | `DOWN` | `UP` o `DEGRADED` | `consecutive_successes < recovery_threshold` | `DOWN` | — |
 | `DOWN` | `UP` o `DEGRADED` | `consecutive_successes ≥ recovery_threshold` | `UP` o `DEGRADED` | `MonitorRecovered` |
-| cualquiera | pause | — | `PAUSED` | `MonitorPaused` |
+| cualquiera | pause | — | `PAUSED` | `MonitorPaused` (`cause = REQUEST`, con `pausedBy`) |
+| cualquiera menos `PAUSED` | monitor suspendido (OW-061) | su creador está deshabilitado, o su organización no tiene `OWNER` activo | `PAUSED` | `MonitorPaused` (`cause = ACCOUNT_DISABLED`, sin `pausedBy`) |
 | `PAUSED` | resultado de un check que ya estaba en vuelo | — | `PAUSED` | — (el check se guarda y el estado no cambia) |
 | cualquiera | resultado de un check que empezó antes de `status_changed_at` | en vuelo durante una pausa y una reanudación | sin cambio | — (el check se guarda; pertenece al monitor de antes de reanudarlo) |
 
@@ -609,7 +626,7 @@ Una fila de `audit_log_entries`: quién hizo qué, sobre qué y cuándo (OW-040,
 | `id` | `uuid` | PK, UUIDv7 de `IdGenerator` |
 | `organization_id` | `uuid` | **Sin FK.** La entrada sobrevive a la organización, que se borra de forma lógica, hasta la purga |
 | `occurred_at` | `timestamptz` | El `occurredAt` del evento, truncado a microsegundos al escribir |
-| `actor_user_id` | `uuid` | **Sin FK.** Nulo si no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta |
+| `actor_user_id` | `uuid` | **Sin FK.** Nulo si no hubo usuario: el titular de un buzón que confirma o se da de baja no tiene cuenta, o la pausa de un monitor suspendido (`monitor.paused` con `cause` `account-disabled`) |
 | `action` | `text` | Del catálogo cerrado (`AuditAction`), con la forma `^[a-z]+\.[a-z_]+$`: `member.role_changed` |
 | `target_type` | `text` | `organization`, `invitation`, `member`, `project`, `monitor`, `channel` o `recipient` |
 | `target_id` | `uuid` | El id del objeto. Para `member.*`, el del usuario; para `recipient.*`, el de la confirmación (que representa la dirección) |

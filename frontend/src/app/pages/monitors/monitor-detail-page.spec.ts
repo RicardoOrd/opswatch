@@ -311,6 +311,50 @@ describe('MonitorDetailPage', () => {
     expect(button(app.root, 'Pause')).not.toBeNull();
   });
 
+  it('shows the detail of a resume refused by a business rule, without the code or the request ID', async () => {
+    const app = await openDetail('OWNER', {
+      monitorBody: monitor({ state: { status: 'PAUSED', statusChangedAt: new Date().toISOString() } }),
+    });
+
+    (button(app.root, 'Resume') as HTMLButtonElement).click();
+    await app.answer(
+      POST('resume'),
+      {
+        code: 'business-rule-violation',
+        status: 409,
+        detail: 'This monitor is suspended. Create it again to keep checking its URL.',
+        requestId: 'req-409',
+      },
+      { status: 409 },
+    );
+    await app.settle();
+
+    const alert = app.root.querySelector('[role="alert"]');
+    expect(text(alert)).toContain('This monitor is suspended. Create it again to keep checking its URL.');
+    expect(text(alert)).not.toContain('business-rule-violation');
+    expect(text(alert)).not.toContain('req-409');
+    expect(alert?.querySelector('.reference')).toBeNull();
+    expect(button(app.root, 'Resume')).not.toBeNull();
+  });
+
+  it('shows the generic message when the refused resume has no detail', async () => {
+    const app = await openDetail('OWNER', {
+      monitorBody: monitor({ state: { status: 'PAUSED', statusChangedAt: new Date().toISOString() } }),
+    });
+
+    (button(app.root, 'Resume') as HTMLButtonElement).click();
+    await app.answer(
+      POST('resume'),
+      { code: 'business-rule-violation', status: 409, requestId: 'req-409' },
+      { status: 409 },
+    );
+    await app.settle();
+
+    const alert = app.root.querySelector('[role="alert"]');
+    expect(text(alert)).toContain('That action is not allowed in the current state.');
+    expect(text(alert)).not.toContain('req-409');
+  });
+
   it('asks before deleting, and goes back to the list with a toast', async () => {
     const app = await openDetail('OWNER');
 

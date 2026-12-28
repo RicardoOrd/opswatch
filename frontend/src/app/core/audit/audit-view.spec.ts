@@ -89,6 +89,16 @@ describe('actorText', () => {
     );
   });
 
+  it('names the system as the actor of a monitor paused because an account is disabled', () => {
+    const paused = auditEntry({
+      action: 'monitor.paused',
+      actor: null,
+      target: { type: 'monitor', id: 'm1' },
+      details: { projectId: 'p1', cause: 'account-disabled' },
+    }) as AuditEntry;
+    expect(actorText(paused)).toBe(SYSTEM_ACTOR);
+  });
+
   it('says «Email recipient» for the actions of the recipients, and «OpsWatch» for the rest', () => {
     expect(actorText(auditEntry({ action: 'recipient.confirmed', actor: null }) as AuditEntry)).toBe(
       EMAIL_RECIPIENT,
@@ -185,6 +195,43 @@ describe('auditDetails', () => {
       expect(details.text).toBeNull();
       expect(details.monitor).toEqual({ projectId: 'p1', monitorId: 'm1' });
     }
+  });
+
+  it('monitor.paused by the system says why and keeps the link to the monitor', () => {
+    const details = auditDetails(
+      entry('monitor.paused', { projectId: 'p1', cause: 'account-disabled' }, { type: 'monitor', id: 'm1' }),
+      MEMBERS,
+    );
+    expect(details.text).toBe('Paused because an account is disabled');
+    expect(details.monitor).toEqual({ projectId: 'p1', monitorId: 'm1' });
+  });
+
+  it('monitor.paused by request, with an unknown cause or with no cause: only the link', () => {
+    for (const extra of [{ cause: 'request' }, { cause: 'something-new' }, {}]) {
+      const details = auditDetails(
+        entry('monitor.paused', { projectId: 'p1', ...extra }, { type: 'monitor', id: 'm1' }),
+        MEMBERS,
+      );
+      expect(details.text).toBeNull();
+      expect(details.monitor).toEqual({ projectId: 'p1', monitorId: 'm1' });
+    }
+  });
+
+  it('monitor.resumed ignores a cause: only the link', () => {
+    const details = auditDetails(
+      entry('monitor.resumed', { projectId: 'p1', cause: 'account-disabled' }, { type: 'monitor', id: 'm1' }),
+      MEMBERS,
+    );
+    expect(details.text).toBeNull();
+    expect(details.monitor).toEqual({ projectId: 'p1', monitorId: 'm1' });
+  });
+
+  it('monitor.paused by the system without a monitor to link still says why', () => {
+    const details = auditDetails(
+      entry('monitor.paused', { cause: 'account-disabled' }, { type: 'monitor', id: 'm1' }),
+      MEMBERS,
+    );
+    expect(details).toEqual({ text: 'Paused because an account is disabled', monitor: null });
   });
 
   it('channel.created: the name and the type', () => {

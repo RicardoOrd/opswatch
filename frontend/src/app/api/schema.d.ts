@@ -1736,7 +1736,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Accepted, always, with no body */
+            /** @description Accepted, with no body, whether the email is registered or not */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -1745,6 +1745,15 @@ export interface operations {
             };
             /** @description Invalid fields, malformed JSON or unknown properties */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description registration-closed: the operator closed registration. The same answer for every email, registered or not, and for an invitation that is waiting for its account */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2677,7 +2686,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetail"];
                 };
             };
-            /** @description It is not paused */
+            /** @description conflict: it is not paused. business-rule-violation: the monitor is suspended (its creator is disabled, or its organization has no active owner) or the caller's account cannot start monitors (it is disabled) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4673,7 +4682,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetail"];
                 };
             };
-            /** @description The project already has a monitor with this name, whatever its case */
+            /** @description conflict: the project already has a monitor with this name, whatever its case. business-rule-violation: monitoring is suspended in the organization (it has no active owner) or the caller's account cannot start monitors (it is disabled) */
             409: {
                 headers: {
                     [name: string]: unknown;

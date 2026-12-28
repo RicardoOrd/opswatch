@@ -105,6 +105,8 @@ export type AuditDetails = {
   readonly monitor: { readonly projectId: string; readonly monitorId: string } | null;
 };
 
+const PAUSED_ACCOUNT_DISABLED = 'Paused because an account is disabled';
+
 const NO_DETAILS: AuditDetails = { text: null, monitor: null };
 const text = (value: string | null): AuditDetails => ({ text: value, monitor: null });
 
@@ -160,9 +162,14 @@ export function auditDetails(entry: AuditEntry, members: NameSource): AuditDetai
     case 'monitor.resumed': {
       const projectId = stringOf(details['projectId']);
       const monitorId = entry.target?.id;
+      // Only the system pause says why: a pause by request, an unknown cause or an old entry (no `cause`) stay as they were.
+      const why =
+        entry.action === 'monitor.paused' && details['cause'] === 'account-disabled'
+          ? PAUSED_ACCOUNT_DISABLED
+          : null;
       return projectId !== null && monitorId
-        ? { text: null, monitor: { projectId, monitorId } }
-        : NO_DETAILS;
+        ? { text: why, monitor: { projectId, monitorId } }
+        : text(why);
     }
     case 'channel.created':
       return channelNamed(details, null, '');

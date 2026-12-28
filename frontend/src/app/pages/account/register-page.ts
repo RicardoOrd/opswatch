@@ -65,6 +65,8 @@ export class RegisterPage {
   protected readonly serverErrors = signal<Readonly<Record<string, string>>>({});
   /** The address the form was sent with: the confirmation never says whether it was new. */
   protected readonly sentTo = signal<string | null>(null);
+  /** The API refused the sign-up because the registration is closed: not an error, a state of its own. */
+  protected readonly closed = signal(false);
 
   constructor() {
     this.form.valueChanges.pipe(takeUntilDestroyed()).subscribe(() => this.serverErrors.set({}));
@@ -84,6 +86,12 @@ export class RegisterPage {
       this.sentTo.set(email.trim());
     } catch (error) {
       const problem = toProblem(error);
+      if (problem.status === 403 && problem.code === 'registration-closed') {
+        // Nothing of the form is kept: the password must not stay in memory in a page that cannot use it.
+        this.form.reset();
+        this.closed.set(true);
+        return;
+      }
       this.problem.set(problem);
       this.serverErrors.set(fieldMessages(problem));
       focusFirstInvalid(this.host, this.injector);

@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el despliegue de la v1.0.0 — V1 desplegada**, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 a OW-060. Antes de abrir el registro en producción va también OW-061 ([plan](../../PLAN_OW-061_2026-12-28.md)). Antes fue el frontend, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el despliegue de la v1.0.0 — V1 desplegada**, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 a OW-060. OW-061 (cuentas suspendidas y cierre del registro, [plan](../../PLAN_OW-061_2026-12-28.md)) está **Hecha** y iba antes de abrir el registro en producción. Antes fue el frontend, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -1567,7 +1567,7 @@ Huecos y contradicciones corregidos:
 
 ## v1.0.0 — V1 desplegada
 
-El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051: hecha en #170. Después va el despliegue, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 → OW-057 y OW-058 → OW-059 → OW-060. Solo OW-060 necesita el servidor; el resto se prueba en un runner de GitHub. OW-061 (abuso) no depende del servidor y va antes de abrir el registro en producción. El email sale por Resend (decidido el 2026-12-21) y el hosting sigue abierto.
+El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md) y el [ADR-014](../adr/ADR-014-frontend-angular.md): Angular 22 en `frontend/`, construido por Maven y servido por la aplicación desde el jar. Orden por dependencias: OW-051 → OW-052 → OW-053 → OW-054 → OW-055. La F0 del plan (el diseño en `docs/design/`) es un PR de documentación sin issue y va antes de OW-051: hecha en #170. Después va el despliegue, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 → OW-057 y OW-058 → OW-059 → OW-060. Solo OW-060 necesita el servidor; el resto se prueba en un runner de GitHub. OW-061 (abuso) no depende del servidor, está hecha y iba antes de abrir el registro en producción. El email sale por Resend (decidido el 2026-12-21) y el hosting sigue abierto.
 
 ### OW-051 · Base del frontend: Angular en el jar, cadena de seguridad y CSP con nonce
 `architecture` `security` `devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
@@ -1841,18 +1841,24 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** README con la URL de la demo; threat model y registro de riesgos al día. La release v1.0.0 va en su propia issue.
 
 ### OW-061 · Cuentas suspendidas y cierre del registro
-`feature` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`feature` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** deshabilitar una cuenta le impide entrar, pero sus monitores siguen enviando peticiones, y no hay forma de cerrar el registro. Salió al escribir el [runbook](../devops/runbook.md) (OW-060). Con el registro abierto, ante una queja por abuso solo queda pausar monitores por SQL o parar la aplicación. [Plan](../../PLAN_OW-061_2026-12-28.md).
 - **Objective:** el operador detiene los monitores de una cuenta y cierra el registro con una sentencia SQL cada cosa, sin reiniciar.
 - **Tasks:**
-  - [ ] `AccountSuspensions` en `organization`: las cuentas deshabilitadas y las organizaciones sin ningún `OWNER` activo.
-  - [ ] `SuspendedMonitorsJob` en `monitoring`: cada 30 s pausa los monitores programados de unas y otras.
-  - [ ] `409` al reanudar un monitor suspendido y al crear uno en una organización sin `OWNER` activo.
-  - [ ] La causa de la pausa en `MonitorPaused` y en el audit log, sin actor cuando la hace el sistema.
-  - [ ] `V16`: `registration_settings`, y `403 registration-closed` en `POST /api/v1/auth/register`.
-  - [ ] Interfaz: el estado «registro cerrado» y la causa de la pausa en el audit log.
-  - [ ] Runbook (§7.4, §7.8 y §9) y el resto de la documentación afectada.
+  - [x] `AccountSuspensions` en `organization`: las cuentas deshabilitadas y las organizaciones sin ningún `OWNER` activo (`UserDirectory.disabledIds` en `identity`).
+  - [x] `SuspendedMonitorsJob` en `monitoring`: cada 30 s pausa los monitores programados de unas y otras.
+  - [x] `409 business-rule-violation` al reanudar un monitor suspendido y al crear uno en una organización sin `OWNER` activo.
+  - [x] La causa de la pausa en `MonitorPaused` y en el audit log, sin actor cuando la hace el sistema.
+  - [x] `V16`: `registration_settings`, y `403 registration-closed` en `POST /api/v1/auth/register`.
+  - [x] Interfaz: el estado «registro cerrado» y la causa de la pausa en el audit log.
+  - [x] Runbook (§7.4, §7.8 y §9) y el resto de la documentación afectada.
+  - [x] **Añadido:** el `409` es `business-rule-violation` y no `conflict`: `conflict` es de los duplicados, y la interfaz lo trata así (en el formulario marca el nombre como repetido y en el detalle recarga sin decir nada). La interfaz enseña el `detail` de ese `409` en el detalle y en el formulario del monitor.
+  - [x] **Añadido:** también se rechaza a quien hace la petición si su cuenta está deshabilitada, al crear y al reanudar, no solo por el creador del monitor o la organización. Sin eso, una cuenta deshabilitada con un access token vivo podía reanudar el monitor de otra persona y dejarlo en marcha.
+  - [x] **Añadido:** el job usa `fixedRate` con una guarda contra solapes, no `fixedDelay`: con hilos virtuales, Spring corre todos los `fixedDelay` en un solo hilo, el del dispatcher del motor, y pausar cientos de monitores habría frenado los checks de todos.
+  - [x] **Añadido:** las consultas del job reciben arrays (`= ANY`), no listas `IN`: el driver admite 65 535 parámetros por sentencia, y deshabilitar cuentas en masa no debe poder romper el job.
+  - [x] **Añadido:** el `UPDATE users` del runbook sube `version`, y `AccountDisablingIT` lo prueba contra un guardado simultáneo.
+  - [x] **Añadido:** los eventos de seguridad `monitor.suspended` (por monitor pausado, sin nombre ni URL) y `auth.register.rejected` (con la IP y sin el email).
 - **Acceptance Criteria:**
   - tras deshabilitar una cuenta, ningún check de sus monitores empieza pasado un minuto, y sus incidentes abiertos se resuelven;
   - los monitores de los demás no cambian;
@@ -1860,7 +1866,8 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
   - con el registro cerrado, la respuesta es la misma para un email nuevo y para uno registrado, y no se crea ninguna cuenta ni sale ningún email;
   - abrir y cerrar el registro no necesita reiniciar.
 - **Testing:** integración de la suspensión, del job (con el motor, el incidente y el audit log), del `UPDATE` del runbook contra un guardado simultáneo y del registro cerrado; Vitest de la interfaz.
-- **Security considerations:** T-26 y R-09. El `403` se decide antes de mirar el email (T-06). El access token de una cuenta deshabilitada vale hasta 15 minutos, como tras un logout.
+  - **Sin probar:** nada de esto se ha ejecutado en un servidor real; el `UPDATE` y el job se prueban contra PostgreSQL con Testcontainers.
+- **Security considerations:** T-26 y R-09. El `403` se decide antes de mirar el email (T-06). El access token de una cuenta deshabilitada vale hasta 15 minutos, como tras un logout: en ese rato puede editar un monitor ajeno de su organización, pero no crear ni reanudar ninguno. Un cómplice que también es `OWNER` mantiene viva la organización: el operador deshabilita las dos cuentas.
 - **Dependencies:** OW-055. No necesita el servidor. Va antes de abrir el registro en producción.
 - **Definition of Done:** threat model, registro de riesgos y runbook al día.
 

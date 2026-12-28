@@ -374,7 +374,7 @@ class AuditActionsIT {
         assertThat(paused.actor()).isEqualTo(member.id());
         assertThat(paused.targetType()).isEqualTo("monitor");
         assertThat(paused.targetId()).isEqualTo(monitor);
-        assertThat(paused.details()).isEqualTo(details("projectId", project.toString()));
+        assertThat(paused.details()).isEqualTo(details("projectId", project.toString(), "cause", "request"));
         assertThat(paused.requestId()).isEqualTo(kit.lastRequestId());
         // Pausing what is paused is a conflict and leaves nothing
         assertThat(kit.pause(member, monitor)).hasStatus(409);

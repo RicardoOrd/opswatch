@@ -90,6 +90,8 @@ export class ProblemAlert {
   readonly problem = input.required<Problem>();
   /** Replaces the message of the `code` when a page knows better (for example a `401` on login). */
   readonly text = input<string>();
+  /** For a problem nobody needs support for (a refused action that explains itself): no code or request ID. */
+  readonly quiet = input(false);
 
   protected readonly copied = signal(false);
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +99,7 @@ export class ProblemAlert {
   protected readonly message = computed(() => this.text() ?? problemMessage(this.problem()));
   protected readonly reference = computed(() => {
     const problem = this.problem();
-    return showsReference(problem) && problem.requestId
+    return !this.quiet() && showsReference(problem) && problem.requestId
       ? { code: problem.code, requestId: problem.requestId }
       : null;
   });

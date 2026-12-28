@@ -25,7 +25,13 @@ import {
 } from '../../core/monitoring/monitor-form';
 import { Monitor, MonitoringApi } from '../../core/monitoring/monitoring-api';
 import { can } from '../../core/permissions/permissions';
-import { Problem, isStaleWrite, toProblem } from '../../core/problem/problem';
+import {
+  Problem,
+  isRuleViolation,
+  isStaleWrite,
+  ruleViolationText,
+  toProblem,
+} from '../../core/problem/problem';
 import { ToastService } from '../../core/toast/toast.service';
 import { notBlank } from '../../core/validators';
 import { ShellNotFound } from '../../shell/shell-not-found';
@@ -105,7 +111,11 @@ const newHeaderRow = (name = '', value = ''): HeaderGroup =>
           }
         } @else {
           @if (problem(); as failure) {
-            <ow-problem-alert [problem]="failure">
+            <ow-problem-alert
+              [problem]="failure"
+              [text]="ruleText(failure)"
+              [quiet]="isRuleViolation(failure)"
+            >
               @if (stale()) {
                 <button type="button" class="btn btn-secondary btn-sm" (click)="reload()">
                   Reload
@@ -408,6 +418,8 @@ export class MonitorFormPage {
   protected readonly busy = signal(false);
   protected readonly problem = signal<Problem | null>(null);
   protected readonly errors = signal<Readonly<Record<string, string>>>({});
+  protected readonly isRuleViolation = isRuleViolation;
+  protected readonly ruleText = ruleViolationText;
   protected readonly stale = computed(() => {
     const problem = this.problem();
     return problem !== null && isStaleWrite(problem);

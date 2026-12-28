@@ -1,6 +1,6 @@
 # Guía de diseño de la API
 
-Estado: diseño inicial · Última revisión: 2026-12-14 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 · Catálogo: [endpoints-v1.md](endpoints-v1.md)
 
 ## 1. Principios
 
@@ -132,12 +132,13 @@ Todos los errores usan `application/problem+json` con el soporte `ProblemDetail`
 | <a id="unauthenticated"></a>`unauthenticated` | 401 | Falta el token, es inválido o caducó |
 | <a id="invalid-credentials"></a>`invalid-credentials` | 401 | Login fallido |
 | <a id="email-not-verified"></a>`email-not-verified` | 403 | Login con la contraseña correcta de una cuenta que no verificó su email |
+| <a id="registration-closed"></a>`registration-closed` | 403 | El operador cerró el registro (OW-061). El mismo cuerpo para todos, tenga o no cuenta el email: se decide antes de mirarlo ([T-06](../security/threat-model.md)) |
 | <a id="access-denied"></a>`access-denied` | 403 | Miembro sin permiso |
 | <a id="resource-not-found"></a>`resource-not-found` | 404 | No existe o no es visible para el usuario |
 | <a id="method-not-allowed"></a>`method-not-allowed` | 405 | Método no admitido en esa ruta |
 | <a id="not-acceptable"></a>`not-acceptable` | 406 | Formato de respuesta pedido no disponible |
 | <a id="conflict"></a>`conflict` | 409 | Duplicado (nombre de proyecto, miembro ya existente). El registro ya no lo devuelve: responde `202` exista o no el email (OW-037) |
-| <a id="business-rule-violation"></a>`business-rule-violation` | 409 | Regla de negocio (último `OWNER`, transición de incidente inválida) |
+| <a id="business-rule-violation"></a>`business-rule-violation` | 409 | Regla de negocio: el último `OWNER` no puede salir, una transición de incidente inválida, y (OW-061) crear o reanudar un monitor suspendido, o con la cuenta de quien pide deshabilitada. El `detail` dice qué hacer y nunca nombra una cuenta |
 | <a id="concurrent-modification"></a>`concurrent-modification` | 409 | Bloqueo optimista |
 | <a id="precondition-failed"></a>`precondition-failed` | 412 | `If-Match` no coincide |
 | <a id="unsupported-media-type"></a>`unsupported-media-type` | 415 | El cuerpo no es JSON |

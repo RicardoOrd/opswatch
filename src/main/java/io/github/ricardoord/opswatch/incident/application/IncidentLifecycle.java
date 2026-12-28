@@ -114,7 +114,7 @@ class IncidentLifecycle {
      * deleting one that never went down, resolves nothing. Publishes {@link IncidentResolved} in the same transaction.
      *
      * @param at when it happened: the start of the check that recovered the monitor, or the pause or the deletion
-     * @param by who paused or deleted the monitor; null for a recovery
+     * @param by who paused or deleted the monitor; null for a recovery, or a pause by the system
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void resolve(UUID monitorId, Resolution resolution, Instant at, @Nullable UUID by) {

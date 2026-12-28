@@ -15,9 +15,12 @@ import io.github.ricardoord.opswatch.monitoring.domain.MonitorStateRepository;
 import io.github.ricardoord.opswatch.monitoring.domain.MonitorStatus;
 import io.github.ricardoord.opswatch.monitoring.domain.StatusCount;
 import io.github.ricardoord.opswatch.organization.AccessControl;
+import io.github.ricardoord.opswatch.organization.AccountSuspensions;
 import io.github.ricardoord.opswatch.organization.Permission;
 import io.github.ricardoord.opswatch.organization.ProjectDirectory;
 import io.github.ricardoord.opswatch.organization.ProjectRef;
+import io.github.ricardoord.opswatch.organization.Suspensions;
+import io.github.ricardoord.opswatch.shared.error.BusinessRuleViolationException;
 import io.github.ricardoord.opswatch.shared.error.ConflictException;
 import io.github.ricardoord.opswatch.shared.error.InvalidFieldException;
 import io.github.ricardoord.opswatch.shared.error.InvalidParameterException;
@@ -64,11 +67,18 @@ import org.springframework.transaction.support.TransactionOperations;
 public class MonitorService {
 
     static final String NAME_TAKEN = "The project already has a monitor with this name.";
+
+    /** The texts of the {@code 409} of a suspension: the interface shows them as they are, and none names an account. */
+    static final String NO_ACTIVE_OWNER = "Monitoring is suspended in this organization: it has no active owner.";
+
+    static final String CALLER_DISABLED = "This account cannot start monitors.";
+    static final String CREATOR_DISABLED = "This monitor is suspended. Create it again to keep checking its URL.";
     static final int QUERY_MAX_LENGTH = 100;
 
     private final MonitorRepository monitors;
     private final MonitorStateRepository states;
     private final AccessControl access;
+    private final AccountSuspensions suspensions;
     private final MonitorAccess monitorAccess;
     private final ProjectDirectory projects;
     private final TargetPolicy targets;
@@ -85,6 +95,7 @@ public class MonitorService {
             MonitorRepository monitors,
             MonitorStateRepository states,
             AccessControl access,
+            AccountSuspensions suspensions,
             MonitorAccess monitorAccess,
             ProjectDirectory projects,
             TargetPolicy targets,
@@ -99,6 +110,7 @@ public class MonitorService {
         this.monitors = monitors;
         this.states = states;
         this.access = access;
+        this.suspensions = suspensions;
         this.monitorAccess = monitorAccess;
         this.projects = projects;
         this.targets = targets;
@@ -123,6 +135,8 @@ public class MonitorService {
      * @throws InvalidFieldException if the settings break an invariant, or a header breaks {@link HeaderPolicy} (400)
      * @throws TargetNotAllowedException if {@link TargetPolicy} rejects the URL (422)
      * @throws ConflictException if the project already has a monitor with that name, whatever its case (409)
+     * @throws BusinessRuleViolationException if the organization has no active owner, or the caller's account is disabled
+     *     (409)
      * @throws QuotaExceededException if the organization has as many monitors as allowed (422)
      */
     public MonitorView create(
@@ -139,6 +153,8 @@ public class MonitorService {
         return inTransaction(() -> {
             access.requireForProject(userId, projectId, Permission.MONITOR_WRITE);
             ProjectRef project = projects.lockActive(projectId);
+            // Before the quota: a suspended account must not take one of the places the organization has
+            requireNotSuspended(project.organizationId(), userId, null);
             locks.lock(LockSpace.MONITORS_OF_ORGANIZATION, project.organizationId());
             int limit = limits.monitorsPerOrganization();
             if (monitors.countByOrganizationIdAndDeletedAtIsNull(project.organizationId()) >= limit) {
@@ -272,7 +288,12 @@ public class MonitorService {
             Monitor monitor = authorized(userId, monitorId, Permission.MONITOR_WRITE);
             state.pause(clock);
             events.publishEvent(new MonitorPaused(
-                    monitor.id(), monitor.organizationId(), monitor.projectId(), clock.instant(), userId));
+                    monitor.id(),
+                    monitor.organizationId(),
+                    monitor.projectId(),
+                    clock.instant(),
+                    userId,
+                    MonitorPaused.Cause.REQUEST));
             return view(monitor, state);
         });
     }
@@ -280,6 +301,9 @@ public class MonitorService {
     /**
      * Checks it again, {@code PENDING} and with its first check a random while away, as a new monitor.
      *
+     * @throws BusinessRuleViolationException if the monitor is suspended (its creator is disabled, or its organization has
+     *     no active owner), or the caller's account is disabled: whoever cannot be answered for does not get a monitor
+     *     running again with an access token that is still alive (409)
      * @throws ConflictException if it is not paused (409)
      */
     public MonitorView resume(UUID userId, UUID monitorId) {
@@ -287,11 +311,71 @@ public class MonitorService {
         return inTransaction(() -> {
             MonitorState state = lockedStateOf(monitorId);
             Monitor monitor = authorized(userId, monitorId, Permission.MONITOR_WRITE);
+            // With the state locked, so that no pause of the job runs between this check and the resume
+            requireNotSuspended(monitor.organizationId(), userId, monitor.createdBy());
             state.resume(jitter.next(monitor.settings().intervalSeconds()), clock);
             events.publishEvent(new MonitorResumed(
                     monitor.id(), monitor.organizationId(), monitor.projectId(), clock.instant(), userId));
             return view(monitor, state);
         });
+    }
+
+    /**
+     * Pauses a monitor because its creator's account is disabled, or its organization has no active owner
+     * ({@link Suspensions}): for {@link SuspendedMonitorsJob}, in a transaction of its own, so that one that fails
+     * leaves the others alone. Takes the state row first and reads the monitor after it, like every writer of both.
+     * Whoever got there first wins: a monitor that is already paused, or deleted meanwhile, gets no write and no event,
+     * so a repeated run, or two instances at once, publish nothing twice.
+     *
+     * @return the event it published, empty if there was nothing to pause
+     */
+    Optional<MonitorPaused> pauseSuspended(UUID monitorId) {
+        @Nullable
+        MonitorPaused paused = transactions.execute(status -> {
+            @Nullable MonitorState state = states.findByIdForUpdate(monitorId).orElse(null);
+            if (state == null || state.status() == MonitorStatus.PAUSED) {
+                return null;
+            }
+            @Nullable
+            Monitor monitor = monitors.findByIdAndDeletedAtIsNull(monitorId).orElse(null);
+            if (monitor == null) {
+                return null;
+            }
+            state.pause(clock);
+            MonitorPaused event = new MonitorPaused(
+                    monitor.id(),
+                    monitor.organizationId(),
+                    monitor.projectId(),
+                    clock.instant(),
+                    null,
+                    MonitorPaused.Cause.ACCOUNT_DISABLED);
+            events.publishEvent(event);
+            return event;
+        });
+        return Optional.ofNullable(paused);
+    }
+
+    /**
+     * What a suspension forbids to start: first the organization with no active owner, then the caller's account, then,
+     * if the monitor already exists, the account that created it.
+     *
+     * @param createdBy the creator of the monitor to resume; null on a creation
+     * @throws BusinessRuleViolationException if any of them applies (409)
+     */
+    private void requireNotSuspended(UUID organizationId, UUID callerId, @Nullable UUID createdBy) {
+        Suspensions current = suspensions.current();
+        if (current.isEmpty()) {
+            return;
+        }
+        if (current.organizations().contains(organizationId)) {
+            throw new BusinessRuleViolationException(NO_ACTIVE_OWNER);
+        }
+        if (current.accounts().contains(callerId)) {
+            throw new BusinessRuleViolationException(CALLER_DISABLED);
+        }
+        if (current.covers(organizationId, createdBy)) {
+            throw new BusinessRuleViolationException(CREATOR_DISABLED);
+        }
     }
 
     /** Logical, with the state as on a pause; publishes {@link MonitorDeleted} in the same transaction. */

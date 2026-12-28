@@ -72,6 +72,7 @@ class MonitorLifecycleApiIT {
             assertThat(event.projectId()).hasToString(project);
             assertThat(event.organizationId()).hasToString(organization);
             assertThat(event.pausedBy()).hasToString(member.id());
+            assertThat(event.cause()).isEqualTo(MonitorPaused.Cause.REQUEST);
         });
         assertThat(post(member, id, "pause"))
                 .hasStatus(409)
