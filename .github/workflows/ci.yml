@@ -25,11 +25,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        id: java
         with:
           distribution: temurin
           java-version: '25'
           # Este job es el único que guarda la caché de Maven: `verify` baja todos los plugins. e2e y CodeQL solo la leen
           cache: maven
+      # setup-java no parte de una caché anterior cuando cambia el pom.xml: el job lo bajaba todo y Maven Central respondía con
+      # un 429. Se parte de la última que haya y solo se baja lo nuevo; este job guarda después la suma con la clave del pom
+      - name: Última caché de Maven
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # La misma ruta que usa setup-java, escrita igual: forma parte de la identidad de la caché
+          path: /home/runner/.m2/repository
+          key: ${{ steps.java.outputs.cache-primary-key }}
+          restore-keys: setup-java-Linux-x64-maven-
       # Solo para npm audit y la caché de ~/.npm: el Node que ejecuta el build es el que instala frontend-maven-plugin
       # (mismo número, fijado en frontend/.node-version), y su npm ci reutiliza esta caché
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -75,12 +86,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        id: java
         with:
           distribution: temurin
           java-version: '25'
           cache: maven
           # Solo la lee: la guarda `build`, que baja más plugins que este `package`
           cache-read-only: true
+      # Si cambió el pom.xml, la última que haya (ver `build`)
+      - name: Última caché de Maven
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # La misma ruta que usa setup-java, escrita igual: forma parte de la identidad de la caché
+          path: /home/runner/.m2/repository
+          key: ${{ steps.java.outputs.cache-primary-key }}
+          restore-keys: setup-java-Linux-x64-maven-
       # El Node del sistema corre Playwright y `ng serve`; el del build del jar lo instala frontend-maven-plugin
       # (frontend/.node-version y e2e/.node-version llevan el mismo número)
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -114,9 +135,25 @@ jobs:
       - name: Dependencias de las pruebas
         working-directory: e2e
         run: npm ci
+      # Los paquetes de Ubuntu que piden los navegadores (140 MB): el espejo del runner a veces va tan lento que el job agotaba
+      # su límite. El mes va en la clave para renovar la caché, y la versión de Ubuntu porque los paquetes son de ella
+      - name: Clave de los paquetes de los navegadores
+        id: apt
+        run: |
+          . /etc/os-release
+          echo "prefix=playwright-apt-${VERSION_ID}-" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Paquetes de los navegadores
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/tmp/playwright-apt
+          key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.month }}-${{ hashFiles('e2e/package-lock.json') }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
       - name: Navegadores
         working-directory: e2e
-        run: npx playwright install --with-deps chromium webkit
+        # Más que la suma de los topes de la descarga (e2e/scripts/install-browsers.sh)
+        timeout-minutes: 15
+        run: bash scripts/install-browsers.sh /var/tmp/playwright-apt
       # chromium (http directo), webkit-iphone (iPhone 15, detrás del proxy HTTPS de prueba) y chromium-ng-serve
       - name: Pruebas E2E
         working-directory: e2e
