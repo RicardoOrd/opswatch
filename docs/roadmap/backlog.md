@@ -13,7 +13,7 @@ El script crea las issues que faltan, actualiza título, cuerpo, etiquetas de ti
 
 **Project de GitHub:** [OpsWatch](https://github.com/users/RicardoOrd/projects/3), público y enlazado al repositorio. Tiene un solo campo propio, `Status`: Backlog, Ready, In Progress, Review y Done. La prioridad y el tipo van en etiquetas y la fase en el milestone, que el Project muestra como campos nativos. `Status` no lo gestiona `sync-issues.mjs`: se mueve a mano al empezar una issue. Los workflows del Project (**Item closed** → Done, **Pull request merged** → Done, **Item added** → Backlog y **Auto-add** para las issues nuevas del repositorio) se activan desde la configuración del Project, porque la API de GitHub no permite activarlos.
 
-**Foco actual: el despliegue de la v1.0.0 — V1 desplegada**, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 a OW-060. OW-061 (cuentas suspendidas y cierre del registro, [plan](../../PLAN_OW-061_2026-12-28.md)) está **Hecha** y iba antes de abrir el registro en producción. Antes fue el frontend, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
+**Foco actual: el despliegue de la v1.0.0 — V1 desplegada**, según el [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md): OW-056 a OW-060. OW-061 (cuentas suspendidas y cierre del registro, [plan](../../PLAN_OW-061_2026-12-28.md)) está **Hecha** y iba antes de abrir el registro en producción. Sigue el [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md): OW-062 y OW-063, y después OW-060. Antes fue el frontend, según el [plan del frontend](../../PLAN_FRONTEND_2026-12-18.md), sobre lo que dejó construido la v0.5.0 (publicada el 2026-12-17, release #156). La F0 (el [sistema de diseño](../design/README.md) en `docs/design/`, un PR de documentación sin issue, #170) está hecha, OW-051 (la base del frontend), OW-052 (la sesión y la navegación), OW-053 (las pantallas de organizaciones, proyectos y monitores), OW-054 (las de incidentes y canales) y OW-055 (las de miembros e invitaciones, audit log y cuenta) también: la interfaz está completa. La v0.5.0 (OW-037 a OW-042 y OW-046 a OW-050; OW-046 y OW-047 nacieron en su refinamiento, OW-048 en la revisión de OW-037, OW-049 en el plan de OW-046 y OW-050 en la revisión de OW-040), la v0.4.0 (OW-032, OW-033, OW-035, OW-036 y OW-043), la v0.3.0 (OW-024 a OW-030; OW-031 se fusionó en OW-026 y OW-027), la v0.2.0 (OW-019 a OW-022, OW-034 y OW-044), la v0.1.0 (OW-012 a OW-018 y OW-045) y el Sprint 0 están **Hechas**.
 
 ## Convenciones
 
@@ -60,7 +60,7 @@ Cada fase del roadmap es un milestone. Cerrar un milestone de versión = publica
 | v0.3.0 — Motor de monitoreo | OW-024 a OW-030 | Checks reales, historial, uptime y métricas, sin duplicados con varias instancias |
 | v0.4.0 — Incidentes y notificaciones | OW-032, OW-033, OW-035, OW-036, OW-043 | Una caída = un incidente, un aviso de apertura y uno de resolución |
 | v0.5.0 — Endurecimiento de seguridad | OW-037 a OW-042 y OW-046 a OW-050 | Riesgos aceptados de forma temporal cerrados |
-| v1.0.0 — V1 desplegada | OW-051 a OW-055 (frontend) y OW-056 a OW-060 (despliegue) | V1 con interfaz web, pública, recuperable y con CD |
+| v1.0.0 — V1 desplegada | OW-051 a OW-055 (frontend) y OW-056 a OW-063 (despliegue) | V1 con interfaz web, pública, recuperable y con CD |
 
 La descripción de cada milestone en GitHub repite su objetivo y criterio de cierre del [roadmap](roadmap.md#milestones).
 
@@ -1818,10 +1818,10 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 ### OW-060 · Servidor, dominio, email y runbook
 `devops` `documentation` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
 
-- **Context:** F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). Necesita el hosting, que Ricardo elige antes de esta issue ([decisiones abiertas](../architecture/open-decisions.md)).
+- **Context:** F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El hosting es la VM ARM de Oracle que ya existe, compartida con otros servicios (Ricardo, 2026-12-28). Es la F2 del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md).
 - **Objective:** `staging` y `production` en marcha en `opswatch-staging.kovasoftware.dev` y `opswatch.kovasoftware.dev`, con email real, copias y vigilancia externa.
 - **Tasks:**
-  - [ ] ADR-016 (hosting) y alta del servidor: SSH solo con clave, actualizaciones automáticas y puertos 22, 80 y 443.
+  - [ ] Alta en el servidor, sin tocar lo que ya corre en él (el ADR-016 va en OW-063).
   - [ ] DNS sin proxy y Resend con SPF, DKIM y DMARC, con un cupo propio.
   - [ ] Bucket y token de R2; paquete de secretos cifrado fuera del servidor.
   - [x] Environments de GitHub, revisor de `production` y ruleset de los tags `v*` (2026-12-28).
@@ -1837,7 +1837,7 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
   - un email de verificación llega a Gmail con SPF, DKIM y DMARC en `pass`.
 - **Testing:** manual, con el resultado anotado en el registro del plan, y el recorrido de la demo desde un iPhone.
 - **Security considerations:** T-08 y T-20 se cierran aquí, sobre el servidor real. El repositorio es público: ni IP, ni usuarios, ni rutas de otros servicios en la documentación.
-- **Dependencies:** OW-057, OW-058 y OW-059.
+- **Dependencies:** OW-057, OW-058, OW-059, OW-062 y OW-063.
 - **Definition of Done:** README con la URL de la demo; threat model y registro de riesgos al día. La release v1.0.0 va en su propia issue.
 
 ### OW-061 · Cuentas suspendidas y cierre del registro
@@ -1870,6 +1870,46 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Security considerations:** T-26 y R-09. El `403` se decide antes de mirar el email (T-06). El access token de una cuenta deshabilitada vale hasta 15 minutos, como tras un logout: en ese rato puede editar un monitor ajeno de su organización, pero no crear ni reanudar ninguno. Un cómplice que también es `OWNER` mantiene viva la organización: el operador deshabilita las dos cuentas.
 - **Dependencies:** OW-055. No necesita el servidor. Va antes de abrir el registro en producción.
 - **Definition of Done:** threat model, registro de riesgos y runbook al día.
+
+### OW-062 · Imagen para arm64 y amd64
+`devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F1a del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md). El servidor elegido es ARM y la imagen solo se publica para amd64.
+- **Objective:** el mismo digest arranca en las dos arquitecturas, y la promoción por tag sigue sin reconstruir nada.
+- **Tasks:**
+  - [ ] `ci.yml`: una construcción por arquitectura, cada una en su runner, con Trivy, UID y tamaño; `image` las reúne y publica el índice.
+  - [ ] `promote.sh` y `release.yml`: el digest que se promociona es el del índice, y un SBOM por arquitectura.
+  - [ ] `checks/promote.sh`: el caso con un índice de dos arquitecturas.
+- **Acceptance Criteria:**
+  - la imagen de `main` arranca en un runner ARM y en uno x86 con el mismo digest;
+  - una vulnerabilidad alta en cualquiera de las dos deja `image` en rojo;
+  - `X.Y.Z` y `X.Y` conservan el digest de `sha-<7>`.
+- **Testing:** `deploy-check` y los checks del PR. La publicación solo se ve tras el merge.
+- **Security considerations:** las dos arquitecturas pasan por el mismo escaneo. El permiso de escritura en el registro sigue solo en los push a `main`.
+- **Dependencies:** OW-059.
+- **Definition of Done:** `ci-cd.md` y `docker.md` describen la imagen real.
+
+### OW-063 · Despliegue en un servidor compartido
+`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+
+- **Context:** F1b del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md). `deploy/` se escribió para un servidor propio: ocupa los puertos 80 y 443, su firewall puede dejar a Docker sin arrancar e instala herramientas en rutas comunes.
+- **Objective:** OpsWatch convive con otros servicios sin poder tumbarlos, y sin perder su firewall de salida.
+- **Tasks:**
+  - [ ] El Caddy del servidor sirve los dos sitios: `opswatch.caddy` y `caddy-site.sh`, que valida antes de instalar. Fuera el contenedor de Caddy.
+  - [ ] El firewall deja de ser requisito de Docker. `supervise.sh` y su timer arrancan los contenedores solo con las reglas puestas, y los paran a propósito.
+  - [ ] Topes de CPU, memoria y procesos; limpieza de las imágenes propias.
+  - [ ] `age` y `rclone` en un directorio propio, y `install.sh` comprueba todos los requisitos.
+  - [ ] `deploy-check` en ARM, con un servicio vecino: `checks/neighbour.sh`, `checks/supervise.sh` y `checks/limits.sh`.
+  - [ ] ADR-016 (hosting) y ADR-015, runbook y threat model al día.
+- **Acceptance Criteria:**
+  - el vecino responde igual durante la instalación, un firewall roto, un reinicio de Docker, un sitio de Caddy no válido y la retirada de OpsWatch;
+  - ningún contenedor de OpsWatch corre sin las reglas de salida;
+  - sin la clave de staging, o con ella vacía, staging responde `403`;
+  - el primer despliegue de staging funciona sin producción.
+- **Testing:** `deploy-check`, con cada control probado también en rojo.
+- **Security considerations:** T-08, T-20 y R-05. Compartir servidor es compartir la cuenta que responde por el abuso: riesgo aceptado en el ADR-016, con el registro cerrado al publicar. El repositorio es público: nada de los otros servicios en la documentación.
+- **Dependencies:** OW-057, OW-058 y OW-059. Va en paralelo con OW-062.
+- **Definition of Done:** ADR-016 aceptado; `docker.md`, `runbook.md` y `ssrf-protection.md` describen el paquete real.
 
 ### Candidatos para después de la 1.0.0, sin issue
 
