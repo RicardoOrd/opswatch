@@ -106,7 +106,8 @@ down() {
     # puso esta prueba)
     systemctl stop 'opswatch-supervise@*.timer' 'opswatch-supervise@*.service' opswatch-egress-firewall.service > /dev/null 2>&1
     rm -f /run/systemd/system/opswatch-*.service /run/systemd/system/opswatch-*.timer
-    rm -rf /run/systemd/system/opswatch-egress-firewall.service.d
+    rm -rf /run/systemd/system/opswatch-egress-firewall.service.d /run/systemd/system/opswatch-supervise@.service.d
+    rm -f /run/systemd/system/timers.target.wants/opswatch-supervise@*.timer
     systemctl daemon-reload > /dev/null 2>&1
     bash "${TESTDIR}/install-caddy.sh" remove > /dev/null 2>&1
     # Solo lo que esta prueba creó: la instalación y los secretos de /var/lib/opswatch-deploy-test (no se borra una ruta que otra

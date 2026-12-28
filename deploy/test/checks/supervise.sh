@@ -9,10 +9,13 @@
 #   - una marca de «parado a propósito» (`stop`): para el entorno, el vigilante y `deploy.sh` (13, tanto `deploy` como
 #     `rollback`) no lo levantan, y `start` lo devuelve;
 #   - con el candado de un despliegue tomado, o sin image.env, no hace nada;
+#   - con Docker parado a propósito (`systemctl stop docker`, y `docker.socket` escuchando) no lo arranca ni toca nada;
+#   - las unidades de verdad, activadas como dice el runbook (`systemctl link` y `enable --now …@staging.timer`): con la aplicación
+#     caída, el timer la levanta sin que nadie llame al script, y cada línea sale una sola vez en el journal;
 #   - un firewall que se quitó se vuelve a aplicar; uno que no se puede aplicar (una regla ajena delante de DOCKER-USER en FORWARD)
 #     para los contenedores del entorno y sale con 1; Docker que no responde sale con 1 sin tocar nada.
 # Cada control, también en rojo: una copia del script SIN ese control hace justo lo que no debe, y la comprobación lo ve. Va solo:
-# mata contenedores, reinicia Docker y pone una regla ajena en FORWARD. Termina, aunque se corte, con la pila arriba y sin marcas.
+# mata contenedores, para y reinicia Docker y pone una regla ajena en FORWARD. Termina, aunque se corte, con la pila arriba y sin marcas.
 # Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0. Las funciones que llaman wait_for o el trap
 # (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar
 # shellcheck disable=SC2015,SC2317,SC2329,SC2016
@@ -32,8 +35,23 @@ mkdir -p "${W}/out" "${W}/shim"
 holder_pid=""
 image_env_moved=0
 FOREIGN=(-p tcp --dport 65010 -j ACCEPT)
+RUN_UNITS=/run/systemd/system
+UNIT_DROPIN=${RUN_UNITS}/opswatch-supervise@.service.d
+units_on=0
+
+# Quita lo que activa la sección de las unidades de verdad: el timer, los enlaces de `systemctl link --runtime` y el drop-in
+units_off() {
+  systemctl disable --runtime --now "opswatch-supervise@${UNDER}.timer" > /dev/null 2>&1
+  systemctl stop "opswatch-supervise@${UNDER}.service" > /dev/null 2>&1
+  rm -f "${RUN_UNITS}/timers.target.wants/opswatch-supervise@${UNDER}.timer" "${RUN_UNITS}/opswatch-supervise@.service" "${RUN_UNITS}/opswatch-supervise@.timer"
+  rm -rf "${UNIT_DROPIN}"
+  systemctl daemon-reload > /dev/null 2>&1
+  systemctl reset-failed "opswatch-supervise@${UNDER}.service" "opswatch-supervise@${UNDER}.timer" > /dev/null 2>&1
+  units_on=0
+}
 
 cleanup() {
+  ((units_on == 0)) || units_off
   ENS_ENV=()
   [[ -z ${holder_pid} ]] || kill "${holder_pid}" 2> /dev/null
   iptables -w -D FORWARD "${FOREIGN[@]}" 2> /dev/null
@@ -41,7 +59,7 @@ cleanup() {
   if ((image_env_moved)); then
     mv -f "${PREFIX}/${UNDER}/image.env.guardada" "${PREFIX}/${UNDER}/image.env"
   fi
-  systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1
+  systemctl is-active --quiet docker.service || systemctl start docker > /dev/null 2>&1
   "${FIREWALL}" apply > /dev/null 2>&1
   ens cleanup-staging "${UNDER}"
   ens cleanup-prod "${WITNESS}"
@@ -303,6 +321,93 @@ ENS_ENV=()
 none_running_app && ok "no levantó nada" || bad "levantó algo con Docker caído"
 ens final "${UNDER}"
 wait_for 240 both_healthy "${UNDER}" && ok "con Docker de vuelta, ${UNDER} sube" || bad "${UNDER} no volvió"
+
+# ---------------------------------------------------------------- Docker parado a propósito
+
+check_begin "Docker parado a propósito: el vigilante no lo arranca"
+# Un firewall de pega que avisa si se ejecuta: con Docker parado ni siquiera se comprueba
+printf '#!/usr/bin/env bash\ntouch %q\n' "${W}/firewall-ejecutado" > "${W}/firewall-probe.sh"
+chmod 0755 "${W}/firewall-probe.sh"
+rm -f "${W}/firewall-ejecutado"
+docker_stopped() { ! systemctl is-active --quiet docker.service; }
+systemctl stop docker.service > /dev/null 2>&1
+docker_stopped && ok "Docker está parado (docker.service)" || bad "docker.service sigue activo tras pararlo"
+systemctl is-active --quiet docker.socket && ok "docker.socket sigue escuchando: la primera consulta a Docker lo arrancaría" || bad "docker.socket no está activo: la prueba no probaría nada"
+ENS_ENV=(OPSWATCH_FIREWALL_SCRIPT="${W}/firewall-probe.sh")
+ens docker-parado "${UNDER}"
+ENS_ENV=()
+[[ ${ENS_RC} -eq 1 && $(< "${W}/out/docker-parado.txt") == *"Docker está parado"* ]] && ok "ensure sale con 1 y dice que Docker está parado" || bad "ensure con Docker parado: ${ENS_RC}: $(< "${W}/out/docker-parado.txt")"
+docker_stopped && ok "tras ensure, Docker sigue parado" || bad "ensure arrancó Docker"
+[[ ! -e ${W}/firewall-ejecutado ]] && ok "no ejecutó el firewall (egress-firewall.sh habla con Docker)" || bad "ejecutó el firewall con Docker parado"
+sup stop-docker-parado stop "${UNDER}"
+[[ ${ENS_RC} -eq 0 && -e ${MARKER} && $(< "${W}/out/stop-docker-parado.txt") == *"no hay nada que parar"* ]] && ok "stop sale con 0, pone la marca y dice que no hay nada que parar" || bad "stop con Docker parado: ${ENS_RC}: $(< "${W}/out/stop-docker-parado.txt")"
+docker_stopped && ok "tras stop, Docker sigue parado" || bad "stop arrancó Docker"
+sup start-docker-parado start "${UNDER}"
+[[ ${ENS_RC} -eq 1 && ! -e ${MARKER} && $(< "${W}/out/start-docker-parado.txt") == *"Docker está parado"* ]] && ok "start quita la marca, sale con 1 y dice que Docker está parado" || bad "start con Docker parado: ${ENS_RC}: $(< "${W}/out/start-docker-parado.txt")"
+docker_stopped && ok "tras start, Docker sigue parado" || bad "start arrancó Docker"
+# Lo que corre cada hora (opswatch-disk-check) también habla con Docker: disk-check.sh y, desde él, egress-firewall.sh check
+bash "${BIN}/disk-check.sh" > "${W}/out/disk-docker-parado.txt" 2>&1
+[[ $(< "${W}/out/disk-docker-parado.txt") == *"Docker está parado"* ]] && ok "la comprobación horaria avisa de que Docker está parado" || bad "disk-check.sh con Docker parado: $(< "${W}/out/disk-docker-parado.txt")"
+docker_stopped && ok "y no lo arranca" || bad "disk-check.sh arrancó Docker"
+# En rojo: sin la comprobación, la primera consulta arranca Docker por el socket, para todos los servicios del servidor
+if mutate docker-parado 's/^  systemctl is-active --quiet docker.service$/  true/'; then
+  ENS_ENV=(OPSWATCH_SUPERVISE_UP_TIMEOUT=2)
+  ens sin-docker-parado "${UNDER}" "${BIN}/supervise-sin-docker-parado.sh"
+  ENS_ENV=()
+  systemctl is-active --quiet docker.service && ok "sin la comprobación, el vigilante arranca Docker por docker.socket: la prueba de arriba discrimina" \
+    || bad "sin la comprobación Docker sigue parado: la prueba no probaría nada ($(< "${W}/out/sin-docker-parado.txt"))"
+fi
+rm -f "${BIN}"/supervise-sin-*.sh
+# Se deja todo como estaba: Docker en marcha, las reglas, los dos entornos y los servicios de las pruebas
+systemctl is-active --quiet docker.service || systemctl start docker > /dev/null 2>&1
+wait_for 120 docker_up && ok "Docker vuelve" || bad "Docker no volvió"
+"${FIREWALL}" check > /dev/null 2>&1 || "${FIREWALL}" apply > /dev/null 2>&1
+ens vuelta-staging "${UNDER}"
+ens vuelta-prod "${WITNESS}"
+wait_for 240 both_healthy "${UNDER}" && wait_for 240 both_healthy "${WITNESS}" && ok "los dos entornos vuelven sanos" || bad "alguno no volvió sano"
+dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+dc_registry up -d --wait --wait-timeout 60 > /dev/null 2>&1
+witness_before=$(started_at "${WITNESS}")
+
+# ---------------------------------------------------------------- las unidades de verdad
+
+check_begin "El vigilante activado como dice el runbook: la aplicación caída vuelve sola, por el timer"
+# Las unidades de <prefijo>/systemd, enlazadas y activadas como en el runbook (en /run, para que un reinicio no deje nada).
+# Un drop-in apunta el script y las variables a la instalación de pruebas: las unidades traen /opt/opswatch, y sus ficheros de
+# prueba viven en /tmp y en el directorio del runner (PrivateTmp y ProtectHome de la unidad los esconderían)
+units_on=1
+mkdir -p "${UNIT_DROPIN}"
+cat > "${UNIT_DROPIN}/pruebas.conf" << EOF
+[Service]
+ExecStart=
+ExecStart=${SUP} ensure %i
+Environment=OPSWATCH_PREFIX=${PREFIX}
+Environment=OPSWATCH_ETC=${ETC}
+Environment=OPSWATCH_BACKUPS=${OPSWATCH_BACKUPS}
+Environment=OPSWATCH_EXTRA_COMPOSE_FILE=${TESTDIR}/compose.test.yml
+Environment=OPSWATCH_EXTRA_ENV_FILE=${STATE}/%i.test.env
+PrivateTmp=no
+ProtectHome=read-only
+EOF
+systemctl link --runtime "${PREFIX}/systemd/opswatch-supervise@.service" "${PREFIX}/systemd/opswatch-supervise@.timer" > "${W}/out/link.txt" 2>&1 \
+  && ok "systemctl link de la plantilla del servicio y la del timer" || bad "systemctl link falló: $(< "${W}/out/link.txt")"
+systemctl daemon-reload
+since=$(date '+%Y-%m-%d %H:%M:%S')
+systemctl enable --runtime --now "opswatch-supervise@${UNDER}.timer" > "${W}/out/enable.txt" 2>&1 \
+  && ok "systemctl enable --now opswatch-supervise@${UNDER}.timer" || bad "enable --now falló: $(< "${W}/out/enable.txt")"
+systemctl is-active --quiet "opswatch-supervise@${UNDER}.timer" && ok "el timer está activo" || bad "el timer no está activo"
+docker kill "$(container_of "${UNDER}" app)" > /dev/null 2>&1
+none_running_app && ok "la aplicación de ${UNDER} está caída, y esta prueba no llama al script" || bad "la aplicación sigue en marcha tras el kill"
+# El timer dispara cada minuto (y una vez al activarse)
+wait_for 200 both_healthy "${UNDER}" && ok "el timer levantó ${UNDER} sin que nadie llamara al vigilante" || bad "${UNDER} no volvió por el timer: $(journalctl -u "opswatch-supervise@${UNDER}.service" --no-pager -o cat --since "${since}" 2>&1 | tail -n 5)"
+[[ $(systemctl show -p Result --value "opswatch-supervise@${UNDER}.service") == success ]] && ok "la unidad del vigilante terminó bien (Result=success)" || bad "la unidad terminó con $(systemctl show -p Result --value "opswatch-supervise@${UNDER}.service")"
+lines=$(journalctl -t opswatch-supervise --no-pager -o cat --since "${since}" 2>&1 | grep -c "Falta algún contenedor de ${UNDER}")
+[[ ${lines} -eq 1 ]] && ok "cada línea sale una sola vez en el journal, con el identificador opswatch-supervise (run.sh lo guarda con -t)" || bad "la línea «Falta algún contenedor» sale ${lines} veces en el journal (-t opswatch-supervise)"
+[[ $(started_at "${WITNESS}") == "${witness_before}" ]] && ok "producción no se tocó" || bad "el timer de ${UNDER} tocó producción"
+units_off
+systemctl is-active --quiet "opswatch-supervise@${UNDER}.timer" && bad "el timer sigue activo tras la limpieza" || ok "limpio: el timer está desactivado y sin enlaces ni drop-in"
+[[ ! -e ${UNIT_DROPIN} && ! -e ${RUN_UNITS}/opswatch-supervise@.service ]] && ok "y sin los enlaces ni el drop-in" || bad "quedaron unidades en ${RUN_UNITS}"
+
 [[ $(started_at "${WITNESS}") == "${witness_before}" ]] && ok "producción terminó la prueba con los mismos contenedores que al empezar: nada de esto la tocó" || bad "producción cambió durante la prueba"
 
 finish

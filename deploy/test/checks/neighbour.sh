@@ -8,8 +8,8 @@
 #   - un Caddy con un sitio nuevo no válido, o que choca con otro, o cuyo Caddyfile ya no valida: caddy-site.sh no cambia nada en
 #     /etc/caddy, no recarga, y el vecino responde. Una recarga que falla deja los ficheros como estaban y recarga otra vez. `remove`
 #     deja /etc/caddy como antes de instalar. Sin una clave de staging válida no instala (falta, vacía, ilegible para caddy);
-#   - un firewall roto y Docker reiniciado: con la unidad antigua (requisito de Docker) Docker no arrancaba y caían todos; install.sh
-#     cambia su enlace, y con la nueva Docker arranca igual, el vecino vuelve, y OpsWatch no corre;
+#   - un firewall roto y Docker reiniciado: con la unidad como requisito de Docker (en rojo) Docker no arranca y caen todos; con la de
+#     verdad (Wants) Docker arranca igual, el vecino vuelve, y OpsWatch no corre;
 #   - un `stop` de OpsWatch (solo para a OpsWatch);
 #   - ningún script de deploy/bin hace nunca lo que no debe: reiniciar o parar Docker o Caddy, escribir en /usr/local/bin, tocar la
 #     configuración de sshd, borrar volúmenes o redes, ni `prune`.
@@ -269,6 +269,66 @@ else
 fi
 rm -f "${BIN}/caddy-site-sin-validar.sh"
 
+# Un vecino que registra en un fichero que todavía no existe: `caddy validate` lo abre al aprovisionar. Si lo hiciera root, el
+# fichero sería suyo y Caddy (usuario caddy) no podría escribirlo después: el vecino perdería su registro (o no cargaría)
+LOGDIR=${W}/logs
+install -d -m 0755 -o caddy -g caddy "${LOGDIR}"
+LOG_CADDYFILE="${BASE_CADDYFILE}
+https://logging.opswatch.test {
+	respond \"con registro\" 200
+	log {
+		output file ${LOGDIR}/vecino.log
+	}
+}
+"
+for action_ in check install; do
+  rm -f "${LOGDIR}/vecino.log"
+  dir=$(new_dir "log-${action_}" "${LOG_CADDYFILE}")
+  site "log-${action_}" "${dir}" "${action_}"
+  owner=$(stat -c %U "${LOGDIR}/vecino.log" 2> /dev/null || echo ninguno)
+  [[ ${RC} -eq 0 && ${owner} != root ]] && ok "${action_} con un vecino que registra en un fichero nuevo: sale con 0 y el fichero no es de root (${owner})" \
+    || bad "${action_} con un registro nuevo: ${RC}, dueño del fichero ${owner}: $(< "${W}/out/site-log-${action_}.txt")"
+done
+# En rojo: validando como root, el fichero del vecino queda de root
+sed 's/runuser -u "\${user}" -- env /env /' "${SITE}" > "${BIN}/caddy-site-sin-usuario.sh"
+if cmp -s "${SITE}" "${BIN}/caddy-site-sin-usuario.sh"; then
+  bad "la copia que valida como root es igual al script"
+else
+  rm -f "${LOGDIR}/vecino.log"
+  dir_red=$(new_dir logred "${LOG_CADDYFILE}")
+  SITE_SCRIPT=${BIN}/caddy-site-sin-usuario.sh site red-user "${dir_red}" check
+  [[ $(stat -c %U "${LOGDIR}/vecino.log" 2> /dev/null) == root ]] && ok "validando como root, el fichero de registro del vecino queda de root: la prueba de arriba discrimina" \
+    || bad "validando como root el fichero no quedó de root: la prueba no probaría nada ($(< "${W}/out/site-red-user.txt"))"
+fi
+rm -f "${BIN}/caddy-site-sin-usuario.sh" "${LOGDIR}/vecino.log"
+
+# Un Caddyfile que es un enlace simbólico: put_file lo sustituiría por un fichero, y se niega antes de cambiar nada
+dir=$(new_dir c8)
+mv "${dir}/Caddyfile" "${dir}/Caddyfile.real"
+ln -s Caddyfile.real "${dir}/Caddyfile"
+snap=$(tree_of "${dir}")
+reloads_before=$(reloads)
+for action_ in check install; do
+  site "link-${action_}" "${dir}" "${action_}"
+  [[ ${RC} -eq 1 && -L ${dir}/Caddyfile && $(tree_of "${dir}") == "${snap}" && $(< "${W}/out/site-link-${action_}.txt") == *"enlace simbólico"* ]] \
+    && ok "un Caddyfile enlace simbólico: ${action_} sale con 1, lo dice y no cambia nada (el enlace sigue siendo un enlace)" \
+    || bad "${action_} con un Caddyfile enlace: ${RC}: $(< "${W}/out/site-link-${action_}.txt")"
+done
+[[ ! -d ${W}/bk-link-install && $(reloads) -eq ${reloads_before} ]] && ok "ni copia ni recarga" || bad "hubo copia o recarga con un Caddyfile enlace"
+# En rojo: sin la guarda, install sustituye el enlace por un fichero
+sed '/^\[\[ ! -L \${caddyfile} \]\] || fail/d' "${SITE}" > "${BIN}/caddy-site-sin-enlace.sh"
+if cmp -s "${SITE}" "${BIN}/caddy-site-sin-enlace.sh"; then
+  bad "la copia sin la guarda del enlace es igual al script"
+else
+  dir_red=$(new_dir c8red)
+  mv "${dir_red}/Caddyfile" "${dir_red}/Caddyfile.real"
+  ln -s Caddyfile.real "${dir_red}/Caddyfile"
+  SITE_SCRIPT=${BIN}/caddy-site-sin-enlace.sh site red-link "${dir_red}" install
+  [[ ! -L ${dir_red}/Caddyfile && -f ${dir_red}/Caddyfile ]] && ok "sin la guarda, install sustituye el enlace por un fichero: la prueba de arriba discrimina" \
+    || bad "sin la guarda el enlace sigue siendo un enlace: la prueba no probaría nada ($(< "${W}/out/site-red-link.txt"))"
+fi
+rm -f "${BIN}/caddy-site-sin-enlace.sh"
+
 # Un sitio que choca con otro del servidor: el dominio de OpsWatch ya lo sirve otro sitio
 dir=$(new_dir c3 "${BASE_CADDYFILE}
 https://${PROD_HOST} {
@@ -361,16 +421,16 @@ neighbour_ok && ok "el vecino responde" || bad "el vecino no responde"
 
 # ---------------------------------------------------------------- firewall roto y Docker reiniciado
 
-check_begin "Un firewall roto y Docker reiniciado, con la unidad antigua y con la nueva"
+check_begin "Un firewall roto y Docker reiniciado: la unidad como requisito de Docker (en rojo) y la de verdad"
 if [[ ! -d /run/systemd/system ]]; then
   bad "este equipo no corre systemd: no se puede probar la unidad"
   finish
 fi
-LEGACY_UNIT=${PREFIX}/systemd/${UNIT}
-# La unidad antes de OW-063: requisito de Docker (RequiredBy) y atada a él (PartOf). Con la ruta de la instalación de pruebas
-cat > "${LEGACY_UNIT}" << EOF
+UNIT_FILE=${PREFIX}/systemd/${UNIT}
+# En rojo: la unidad como requisito de Docker (RequiredBy) y atada a él (PartOf), con la ruta de la instalación de pruebas
+cat > "${UNIT_FILE}" << EOF
 [Unit]
-Description=Firewall de salida de OpsWatch (versión antigua)
+Description=Firewall de salida de OpsWatch (como requisito de Docker, en rojo)
 Before=docker.service
 After=network-pre.target
 PartOf=docker.service
@@ -384,29 +444,30 @@ ExecStart=${FIREWALL} apply
 RequiredBy=docker.service
 EOF
 systemctl daemon-reload
-systemctl enable --runtime --now "${LEGACY_UNIT}" > /dev/null 2>&1 && ok "la unidad antigua se activa como la activaba el runbook (enable --now de un fichero de <prefijo>/systemd)" || bad "enable --now falló"
+systemctl enable --runtime --now "${UNIT_FILE}" > /dev/null 2>&1 && ok "la unidad se activa con enable --now de un fichero de <prefijo>/systemd, como en el runbook" || bad "enable --now falló"
 [[ -L ${RUN_UNITS}/docker.service.requires/${UNIT} ]] && ok "queda el enlace en docker.service.requires/" || bad "no hay enlace en docker.service.requires/"
-[[ " $(systemctl show -p Requires --value docker.service) " == *" ${UNIT} "* ]] && ok "docker.service REQUIERE la unidad antigua" || bad "docker.service no requiere la unidad antigua"
-# La rompe: con la antigua, Docker (y con él, el vecino) no arranca. Es el problema que OW-063 quita
+[[ " $(systemctl show -p Requires --value docker.service) " == *" ${UNIT} "* ]] && ok "docker.service REQUIERE la unidad" || bad "docker.service no requiere la unidad"
+# La rompe: como requisito, Docker (y con él, el vecino) no arranca. Es el problema que la unidad de verdad evita
 mkdir -p "${RUN_UNITS}/${UNIT}.d"
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "${RUN_UNITS}/${UNIT}.d/fail.conf"
 systemctl daemon-reload
 "${FIREWALL}" remove > /dev/null
-systemctl restart docker > /dev/null 2>&1 && bad "con la unidad antigua rota, Docker arrancó (¿ya no es requisito?)" || ok "con la unidad antigua rota, Docker NO arranca: caen todos los servicios (el problema de antes)"
-neighbour_container_ok && bad "el vecino sigue respondiendo con Docker parado" || ok "el vecino cae con Docker (por eso hay que cambiar el enlace)"
-# El instalador cambia el enlace: sin reiniciar nada
-migrate_out=$(OPSWATCH_SYSTEMD_DIR="${RUN_UNITS}" bash "${ROOT}/deploy/bin/install.sh" 2>&1) && ok "install.sh con la unidad antigua instalada sale con 0" || bad "install.sh falló: ${migrate_out}"
-[[ ! -e ${RUN_UNITS}/docker.service.requires/${UNIT} && -L ${RUN_UNITS}/docker.service.wants/${UNIT} ]] \
-  && ok "el enlace de docker.service.requires/ pasó a docker.service.wants/" || bad "el enlace no se migró: $(ls -la "${RUN_UNITS}"/docker.service.* 2>&1 | head -5)"
-[[ $(readlink "${RUN_UNITS}/docker.service.wants/${UNIT}") == "${LEGACY_UNIT}" ]] && ok "y apunta al mismo fichero de la unidad" || bad "el enlace nuevo apunta a otro sitio: $(readlink "${RUN_UNITS}/docker.service.wants/${UNIT}")"
-[[ $(< "${LEGACY_UNIT}") == *"WantedBy=docker.service"* && $(< "${LEGACY_UNIT}") != *RequiredBy* ]] && ok "install.sh dejó la unidad nueva (WantedBy, sin RequiredBy)" || bad "la unidad instalada no es la nueva"
+systemctl restart docker > /dev/null 2>&1 && bad "con la unidad rota como requisito, Docker arrancó" || ok "con la unidad rota como requisito, Docker NO arranca: caen todos los servicios (el problema que se evita)"
+neighbour_container_ok && bad "el vecino sigue respondiendo con Docker parado" || ok "el vecino cae con Docker (por eso la unidad no es requisito de Docker)"
+# La unidad de verdad (deploy/systemd), activada como la activa el runbook: sale la anterior y entra ella. Se copia como lo hace
+# install.sh (que necesita Docker en marcha, y ahora no lo está)
+systemctl disable --runtime "${UNIT}" > /dev/null 2>&1
+rm -f "${RUN_UNITS}/docker.service.requires/${UNIT}" "${RUN_UNITS}/${UNIT}"
+install -m 0644 -o 0 -g 0 "${ROOT}/deploy/systemd/${UNIT}" "${UNIT_FILE}"
+[[ $(< "${UNIT_FILE}") == *"WantedBy=docker.service"* && $(< "${UNIT_FILE}") != *RequiredBy* ]] && ok "la unidad de deploy/systemd es de las de Wants (WantedBy, sin RequiredBy)" || bad "la unidad de deploy/systemd no es de Wants"
 systemctl daemon-reload
-[[ " $(systemctl show -p Requires --value docker.service) " != *" ${UNIT} "* ]] && ok "docker.service ya no requiere la unidad" || bad "docker.service sigue requiriendo la unidad"
-# Segunda instalación: no hay nada que migrar y no falla
-OPSWATCH_SYSTEMD_DIR="${RUN_UNITS}" bash "${ROOT}/deploy/bin/install.sh" > /dev/null 2>&1 && ok "una segunda instalación no cambia nada y sale con 0" || bad "la segunda instalación falló"
-# La unidad nueva sigue rota (el parche) y Docker arranca igual
+systemctl enable --runtime "${UNIT_FILE}" > /dev/null 2>&1 && ok "se activa con enable de un fichero de <prefijo>/systemd, como en el runbook" || bad "enable falló"
+[[ -L ${RUN_UNITS}/docker.service.wants/${UNIT} && ! -e ${RUN_UNITS}/docker.service.requires/${UNIT} ]] && ok "el enlace queda en docker.service.wants/, no en requires/" || bad "enlaces: $(ls -la "${RUN_UNITS}"/docker.service.* 2>&1 | head -5)"
+systemctl daemon-reload
+[[ " $(systemctl show -p Requires --value docker.service) " != *" ${UNIT} "* ]] && ok "docker.service no requiere la unidad" || bad "docker.service requiere la unidad"
+# La unidad sigue rota (el parche) y Docker arranca igual
 systemctl reset-failed docker docker.socket "${UNIT}" > /dev/null 2>&1
-systemctl start docker > /dev/null 2>&1 && ok "con la unidad nueva rota, Docker arranca" || bad "con la unidad nueva rota, Docker sigue sin arrancar"
+systemctl start docker > /dev/null 2>&1 && ok "con la unidad rota, Docker arranca" || bad "con la unidad rota, Docker sigue sin arrancar"
 wait_for 120 docker_up && ok "Docker responde" || bad "Docker no responde"
 wait_for 60 neighbour_container_ok && ok "el vecino vuelve (unless-stopped) y responde" || bad "el vecino no volvió con Docker"
 neighbour_site_ok && ok "el sitio vecino del Caddy responde" || bad "el sitio vecino no responde"
@@ -494,6 +555,50 @@ for pattern in "${FORBIDDEN[@]}"; do
   code_of "${W}/malo.sh" | grep -Eq -- "${pattern}" && flagged=$((flagged + 1))
 done
 ((flagged == ${#FORBIDDEN[@]})) && ok "en rojo: un script con una orden de cada clase dispara los ${flagged} patrones (el escáner discrimina)" || bad "el escáner solo ve ${flagged} de ${#FORBIDDEN[@]} patrones en un script malo"
+
+# ---------------------------------------------------------------- retirada completa
+
+check_begin "Retirada completa: caddy-site.sh remove sobre el /etc/caddy de verdad"
+# El Caddyfile de antes de instalar OpsWatch: la copia que guardó la primera instalación (run.sh up)
+first_backup=$(find "${OPSWATCH_BACKUPS}/caddy" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | LC_ALL=C sort | head -n 1)
+original=${first_backup}/Caddyfile
+[[ -n ${first_backup} && -f ${original} && ! -e ${first_backup}/opswatch.caddy ]] && ok "la primera instalación guardó el Caddyfile de antes, sin opswatch.caddy" || bad "no hay copia de la primera instalación en ${OPSWATCH_BACKUPS}/caddy"
+real_before=$(tree_of /etc/caddy)
+caddy_pid=$(systemctl show -p MainPID --value caddy)
+# El sitio del vecino, sondeado sin parar mientras se quita y se vuelve a poner: ni una sola respuesta fallida
+rm -f "${W}/poll.log" "${W}/poll-stop"
+(
+  while [[ ! -e ${W}/poll-stop ]]; do
+    if neighbour_site_ok; then echo ok >> "${W}/poll.log"; else echo fallo >> "${W}/poll.log"; fi
+    sleep 0.2
+  done
+) &
+poller=$!
+bg_pids+=("${poller}")
+polled_since() { (($(wc -l < "${W}/poll.log" 2> /dev/null || echo 0) >= $1)); }
+wait_for 20 polled_since 5 && ok "el vecino responde mientras se prepara la retirada" || bad "el sondeo del vecino no arrancó"
+remove_out=$(bash "${SITE}" remove 2>&1) && ok "remove sale con 0 sobre /etc/caddy" || bad "remove falló: ${remove_out}"
+[[ ${remove_out} == *"Caddy recargado"* ]] && ok "y recarga Caddy (nunca lo reinicia)" || bad "remove no recargó: ${remove_out}"
+polled_after_remove=$(wc -l < "${W}/poll.log")
+wait_for 30 polled_since $((polled_after_remove + 10)) && ok "el vecino sigue respondiendo después de la retirada" || bad "el sondeo no avanzó tras la retirada"
+[[ ! -e /etc/caddy/opswatch.caddy ]] && ! grep -q 'opswatch.caddy' /etc/caddy/Caddyfile && ok "ya no queda opswatch.caddy ni su línea import" || bad "quedó algo de OpsWatch en /etc/caddy"
+cmp -s "${original}" /etc/caddy/Caddyfile && [[ $(stat -c '%a %U:%G' /etc/caddy/Caddyfile) == "$(stat -c '%a %U:%G' "${original}")" ]] \
+  && ok "el Caddyfile es el de antes de instalar OpsWatch (mismo contenido, modo y dueño)" || bad "el Caddyfile no es el de antes: $(diff "${original}" /etc/caddy/Caddyfile)"
+[[ $(tree_of /etc/caddy | awk '{print $NF}') == "$(grep -v ' ./opswatch.caddy$' <<< "${real_before}" | awk '{print $NF}')" ]] && ok "y /etc/caddy tiene los mismos ficheros que antes, menos opswatch.caddy" || bad "/etc/caddy tiene otros ficheros: $(tree_of /etc/caddy)"
+[[ $(systemctl show -p MainPID --value caddy) == "${caddy_pid}" ]] && ok "Caddy sigue siendo el mismo proceso" || bad "Caddy cambió de proceso con la retirada"
+retired_status=$(status prod / 2> /dev/null || true)
+[[ ${retired_status} == 000 ]] && ok "producción ya no responde por Caddy" || bad "producción responde (${retired_status}) tras la retirada"
+# Se vuelve a instalar para dejar la pila como estaba
+install_out=$(OPSWATCH_PROD_DOMAIN="${PROD_HOST}" OPSWATCH_STAGING_DOMAIN="${STAGING_HOST}" bash "${SITE}" install 2>&1) && ok "install sale con 0 otra vez" || bad "la reinstalación falló: ${install_out}"
+prod_answers() { [[ $(status prod / 2> /dev/null || true) != 000 ]]; }
+wait_for 60 prod_answers && ok "producción vuelve a responder por Caddy" || bad "producción no volvió a responder"
+polled_after_install=$(wc -l < "${W}/poll.log")
+wait_for 30 polled_since $((polled_after_install + 5)) && ok "el vecino sigue respondiendo tras reinstalar" || bad "el sondeo no avanzó tras reinstalar"
+: > "${W}/poll-stop"
+wait "${poller}" 2> /dev/null
+grep -q fallo "${W}/poll.log" && bad "el vecino falló ($(grep -c fallo "${W}/poll.log") de $(wc -l < "${W}/poll.log")) durante la retirada y la reinstalación" || ok "el vecino respondió las $(wc -l < "${W}/poll.log") veces durante la retirada y la reinstalación"
+[[ $(tree_of /etc/caddy) == "${real_before}" ]] && ok "/etc/caddy queda como estaba antes de la retirada (mismo contenido, modo y dueño)" || bad "/etc/caddy cambió: $(diff <(echo "${real_before}") <(tree_of /etc/caddy))"
+[[ $(systemctl show -p MainPID --value caddy) == "${caddy_pid}" ]] && ok "Caddy, el mismo proceso" || bad "Caddy cambió de proceso con la reinstalación"
 
 # ---------------------------------------------------------------- al final
 

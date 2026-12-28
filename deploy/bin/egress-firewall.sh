@@ -21,7 +21,8 @@
 # deploy/compose.yml no tienen IPv6.
 #
 # La unidad systemd (deploy/systemd/opswatch-egress-firewall.service) lo ejecuta antes de que arranque Docker y cada vez
-# que se reinicia, y Docker no arranca si falla. `check` es lo que el despliegue comprueba antes de levantar una versión:
+# que se reinicia. Docker no depende de ella: si falla, Docker arranca igual (y con él los demás servicios del servidor) y OpsWatch no
+# se levanta, porque el vigilante (supervise.sh) comprueba las reglas antes. `check` es lo que el despliegue comprueba antes de levantar una versión:
 # además de las reglas, que `FORWARD` pase primero por `DOCKER-USER` y que cada red de Docker de OpsWatch que exista use
 # el bridge que las reglas esperan.
 #
@@ -73,7 +74,7 @@ esac
 
 missing=()
 [[ $(id -u) -eq 0 ]] || missing+=("ejecutarlo como root")
-for tool in iptables iptables-restore flock awk; do
+for tool in iptables iptables-restore flock awk systemctl; do
   command -v "${tool}" > /dev/null || missing+=("el comando ${tool}")
 done
 if ((${#missing[@]} > 0)); then
@@ -230,6 +231,12 @@ check_networks() {
   local networks bridge network got
   if ! command -v "${DOCKER}" > /dev/null; then
     problems+=("no encuentro ${DOCKER}: no se puede comprobar el bridge de las redes de Docker")
+    return
+  fi
+  # Parado a propósito: la consulta de abajo lo arrancaría por docker.socket, para todos los servicios del servidor
+  # (disk-check.sh pasa por aquí cada hora)
+  if ! systemctl is-active --quiet docker.service; then
+    problems+=("Docker está parado: no se puede comprobar el bridge de las redes de Docker")
     return
   fi
   if ! networks=$(timeout 20 "${DOCKER}" network ls --format '{{.Name}}' 2> /dev/null); then

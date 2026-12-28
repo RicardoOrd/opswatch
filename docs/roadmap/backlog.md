@@ -1818,10 +1818,10 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 ### OW-060 · Servidor, dominio, email y runbook
 `devops` `documentation` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
 
-- **Context:** F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El hosting es la VM ARM de Oracle que ya existe, compartida con otros servicios (Ricardo, 2026-12-28). Es la F2 del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md).
+- **Context:** F4 del [plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md). El hosting es una VM ARM que ya existe, compartida con otros servicios (Ricardo, 2026-12-28; [ADR-016](../adr/ADR-016-hosting.md)). Es la F2 del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md).
 - **Objective:** `staging` y `production` en marcha en `opswatch-staging.kovasoftware.dev` y `opswatch.kovasoftware.dev`, con email real, copias y vigilancia externa.
 - **Tasks:**
-  - [ ] Alta en el servidor, sin tocar lo que ya corre en él (el ADR-016 va en OW-063).
+  - [ ] Alta en el servidor, sin tocar lo que ya corre en él: una foto previa de los demás servicios, comparada tras cada paso, y el visto bueno de Ricardo, fuera del horario de uso, para recargar Caddy y aplicar el firewall ([runbook, §2](../devops/runbook.md#2-alta-del-servidor)). Sin reiniciar Docker, Caddy ni el servidor.
   - [ ] DNS sin proxy y Resend con SPF, DKIM y DMARC, con un cupo propio.
   - [ ] Bucket y token de R2; paquete de secretos cifrado fuera del servidor.
   - [x] Environments de GitHub, revisor de `production` y ruleset de los tags `v*` (2026-12-28).
@@ -1831,12 +1831,13 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
   - [ ] El runbook, corregido con lo que pase en el servidor real (sus marcas «Pendiente (OW-060)»).
 - **Acceptance Criteria:**
   - los controles de `egress.sh`, repetidos en el servidor, pasan;
+  - los demás servicios del servidor responden igual antes y después de cada paso;
   - una copia de R2 se restaura en otra máquina;
   - el rollback funciona en staging;
   - calificación A en un test público de TLS;
   - un email de verificación llega a Gmail con SPF, DKIM y DMARC en `pass`.
 - **Testing:** manual, con el resultado anotado en el registro del plan, y el recorrido de la demo desde un iPhone.
-- **Security considerations:** T-08 y T-20 se cierran aquí, sobre el servidor real. El repositorio es público: ni IP, ni usuarios, ni rutas de otros servicios en la documentación.
+- **Security considerations:** T-08, T-20 y T-55 a T-59 se cierran aquí, sobre el servidor real. El repositorio es público: ni IP, ni usuarios, ni rutas de otros servicios en la documentación.
 - **Dependencies:** OW-057, OW-058, OW-059, OW-062 y OW-063.
 - **Definition of Done:** README con la URL de la demo; threat model y registro de riesgos al día. La release v1.0.0 va en su propia issue.
 
@@ -1894,24 +1895,29 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** `ci-cd.md` y `docker.md` describen la imagen real.
 
 ### OW-063 · Despliegue en un servidor compartido
-`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`devops` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F1b del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md). `deploy/` se escribió para un servidor propio: ocupa los puertos 80 y 443, su firewall puede dejar a Docker sin arrancar e instala herramientas en rutas comunes.
 - **Objective:** OpsWatch convive con otros servicios sin poder tumbarlos, y sin perder su firewall de salida.
 - **Tasks:**
-  - [ ] El Caddy del servidor sirve los dos sitios: `opswatch.caddy` y `caddy-site.sh`, que valida antes de instalar. Fuera el contenedor de Caddy.
-  - [ ] El firewall deja de ser requisito de Docker. `supervise.sh` y su timer arrancan los contenedores solo con las reglas puestas, y los paran a propósito.
-  - [ ] Topes de CPU, memoria y procesos; limpieza de las imágenes propias.
-  - [ ] `age` y `rclone` en un directorio propio, y `install.sh` comprueba todos los requisitos.
-  - [ ] `deploy-check` en ARM, con un servicio vecino: `checks/neighbour.sh`, `checks/supervise.sh` y `checks/limits.sh`.
-  - [ ] ADR-016 (hosting) y ADR-015, runbook y threat model al día.
+  - [x] El Caddy del servidor sirve los dos sitios: `deploy/caddy/opswatch.caddy` y `caddy-site.sh`, que valida la configuración entera en una copia (con el usuario de Caddy) antes de instalar, guarda la anterior y recarga, nunca reinicia. Fuera el contenedor de Caddy y `env/caddy.env`.
+  - [x] El firewall deja de ser requisito de Docker (`Wants`). `supervise.sh` y su timer arrancan los contenedores solo con las reglas puestas, y los paran a propósito (`stop` y `start`).
+  - [x] Topes de CPU, memoria y procesos, y `oom_score_adj` positivo; limpieza de las imágenes propias tras un despliegue bueno.
+  - [x] `age` y `rclone` en `/opt/opswatch/tools`, y `install.sh` comprueba todos los requisitos (`jq`, `curl`, `unzip`, `iptables`, Caddy 2.8 y el grupo `caddy`).
+  - [x] `deploy-check` en amd64 y arm64, con un Caddy en el sistema y un servicio vecino: `checks/neighbour.sh`, `checks/supervise.sh` y `checks/limits.sh`.
+  - [x] ADR-016 (hosting) y ADR-015, runbook, threat model y registro de riesgos al día.
+  - [x] **Añadido:** `restart: "no"`, IP fija de la aplicación y el gateway de cada red `edge` como proxy de confianza. El sitio de Caddy pone el `X-Forwarded-For` con una sola IP.
+  - [x] **Añadido:** la guarda de la clave de staging vacía: sin fichero o con él vacío, `403` en las tres entradas, y `caddy-site.sh` no instala sin una clave que Caddy pueda leer. El fichero es `0440` de root y del grupo `caddy`.
+  - [x] **Añadido:** `deploy.sh` sale con 13 con el entorno parado a propósito, y levanta la base de producción antes de la copia previa si está parada (Docker ya no lo hace).
+  - [x] **Añadido:** el smoke usa el Chromium de Playwright en ARM, donde no hay Google Chrome.
 - **Acceptance Criteria:**
   - el vecino responde igual durante la instalación, un firewall roto, un reinicio de Docker, un sitio de Caddy no válido y la retirada de OpsWatch;
   - ningún contenedor de OpsWatch corre sin las reglas de salida;
   - sin la clave de staging, o con ella vacía, staging responde `403`;
   - el primer despliegue de staging funciona sin producción.
-- **Testing:** `deploy-check`, con cada control probado también en rojo.
-- **Security considerations:** T-08, T-20 y R-05. Compartir servidor es compartir la cuenta que responde por el abuso: riesgo aceptado en el ADR-016, con el registro cerrado al publicar. El repositorio es público: nada de los otros servicios en la documentación.
+- **Testing:** `deploy-check` en `ubuntu-latest` y en `ubuntu-22.04-arm`, con cada control probado también en rojo. El rollback a la v0.5.0 solo existe para amd64: en ARM se vuelve a una versión falsa.
+  - **Sin probar:** todo lo que es del servidor real, que es OW-060: el Caddy y el firewall con los demás servicios, un reinicio del servidor entero, Let's Encrypt y R2.
+- **Security considerations:** T-08, T-20 y R-05, y T-55 a T-59 y R-24 a R-26, nuevos. Compartir servidor es compartir la cuenta que responde por el abuso: riesgo aceptado en el ADR-016, con el registro cerrado al publicar. También se acepta que un proceso del propio servidor, que llega a la aplicación como el Caddy, pueda falsear el `X-Forwarded-For` y entrar a staging sin su clave (T-58). El repositorio es público: nada de los otros servicios en la documentación.
 - **Dependencies:** OW-057, OW-058 y OW-059. Va en paralelo con OW-062.
 - **Definition of Done:** ADR-016 aceptado; `docker.md`, `runbook.md` y `ssrf-protection.md` describen el paquete real.
 

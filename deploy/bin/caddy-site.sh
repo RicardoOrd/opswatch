@@ -13,7 +13,9 @@
 # caddy`; si la recarga falla, deja los ficheros como estaban y recarga otra vez.
 #
 # Lo que nunca hace: reiniciar o parar Caddy (solo recarga, y solo si está en marcha), tocar otra cosa de /etc/caddy que
-# opswatch.caddy y una línea `import opswatch.caddy` al final del Caddyfile, ni escribir fuera de esos dos ficheros y de la copia.
+# opswatch.caddy y una línea `import opswatch.caddy` al final del Caddyfile, ni escribir fuera de esos dos ficheros y de la copia
+# (salvo lo que `caddy validate` abre como el usuario de Caddy: los ficheros de registro de los demás sitios, que serían suyos igual).
+# Un Caddyfile que es un enlace simbólico se rechaza: el `mv` lo sustituiría por un fichero.
 #
 # La plantilla es deploy/caddy/opswatch.caddy (en el servidor, /opt/opswatch/caddy/). Sus tres marcadores salen de:
 #   dominios       DEPLOY_DOMAIN de /opt/opswatch/{prod,staging}/opswatch.env (con OPSWATCH_PROD_DOMAIN y
@@ -85,6 +87,8 @@ if ((${#missing[@]} > 0)); then
 fi
 
 [[ -f ${caddyfile} ]] || fail "no existe ${caddyfile}: el servidor tiene que tener ya su Caddyfile"
+# Un `mv` sobre un enlace lo sustituiría por un fichero: el Caddyfile del servidor dejaría de ser lo que su dueño montó
+[[ ! -L ${caddyfile} ]] || fail "${caddyfile} es un enlace simbólico (a $(readlink "${caddyfile}")): se sustituiría por un fichero. No se cambió nada: añade a mano la línea \`${import_line}\` al fichero de verdad y pon opswatch.caddy junto a él"
 [[ ${caddyfile} == "${caddy_dir}"/* ]] || fail "${caddyfile} no está dentro de ${caddy_dir}"
 
 # Dos ejecuciones a la vez (o con otro `caddy-site.sh` de una persona) se turnan
@@ -174,12 +178,21 @@ drop_import() {
 }
 
 # Valida la configuración entera: <directorio con una copia de caddy_dir>. La copia se valida con sus `import` relativos; los
-# absolutos siguen apuntando al directorio de verdad, que es lo que hay que probar. Sin escribir fuera de ${work}: ni el
-# almacenamiento de Caddy ni su configuración automática. La última salida queda en VALIDATE_OUT
+# absolutos siguen apuntando al directorio de verdad, que es lo que hay que probar. Corre como el usuario de Caddy, no como root:
+# `caddy validate` aprovisiona la configuración, y eso abre los `log { output file … }` de todos los sitios; un fichero que
+# todavía no existe lo crearía quien valida, y si fuera root, Caddy ya no podría escribirlo después. Además comprueba lo que Caddy
+# puede leer de verdad. El almacenamiento y la configuración automática de Caddy van a tres directorios suyos dentro de ${work}, que
+# sigue siendo de root y él solo atraviesa: lo que se instala después sale de ahí. Los ficheros de registro de otros sitios son lo
+# único que toca fuera. La última salida queda en VALIDATE_OUT
 VALIDATE_OUT=""
 validate_copy() {
-  local copy=$1
-  VALIDATE_OUT=$(XDG_DATA_HOME="${work}/xdg-data" XDG_CONFIG_HOME="${work}/xdg-config" HOME="${work}/home" \
+  local copy=$1 user
+  user=$(caddy_user)
+  id -u "${user}" > /dev/null 2>&1 || fail "no existe el usuario ${user}, con el que corre Caddy"
+  chgrp "$(id -g "${user}")" "${work}"
+  chmod 0710 "${work}"
+  install -d -m 0700 -o "${user}" "${work}/xdg-data" "${work}/xdg-config" "${work}/home"
+  VALIDATE_OUT=$(runuser -u "${user}" -- env XDG_DATA_HOME="${work}/xdg-data" XDG_CONFIG_HOME="${work}/xdg-config" HOME="${work}/home" \
     caddy validate --config "${copy}/$(basename "${caddyfile}")" --adapter caddyfile 2>&1) || {
     VALIDATE_OUT=$(printf '%s\n' "${VALIDATE_OUT}" | tail -n 12)
     return 1

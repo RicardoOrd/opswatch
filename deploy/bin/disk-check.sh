@@ -29,7 +29,8 @@ fi
 
 labels=("/")
 paths=("/")
-if command -v docker > /dev/null && docker_root=$(docker info --format '{{.DockerRootDir}}' 2> /dev/null) && [[ -d ${docker_root} ]]; then
+# Con Docker parado a propósito, `docker info` lo arrancaría por docker.socket, para todos los servicios del servidor
+if command -v docker > /dev/null && systemctl is-active --quiet docker.service && docker_root=$(docker info --format '{{.DockerRootDir}}' 2> /dev/null) && [[ -d ${docker_root} ]]; then
   labels+=("datos de Docker")
   paths+=("${docker_root}")
 else

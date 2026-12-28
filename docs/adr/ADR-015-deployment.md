@@ -2,7 +2,7 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-12-21
-- **Relacionado:** [Plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md) · [Docker](../devops/docker.md#producción) · [CI/CD](../devops/ci-cd.md) · [Entornos](../devops/environments.md) · [Protección SSRF](../security/ssrf-protection.md) · [ADR-014](ADR-014-frontend-angular.md)
+- **Relacionado:** [ADR-016](ADR-016-hosting.md) · [Plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md) · [Plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md) · [Docker](../devops/docker.md#producción) · [CI/CD](../devops/ci-cd.md) · [Entornos](../devops/environments.md) · [Protección SSRF](../security/ssrf-protection.md) · [ADR-014](ADR-014-frontend-angular.md)
 
 ## 1. ¿Qué problema existe?
 
@@ -12,7 +12,7 @@ Cuatro decisiones dependen unas de otras: cómo corre la pila, quién da la cara
 
 ## 2. ¿Cuáles son los requisitos?
 
-- Un servidor Linux de 4 GB con staging y producción a la vez.
+- Un servidor Linux de 4 GB con staging y producción a la vez. *(Desde OW-063 el servidor es compartido; ver la actualización al final.)*
 - Una versión es un digest de imagen. Lo que pasó `ci` es lo que se despliega, sin reconstruir.
 - Volver a la versión anterior es redesplegar su digest.
 - Los secretos nunca están en Git, ni en la imagen, ni en `docker inspect`, ni en el entorno del proceso.
@@ -80,7 +80,7 @@ Cuatro decisiones dependen unas de otras: cómo corre la pila, quién da la cara
 
 **Qué existe ya.** OW-056 trae Compose, Caddy, los secretos, `install.sh` y las pruebas en un runner; OW-057, el firewall de salida; OW-058, las copias; y OW-059, el despliegue por SSH: `gate.sh`, `deploy.sh`, `release.yml`, el smoke y sus pruebas, todo en un runner. **No existe todavía el servidor, el usuario de CI, el `sudoers` ni las claves, los environments de GitHub ni el hosting, y `release.yml` no se ha ejecutado de punta a punta**: eso es OW-060, y hasta entonces es código probado por partes, no un despliegue que haya salido.
 
-El hosting queda fuera: se decide en el ADR-016, en la F4 del plan.
+El hosting quedó fuera de este ADR y se decidió el 2026-12-28 en el [ADR-016](ADR-016-hosting.md): una VM ARM compartida con otros servicios. Eso cambió cuatro cosas de lo que sigue; ver la [actualización](#actualización-2026-12-28-ow-063).
 
 ## 7. ¿Por qué?
 
@@ -99,7 +99,7 @@ El hosting queda fuera: se decide en el ADR-016, en la F4 del plan.
 - Cuatro versiones nuevas que vigilar: Caddy, age, rclone y las imágenes por digest. Dependabot cubre las imágenes de `deploy/`.
 - `gate`, `deploy.sh`, `backup.sh` y los demás scripts son código que hay que probar. Por eso `deploy/test/run.sh` los ejercita en un runner con Linux de verdad (OW-057 a OW-059).
 - OpsWatch no puede vigilar sitios del propio servidor: tras el DNAT, el destino es una dirección privada. Es un límite aceptado del firewall de salida.
-- Caddy y los entornos tienen las mismas IP escritas en dos sitios (`deploy/caddy/compose.yml` y `deploy/env/<entorno>.env`). `checks/proxy.sh` comprueba que coinciden.
+- Caddy y los entornos tienen las mismas IP escritas en dos sitios (`deploy/caddy/compose.yml` y `deploy/env/<entorno>.env`). `checks/proxy.sh` comprueba que coinciden. *(Desde OW-063 son `deploy/caddy/opswatch.caddy` y `deploy/env/<entorno>.env`.)*
 
 ## 9. ¿Cómo comprobaremos que funciona?
 
@@ -115,3 +115,25 @@ El hosting queda fuera: se decide en el ADR-016, en la F4 del plan.
 - **Staging y producción dejan de caber en el servidor** (la memoria libre baja de 500 MB de forma sostenida): servidor aparte para staging.
 - **La clave de despliegue necesita más de tres operaciones** (`deploy`, `rollback` y `status`): se revisa si el comando forzado sigue siendo el modelo.
 - **El hosting elegido trae su propio proxy o su balanceador** (ADR-016): cambia el papel de Caddy y la IP de proxy que acepta la aplicación.
+
+## Actualización 2026-12-28 (OW-063)
+
+El [ADR-016](ADR-016-hosting.md) decidió desplegar en una VM ARM que ya existe y comparte con otros servicios. El texto de arriba se conserva como se decidió; esto es lo que cambió, y en estos puntos manda sobre lo anterior. C1, D1 y B1 siguen como estaban.
+
+| Antes (OW-056 a OW-059) | Ahora (OW-063) |
+|---|---|
+| **P1 Caddy** en un proyecto de Compose propio (`opswatch-caddy`), que publicaba el 80 y el 443 y se unía a la red `edge` de cada entorno | **P1 Caddy, el del servidor.** OpsWatch aporta `opswatch.caddy` (los dos sitios), que instala `caddy-site.sh` y que el `Caddyfile` del servidor importa con una línea. Ningún contenedor publica puertos. Caddy llega a cada aplicación por su IP fija de la red `edge` (`.2`) |
+| La aplicación solo se fiaba de la IP del contenedor de Caddy | Solo se fía del gateway de cada red `edge` (`.1`), que es como ve al servidor. Se acepta que un proceso del propio servidor pueda llamarla igual ([T-58](../security/threat-model.md#56-configuración-secretos-y-host-tb6)) |
+| `restart: unless-stopped`; Docker levantaba los contenedores | `restart: "no"`. Los levanta `supervise.sh` (un timer por entorno) tras comprobar el firewall. Una caída de la aplicación tarda hasta un minuto en recuperarse |
+| La unidad del firewall era requisito de `docker.service`: si fallaba, Docker no arrancaba | Es `Wants`: Docker arranca igual y lo que se queda parado es OpsWatch |
+| `age` y `rclone` en `/usr/local/bin` | En `/opt/opswatch/tools`, y solo los usan los scripts de OpsWatch |
+| Límites de memoria para un servidor propio de 4 GB | Topes de CPU, procesos y memoria por contenedor, y `oom_score_adj` positivo: el kernel mata antes a OpsWatch que a un vecino |
+| Las imágenes viejas no se borraban | Tras un despliegue bueno quedan la actual y la anterior de cada entorno |
+| El Caddy se unía a las redes de los dos entornos, así que el primer arranque de staging necesitaba la red de producción | Sin contenedor de Caddy, staging arranca solo y el pipeline puede hacer el primer despliegue |
+| Imagen solo amd64 | Un índice de `linux/amd64` y `linux/arm64` (OW-062). Las imágenes anteriores no arrancan en ARM: no se puede volver a la v0.5.0 en este servidor |
+
+**Costo que se añade a la sección 8.** Compartir servidor es compartir la cuenta que responde por el abuso: riesgo aceptado en el ADR-016 y registrado como R-24. El registro se publica cerrado.
+
+**Cómo se comprueba, además de la sección 9.** `deploy-check` corre en `ubuntu-22.04-arm` y en `ubuntu-latest`, detrás de un Caddy instalado en el sistema y con un servicio vecino. Los checks nuevos son `neighbour.sh`, `supervise.sh` y `limits.sh` ([CI/CD](../devops/ci-cd.md#deploy-check)). El servidor real sigue sin probar (OW-060).
+
+**Reconsideración.** El último punto de la sección 10 (el hosting trae su propio proxy) quedó resuelto: el Caddy del servidor es ese proxy, y el papel de Caddy y la IP del proxy de confianza son los de esta actualización. El resto sigue como estaba.

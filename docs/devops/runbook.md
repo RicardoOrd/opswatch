@@ -1,8 +1,8 @@
 # Runbook de operación
 
-Estado: escrito desde el código de `main`, **sin ejecutar en un servidor real** (OW-060) · Última revisión: 2026-12-28
+Estado: escrito desde el código de la rama del servidor compartido (OW-063), **sin ejecutar en un servidor real** (OW-060) · Última revisión: 2026-12-28
 
-> **Léelo antes de fiarte.** Todavía no hay servidor. Ningún procedimiento de este documento se ha ejecutado en uno real: los scripts de `deploy/` se han probado en un runner de GitHub y en un laboratorio ([qué está probado](ci-cd.md#qué-está-probado)), pero el alta, las claves, R2, Healthchecks, los secretos de los environments de GitHub y `release.yml` de punta a punta no. Los pasos que dependen del servidor o de una cuenta externa llevan la marca **Pendiente (OW-060)**: se confirman la primera vez y este documento se corrige con lo que pase de verdad. Si un paso no sale como dice, para y apunta lo que viste.
+> **Léelo antes de fiarte.** Todavía no hay servidor, y será uno compartido con otros servicios ([ADR-016](../adr/ADR-016-hosting.md)): lo primero es no tumbarlos. Ningún procedimiento de este documento se ha ejecutado en uno real: los scripts de `deploy/` se han probado en un runner de GitHub y en un laboratorio ([qué está probado](ci-cd.md#qué-está-probado)), pero el alta, las claves, R2, Healthchecks, los secretos de los environments de GitHub y `release.yml` de punta a punta no. Los pasos que dependen del servidor o de una cuenta externa llevan la marca **Pendiente (OW-060)**: se confirman la primera vez y este documento se corrige con lo que pase de verdad. Si un paso no sale como dice, para y apunta lo que viste.
 
 Cada procedimiento dice cuándo se usa, los comandos en orden, qué salida esperar y qué hacer si no sale. El porqué de cada pieza está en [docker.md](docker.md#producción), [ci-cd.md](ci-cd.md#pipeline-de-despliegue-fase-6) y el [ADR-015](../adr/ADR-015-deployment.md); aquí solo lo imprescindible.
 
@@ -11,6 +11,8 @@ Cada procedimiento dice cuándo se usa, los comandos en orden, qué salida esper
 - Los comandos son de **root** en el servidor (`sudo -i`), salvo los que dicen «en tu máquina». Ningún comando de este documento imprime un secreto ni lo lleva en su línea de comandos: los valores viajan por entrada estándar, por ficheros `0400` o por variables del propio shell. Si un día cambias un comando, mantén esa regla.
 - Marcadores: `<servidor>` (el nombre DNS del servidor), `<dominio-prod>` y `<dominio-staging>` (los de `DEPLOY_DOMAIN` en `deploy/env/prod.env` y `deploy/env/staging.env`), `<propietario>` (el del repositorio de imágenes, `OPSWATCH_IMAGE_REPO` en `deploy/bin/deploy.sh`), `<admin>` (tu usuario con `sudo`), `<url del repositorio>`.
 - `<entorno>` es `staging` o `prod`.
+- Lo de los demás servicios del servidor no se nombra aquí: son «los demás servicios». Los comandos suponen `export PATH=/opt/opswatch/tools:$PATH` ([1.2](#12-preparar-la-sesión)) cuando usan `age`, `age-keygen` o `rclone`.
+- **Con el visto bueno de Ricardo** marca los pasos que tocan lo de todos (recargar Caddy, aplicar el firewall): se hacen fuera del horario de uso de los demás servicios.
 
 ## Índice
 
@@ -33,16 +35,20 @@ Cada procedimiento dice cuándo se usa, los comandos en orden, qué salida esper
 | Ruta | Qué hay | Quién la crea |
 |---|---|---|
 | `/opt/opswatch/bin/` | Los scripts de `deploy/bin/` | `install.sh` |
-| `/opt/opswatch/caddy/` | `compose.yml`, `Caddyfile` y `caddy.env` | `install.sh` |
+| `/opt/opswatch/caddy/` | `opswatch.caddy`, la plantilla de los dos sitios | `install.sh` |
+| `/opt/opswatch/tools/` | `age`, `age-keygen` y `rclone` | `install-tools.sh` |
+| `/etc/caddy/opswatch.caddy` | Los dos sitios, con los dominios puestos. El `Caddyfile` del servidor solo lleva la línea `import opswatch.caddy` | `caddy-site.sh` |
+| `/var/backups/opswatch/caddy/<fecha>/` | La copia de `/etc/caddy` de antes de cada cambio de `caddy-site.sh` (las diez últimas) | `caddy-site.sh` |
 | `/opt/opswatch/<entorno>/` | `compose.yml` y `opswatch.env` | `install.sh` |
 | `/opt/opswatch/<entorno>/image.env` | `OPSWATCH_IMAGE=<imagen>@<digest>` y, si se conoce, `OPSWATCH_VERSION`. Lo que corre | `deploy.sh` |
 | `/opt/opswatch/<entorno>/previous.env` | La última versión buena anterior, para `rollback` | `deploy.sh` |
 | `/opt/opswatch/<entorno>/deploying.env` | Solo existe mientras se cambia de versión. Si está y nadie despliega, el despliegue se cortó ([7.6](#76-despliegue-cortado-a-medias-deployingenv)) | `deploy.sh` |
 | `/opt/opswatch/ssh/` | `sudoers` y `authorized_keys.example`: copias que no se activan solas | `install.sh` |
-| `/opt/opswatch/systemd/` | Las unidades de systemd: firewall de salida, copias, prueba de restauración y disco | `install.sh` |
+| `/opt/opswatch/systemd/` | Las unidades de systemd: firewall de salida, vigilante, copias, prueba de restauración y disco | `install.sh` |
 | `/opt/opswatch/deploy.sha256` | El hash del `deploy/` instalado | `install.sh` |
 | `/etc/opswatch/<entorno>/secrets/` | Un fichero por secreto, `0400` | `gen-secrets.sh` y a mano |
-| `/etc/opswatch/caddy/staging-key` | La clave que abre staging | `gen-secrets.sh staging` |
+| `/etc/opswatch/caddy/staging-key` | La clave que abre staging, `0440` de root y del grupo `caddy` | `gen-secrets.sh staging` |
+| `/etc/opswatch/<entorno>/stopped` | La marca de «parado a propósito». Si existe, ni el vigilante ni un despliegue levantan el entorno | `supervise.sh stop` |
 | `/etc/opswatch/backup.env` | Remoto de las copias, claves públicas de age y URL de avisos, `0400` | A mano |
 | `/etc/opswatch/backup.agekey` | La clave privada de age del servidor, `0400` | A mano (`age-keygen`) |
 | `/var/backups/opswatch/<entorno>/{daily,weekly,predeploy}/` | Copias locales, ya cifradas | `backup.sh` |
@@ -50,9 +56,8 @@ Cada procedimiento dice cuándo se usa, los comandos en orden, qué salida esper
 | `/var/log/opswatch/deploy-<entorno>-<fecha>.log` | El detalle de cada despliegue, `0600`, los 20 últimos por entorno | `deploy.sh` |
 | `/etc/sudoers.d/opswatch-deploy` | Lo único que puede hacer como root el usuario de CI | Alta (2.9) |
 | `/home/opswatch-deploy/.ssh/authorized_keys` | Las claves de CI, con comando forzado | Alta (2.9) |
-| `/usr/local/bin/{age,age-keygen,rclone}` | Herramientas de las copias | `install-tools.sh` |
 
-Contenedores (`docker ps`): `opswatch-<entorno>-app-1`, `opswatch-<entorno>-postgres-1` y `opswatch-caddy-caddy-1`. Volúmenes: `opswatch-<entorno>_postgres-data` (la base de datos) y los de Caddy (`opswatch-caddy_caddy-data` guarda certificados y cuenta ACME: **no se borra**). Registros: `journalctl -t opswatch-deploy` (cada petición de despliegue, también las rechazadas), `journalctl -u 'opswatch-backup@prod'`, `journalctl -u opswatch-egress-firewall`.
+Contenedores (`docker ps`): `opswatch-<entorno>-app-1` y `opswatch-<entorno>-postgres-1`; no hay contenedor de Caddy, la entrada es el Caddy del servidor. Volumen: `opswatch-<entorno>_postgres-data` (la base de datos). Los certificados y la cuenta ACME los guarda el Caddy del servidor: **no se tocan**. Registros: `journalctl -t opswatch-deploy` (cada petición de despliegue, también las rechazadas), `journalctl -t opswatch-supervise` (lo que hizo el vigilante), `journalctl -u 'opswatch-backup@prod'`, `journalctl -u opswatch-egress-firewall` y, del Caddy del servidor, `journalctl -u caddy`.
 
 ### 1.2 Preparar la sesión
 
@@ -60,6 +65,7 @@ Casi todo lo de abajo parte de esto. Pega el bloque tal cual, con `E` en el ento
 
 ```bash
 sudo -i
+export PATH=/opt/opswatch/tools:$PATH         # age, age-keygen y rclone de OpsWatch
 E=prod                                   # o staging
 cd /opt/opswatch/$E
 dc() { docker compose --env-file opswatch.env --env-file image.env "$@"; }
@@ -82,10 +88,10 @@ df -h / /var/backups; free -m
 
 Qué esperar:
 
-- `status` escribe una línea: `entorno=prod version=<versión> digest=sha256:<64 hex> salud=healthy anterior=<versión o ninguna>`. `salud` es `healthy`, `starting`, `unhealthy`, `running` (sin healthcheck), `detenido` o `ausente`. `version=desconocida` es normal si la imagen se puso a mano. Sale con 13 y «Docker no responde» si Docker está caído ([7.2](#72-docker-no-arranca-por-el-firewall)).
-- `docker ps -a`: `opswatch-<entorno>-app-1`, `opswatch-<entorno>-postgres-1` y `opswatch-caddy-caddy-1`, los tres `(healthy)`. La aplicación tarda hasta 90 s en estarlo tras arrancar.
-- `egress-firewall.sh check` escribe `Firewall de salida correcto`. Si no, dice qué falta ([7.2](#72-docker-no-arranca-por-el-firewall)).
-- `list-timers` muestra `opswatch-backup@prod.timer`, `opswatch-restore-check@prod.timer` y `opswatch-disk-check.timer`, con su próxima ejecución.
+- `status` escribe una línea: `entorno=prod version=<versión> digest=sha256:<64 hex> salud=healthy anterior=<versión o ninguna>`. `salud` es `healthy`, `starting`, `unhealthy`, `running` (sin healthcheck), `detenido` o `ausente`. `version=desconocida` es normal si la imagen se puso a mano. Sale con 13 y «Docker no responde» si Docker está caído ([7.2](#72-el-firewall-de-salida-no-se-aplica)).
+- `docker ps -a`: `opswatch-<entorno>-app-1` y `opswatch-<entorno>-postgres-1`, los dos `(healthy)`. La aplicación tarda hasta 90 s en estarlo tras arrancar. Si no están y el entorno no está parado a propósito, el vigilante los levanta en menos de un minuto.
+- `egress-firewall.sh check` escribe `Firewall de salida correcto`. Si no, dice qué falta ([7.2](#72-el-firewall-de-salida-no-se-aplica)).
+- `list-timers` muestra `opswatch-supervise@staging.timer`, `opswatch-supervise@prod.timer`, `opswatch-backup@prod.timer`, `opswatch-restore-check@prod.timer` y `opswatch-disk-check.timer`, con su próxima ejecución. `ls /etc/opswatch/$E/stopped` existe si alguien paró el entorno a propósito.
 - `df`: por encima del 80 % salta el aviso de `disk-check.sh` ([7.3](#73-disco-lleno)).
 
 Desde fuera, la única ruta de gestión pública es la readiness:
@@ -110,50 +116,68 @@ La versión viene de `image.env` (la anota el despliegue) y la confirma `/actuat
 
 ## 2. Alta del servidor
 
-Se hace una vez, en este orden: lo que viene después necesita lo de antes. **Pendiente (OW-060)** entera: no hay servidor. El hosting lo decide el ADR-016 (aún no escrito); lo que sigue vale para cualquier Linux con systemd.
+Se hace una vez, en este orden: lo que viene después necesita lo de antes. **Pendiente (OW-060)** entera: en el servidor no se ha hecho ningún paso.
 
-### 2.1 Requisitos
+El servidor es una VM ARM que **ya tiene Docker, Caddy y otros servicios** ([ADR-016](../adr/ADR-016-hosting.md)). Este alta no cambia nada de lo que ya corre: no instala, actualiza ni reinicia Docker ni Caddy, no reinicia el servidor, no escribe en `/usr/local/bin` ni cambia la configuración global de `sshd`. Dos pasos sí tocan lo de todos y llevan la marca **con el visto bueno de Ricardo, fuera del horario de uso de los demás servicios**: aplicar el firewall de salida (2.5) y recargar Caddy con los sitios de OpsWatch (2.7). Los demás servicios del servidor se miran antes y después de cada paso ([2.1](#21-requisitos-y-foto-previa)); si uno deja de responder, se deshace ese paso antes de seguir.
+
+### 2.1 Requisitos y foto previa
 
 - Linux con systemd, x86-64 o arm64: la imagen se publica para las dos ([CI/CD](ci-cd.md#imagen)). Las imágenes anteriores a OW-062, incluida la v0.5.0, son solo de amd64: en un servidor arm64 no se puede volver a ellas.
-- 4 GB de RAM (los límites de `deploy/env/*.env` están hechos para eso) y disco para dos bases de datos, las copias locales y unas pocas imágenes de unos 300 MB.
-- Docker Engine 25 o superior y Compose 2.20 o superior (`start_interval` en los healthchecks). `install.sh` lo comprueba.
-- Puertos de entrada abiertos: 22, 80 y 443. Nada más. Salida a internet libre (GitHub, el registro de imágenes, Let's Encrypt, el SMTP, R2, los avisos).
-- Paquetes: `jq`, `curl`, `unzip`, `git`, `openssl`, `iptables` (con `iptables-restore`), `util-linux` (`flock`), `coreutils` y `sudo`. **`install.sh` no comprueba `jq`, `curl`, `unzip` ni `iptables`**: sin ellos fallan después `deploy.sh`, las copias o el firewall. Instálalos antes.
-- Los dos nombres DNS (los de `deploy/env/caddy.env`) apuntan al servidor con registros **sin proxy**: con un proxy delante, la aplicación vería su IP y no la del cliente, y los límites de velocidad contarían mal ([Caddy](docker.md#caddy)).
+- Memoria y CPU libres para los topes de OpsWatch: producción, aplicación 1 GB y 1 CPU, PostgreSQL 512 MB y 0,5 CPU; staging, 768 MB y 0,5 CPU, y 256 MB y 0,25 CPU ([Docker](docker.md#lo-que-hace-deploycomposeyml)). Disco para dos bases de datos, las copias locales y unas pocas imágenes de unos 300 MB.
+- Docker Engine 25 o superior y Compose 2.20 o superior (`start_interval` en los healthchecks), y Caddy 2.8 o superior con su usuario y su grupo `caddy`, su unidad de systemd y un `Caddyfile` en `/etc/caddy`. `install.sh` los comprueba.
+- Los puertos 22, 80 y 443 ya abiertos (son del servidor): no hay que abrir ninguno. Salida a internet libre (GitHub, el registro de imágenes, Let's Encrypt, el SMTP, R2, los avisos).
+- Paquetes: `jq`, `curl`, `unzip`, `git`, `openssl`, `iptables` (con `iptables-restore`), `util-linux` (`flock` y `runuser`), `coreutils` y `sudo`. `install.sh` comprueba `jq`, `curl`, `unzip` e `iptables`; los demás, ver [2.3](#23-paquetes-que-faltan).
+- Los dos nombres DNS (los `DEPLOY_DOMAIN` de `deploy/env/prod.env` y `deploy/env/staging.env`) apuntan al servidor con registros **sin proxy**: con un proxy delante, la aplicación vería su IP y no la del cliente, y los límites de velocidad contarían mal ([Caddy](docker.md#caddy-el-del-servidor)).
 
-### 2.2 SSH solo con clave y actualizaciones automáticas
-
-Con tu usuario `<admin>` ya creado, con tu clave en `~/.ssh/authorized_keys` y `sudo`. **Mantén una sesión abierta** hasta comprobar que puedes entrar con otra.
+**La foto previa, antes de tocar nada.** Es lo que se compara después de cada paso. No va al repositorio.
 
 ```bash
-cat > /etc/ssh/sshd_config.d/00-opswatch.conf << 'EOF'
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin no
-EOF
-sshd -t && systemctl reload ssh
-sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '
+install -d -m 0700 /root/foto-previa
+cp -a /etc/caddy /root/foto-previa/caddy
+iptables-save > /root/foto-previa/iptables.rules
+docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | sort > /root/foto-previa/contenedores.txt
+systemctl list-units --type=service --state=running --no-legend --plain | sort > /root/foto-previa/servicios.txt
+for u in <la URL de cada servicio que sirve el Caddy del servidor>; do
+  printf '%s %s\n' "$(curl -sS -o /dev/null -m 10 -w '%{http_code}' "$u")" "$u"
+done > /root/foto-previa/sitios.txt
+cat /root/foto-previa/sitios.txt
 ```
 
-`00-` va el primero: sshd se queda con el primer valor que lee, y algunas imágenes traen un `50-…` que activa las contraseñas. El servicio se llama `ssh` en Debian y Ubuntu, y `sshd` en otras distribuciones. Esperado: los tres en `no`. Si `AllowUsers` está definido en algún fichero, añade `opswatch-deploy` (2.9).
+Además, una copia del disco de arranque desde la consola del proveedor. Después de cada paso, se repiten los mismos comandos con otro nombre de fichero y se comparan con `diff`: los contenedores, los servicios y las respuestas tienen que ser los mismos (salvo lo de OpsWatch). Si un servicio cambió, se deshace ese paso.
+
+### 2.2 Lo que ya tiene el servidor: se mira, no se cambia
+
+OpsWatch no toca la configuración global de `sshd`: es de todos. Solo se mira.
 
 ```bash
-apt-get install -y unattended-upgrades
-dpkg-reconfigure -plow unattended-upgrades
-```
-
-Las actualizaciones de seguridad se instalan solas; el reinicio por un kernel nuevo no ([8.1](#81-actualizaciones-y-reinicio-del-servidor)).
-
-### 2.3 Docker y paquetes
-
-Instala Docker Engine y el plugin Compose desde el repositorio oficial de Docker para tu distribución, y los paquetes de 2.1 (`apt-get install -y jq curl unzip git openssl iptables util-linux` en Debian y Ubuntu). Comprueba:
-
-```bash
+sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|allowusers) '
 docker version --format '{{.Server.Version}}'      # 25 o más
 docker compose version --short                    # 2.20 o más
+caddy version                                      # 2.8 o más
+getent group caddy
+systemctl is-active docker caddy                   # active, active
 ```
 
-No actives el backend nftables de Docker (`firewall-backend` en `daemon.json`): el firewall de salida es de iptables y `egress-firewall.sh check` falla con él ([docker.md](docker.md#firewall-de-salida)). Si instalas `ufw` o `firewalld`, la unidad del firewall va detrás de ellos y solo se comprobó que no hay ciclos; **su orden real en el arranque está sin probar**: repite `egress-firewall.sh check` tras el primer reinicio.
+- Si `AllowUsers` está definido, el usuario de CI de [2.9](#29-usuario-de-ci-sudoers-y-claves-ssh) (`opswatch-deploy`) tiene que estar en la lista. Añadirlo cambia la configuración de todos: lo decide Ricardo, y ningún script de OpsWatch lo hace.
+- El usuario de CI no tiene contraseña (campo `*`) y entra solo con su clave: no depende de que las contraseñas estén permitidas o no.
+- Si el servidor instala actualizaciones solas y una de ellas es de Docker, Docker se reinicia y con él caen los contenedores de OpsWatch hasta que el vigilante los levanta (hasta un minuto). Es lo esperado, no un fallo.
+- No actives el backend nftables de Docker (`firewall-backend` en `daemon.json`): el firewall de salida es de iptables y `egress-firewall.sh check` falla con él ([Docker](docker.md#firewall-de-salida)). Si el servidor tiene `ufw` o `firewalld`, la unidad del firewall va detrás de ellos y solo se comprobó que no hay ciclos; **su orden real en el arranque está sin probar**: repite `egress-firewall.sh check` tras el primer reinicio.
+
+### 2.3 Paquetes que faltan
+
+Instala solo lo que falte, sin actualizar nada de lo que ya hay:
+
+```bash
+for c in jq curl unzip git openssl iptables iptables-restore flock runuser sudo; do command -v "$c" > /dev/null || echo "falta $c"; done
+```
+
+Con la lista (`apt-get` en Debian y Ubuntu; `iptables-restore` viene en el paquete `iptables`, `flock` y `runuser` en `util-linux`):
+
+```bash
+NEEDRESTART_SUSPEND=1 apt-get install -y --no-upgrade <los paquetes que faltan>
+```
+
+`--no-upgrade` evita que se actualice un paquete que ya está, y `NEEDRESTART_SUSPEND=1`, que Ubuntu ofrezca reiniciar servicios (Docker o Caddy) al terminar. Si aparece esa pregunta de todos modos, responde que no.
 
 ### 2.4 Traer `deploy/` y arrancar con `install.sh`
 
@@ -164,24 +188,24 @@ bash /root/opswatch-src/deploy/bin/deploy-hash.sh                    # 64 hex
 bash /root/opswatch-src/deploy/bin/install.sh
 ```
 
-Tiene que ser el commit que vas a desplegar: `deploy.sh` compara el hash instalado con el de `deploy/` en el commit del tag y se detiene si difieren ([3.4](#34-código-11-instalar-un-deploy-nuevo)). Esperado: una línea `Instalado …` por fichero y al final `Instalado deploy/ en /opt/opswatch (<hash>)` y «Siguiente:». Si falta algo, empieza con `Error: falta` y lista todo lo que falta. Es idempotente: repetirlo con los mismos ficheros dice `Sin cambios`.
+Tiene que ser el commit que vas a desplegar: `deploy.sh` compara el hash instalado con el de `deploy/` en el commit del tag y se detiene si difieren ([3.4](#34-código-11-instalar-un-deploy-nuevo)). Esperado: una línea `Instalado …` por fichero y al final `Instalado deploy/ en /opt/opswatch (<hash>)` y «Siguiente:». Si falta algo (Caddy, su grupo, `jq`…), empieza con `Error: falta` y lista todo lo que falta. Es idempotente: repetirlo con los mismos ficheros dice `Sin cambios`. No activa ni arranca nada, y no reinicia nada.
 
 ```bash
 bash /opt/opswatch/bin/install-tools.sh
 ```
 
-Instala age 1.4.0 y rclone 1.76.1 en `/usr/local/bin`, con la suma de cada descarga comprobada: si no coincide, no instala nada. Esperado: `Instalado age 1.4.0 en /usr/local/bin` y `Instalado rclone 1.76.1 en /usr/local/bin` (o `Sin cambios`).
+Instala age 1.4.0 y rclone 1.76.1 en `/opt/opswatch/tools`, con la suma de cada descarga comprobada: si no coincide, no instala nada. Esperado: `Instalado age 1.4.0 en /opt/opswatch/tools` y `Instalado rclone 1.76.1 en /opt/opswatch/tools` (o `Sin cambios`). **Nunca instala en `/usr/local/bin`** ni en otro directorio de programas del sistema (se niega, también si se le pasa a mano): el `age` o el `rclone` de otro servicio no se pisa. Los scripts de OpsWatch ponen ese directorio primero en su `PATH`; en tu sesión, [1.2](#12-preparar-la-sesión) lo hace.
 
 ### 2.5 Firewall de salida, antes de levantar nada
 
-Sin él, un contenedor arrancaría con acceso a la metadata de la nube y a la red privada.
+Sin él, un contenedor arrancaría con acceso a la metadata de la nube y a la red privada. **Con el visto bueno de Ricardo, fuera del horario de uso de los demás servicios:** aplica reglas de `iptables`.
 
 ```bash
 systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service
 /opt/opswatch/bin/egress-firewall.sh check
 ```
 
-Esperado: `Firewall de salida correcto`. La unidad falla cerrada: si las reglas no se aplican, Docker no arranca ([7.2](#72-docker-no-arranca-por-el-firewall)). **Pendiente (OW-060):** repetir aquí los controles de `deploy/test/checks/egress.sh` (metadata, gateway y red privada inaccesibles desde la aplicación; internet, DNS y PostgreSQL sí) y comprobar que sobreviven a `systemctl restart docker` y a un reinicio del servidor.
+Esperado: `Firewall de salida correcto`. Las reglas son dos cadenas propias (`OPSWATCH-FORWARD` y `OPSWATCH-INPUT`) y un salto a cada una en la primera posición de `DOCKER-USER` y de `INPUT`; casan solo por los bridges de OpsWatch (`ow-<entorno>-edge` y `ow-<entorno>-data`), así que no cambian el tráfico de los demás servicios. Compara con la foto previa: los demás servicios responden igual. La unidad **no es requisito de Docker**: si falla, Docker y los demás servicios arrancan igual y lo que se queda parado es OpsWatch ([7.2](#72-el-firewall-de-salida-no-se-aplica)). **Pendiente (OW-060):** repetir aquí los controles de `deploy/test/checks/egress.sh` (metadata, gateway y red privada inaccesibles desde la aplicación; internet, DNS y PostgreSQL sí) y comprobar que sobreviven a un reinicio de Docker y del servidor cuando toque uno por otro motivo.
 
 ### 2.6 Secretos de cada entorno
 
@@ -190,7 +214,7 @@ Esperado: `Firewall de salida correcto`. La unidad falla cerrada: si las reglas 
 /opt/opswatch/bin/gen-secrets.sh prod
 ```
 
-Genera, sin sobrescribir nunca, los ficheros de `/etc/opswatch/<entorno>/secrets/` ([qué es cada uno](docker.md#secretos)) y, en staging, `/etc/opswatch/caddy/staging-key`. Esperado: `Creada …` por fichero y, al final, `PENDIENTE: falta …/spring.mail.password` (sale por la salida de error). La clave de Resend se pone a mano, sin eco y sin dejarla en el historial:
+Genera, sin sobrescribir nunca, los ficheros de `/etc/opswatch/<entorno>/secrets/` ([qué es cada uno](docker.md#secretos)) y, en staging, `/etc/opswatch/caddy/staging-key` (`0440`, de root y del grupo `caddy`: es con el que Caddy la lee; si el grupo no existe, el script se niega). Esperado: `Creada …` por fichero y, al final, `PENDIENTE: falta …/spring.mail.password` (sale por la salida de error). La clave de Resend se pone a mano, sin eco y sin dejarla en el historial:
 
 ```bash
 for e in staging prod; do
@@ -203,36 +227,60 @@ done
 
 Pega la clave y pulsa Intro (el Intro lo consume `read`, no se guarda). Puede ser la misma clave en los dos entornos; con una por entorno puedes revocar una sin tocar la otra. La segunda pasada de `gen-secrets.sh` le deja el dueño (UID 10001) y el modo `0400`; esperado: `Se conserva …` por fichero y ningún `PENDIENTE`. La aplicación no arranca sin esa clave.
 
-La clave de staging es un valor que también necesita GitHub (`STAGING_KEY`). Para que no pase por la pantalla, **ponla con el procedimiento de [6.8](#68-clave-de-staging-staging-key)** en lugar de la que generó `gen-secrets.sh`. Todavía no hay Caddy: salta su último comando (`up -d --force-recreate`) y deja el fichero puesto antes de [2.7](#27-primer-arranque-a-mano).
+La clave de staging es un valor que también necesita GitHub (`STAGING_KEY`). Para que no pase por la pantalla, **ponla con el procedimiento de [6.8](#68-clave-de-staging-staging-key)** en lugar de la que generó `gen-secrets.sh`, antes de [2.7](#27-primer-arranque-a-mano-y-los-sitios-en-caddy): `caddy-site.sh` no instala los sitios sin una clave válida que Caddy pueda leer.
 
 Guarda ahora el paquete de secretos fuera del servidor: [5.8](#58-paquete-de-secretos). Sin la clave de cifrado, una copia se restaura pero sus datos cifrados no se leen.
 
-### 2.7 Primer arranque a mano
+### 2.7 Primer arranque a mano y los sitios en Caddy
 
-El pipeline no puede arrancar los entornos desde cero: el smoke de staging pasa por Caddy, Caddy necesita las redes de los dos entornos, y la red de producción solo existe si producción ha arrancado alguna vez, y producción espera el smoke de staging. El ciclo se rompe arrancando los dos a mano con una imagen que ya pasó `ci`.
+El pipeline podría hacer el primer despliegue de staging (ya no hay un Caddy de OpsWatch que necesite las redes de los dos entornos), pero el de producción espera el smoke de staging y la primera vez conviene verlo a mano, con una imagen que ya pasó `ci`.
 
 ```bash
 docker pull ghcr.io/<propietario>/opswatch:sha-<7 primeros del commit de main>
 docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/<propietario>/opswatch:sha-<7>
 ```
 
-Esperado: `ghcr.io/<propietario>/opswatch@sha256:<64 hex>`. Con ese valor, en cada entorno:
+Esperado: `ghcr.io/<propietario>/opswatch@sha256:<64 hex>`. En un servidor arm64, Docker toma del índice la imagen de `linux/arm64`. Con ese valor, en cada entorno:
 
 ```bash
 for e in staging prod; do
   echo "OPSWATCH_IMAGE=ghcr.io/<propietario>/opswatch@sha256:<digest>" > /opt/opswatch/$e/image.env
   (cd /opt/opswatch/$e && docker compose --env-file opswatch.env --env-file image.env up -d --wait)
+  /opt/opswatch/bin/deploy.sh $e status
 done
-cd /opt/opswatch/caddy && docker compose --env-file caddy.env up -d --wait
 ```
 
-Esperado: cada `up` termina con aplicación y PostgreSQL `healthy` (hasta 90 s). Si no arranca, `dc logs app`: lo habitual es un secreto que falta o el SMTP mal puesto. Caddy se une a las dos redes `edge`, que existen solo después de los entornos; por eso va el último. Caddy pide los certificados a Let's Encrypt al arrancar: `docker compose --env-file caddy.env logs --tail 80 caddy` y desde fuera `curl -sS -o /dev/null -w '%{http_code}\n' https://<dominio-prod>/actuator/health/readiness` (200). Staging sin la clave da 403 en todo menos en la readiness.
+Esperado: cada `up` termina con aplicación y PostgreSQL `healthy` (hasta 90 s) y `status` da `salud=healthy`. Si no arranca, `dc logs app`: lo habitual es un secreto que falta o el SMTP mal puesto. Aún no hay sitio en Caddy, pero la aplicación ya responde desde el servidor: `curl -sS -o /dev/null -w '%{http_code}\n' http://172.30.61.2:8081/actuator/health/readiness` (200; la de staging, `172.30.62.2`).
+
+**Los sitios en el Caddy del servidor.** Los dos nombres DNS tienen que apuntar ya al servidor: al recargar, Caddy pide los certificados a Let's Encrypt. Primero se valida, sin escribir nada en `/etc/caddy`:
+
+```bash
+/opt/opswatch/bin/caddy-site.sh check
+```
+
+Esperado: `La configuración entera de Caddy valida con los sitios de OpsWatch`. Si dice `Error: …` no cambió nada: el mensaje dice qué falta (la clave de staging, un dominio mal escrito, o una configuración del servidor que ya no valida sin OpsWatch: ese fallo no es nuestro y se arregla antes). Si Caddy del servidor depende de variables que solo existen en su unidad, `check` tampoco valida: se niega a tocar nada. Con el visto bueno de Ricardo, fuera del horario de uso:
+
+```bash
+/opt/opswatch/bin/caddy-site.sh install
+```
+
+Esperado: `Copia de lo anterior en /var/backups/opswatch/caddy/<fecha>`, `Instalado /etc/caddy/opswatch.caddy y su línea «import opswatch.caddy» en /etc/caddy/Caddyfile` y `Caddy recargado`. **Recarga, no reinicia.** Si la recarga falla, deja los ficheros como estaban, recarga otra vez y sale con 2. Compara con la foto previa: los demás sitios responden igual. Después, `journalctl -u caddy --since '5 minutes ago' --no-pager | tail -n 30` (la obtención de los certificados) y, desde fuera, `curl -sS -o /dev/null -w '%{http_code}\n' https://<dominio-prod>/actuator/health/readiness` (200). Staging sin la clave da 403 en todo menos en la readiness. Para quitar los sitios: `caddy-site.sh remove` (con la misma validación y la misma recarga).
+
+**El vigilante.** Quien levanta los contenedores tras un reinicio o una caída. Las unidades son plantillas: se enlazan una vez y se activa el timer de cada entorno.
+
+```bash
+systemctl link /opt/opswatch/systemd/opswatch-supervise@.service /opt/opswatch/systemd/opswatch-supervise@.timer
+systemctl enable --now opswatch-supervise@staging.timer opswatch-supervise@prod.timer
+systemctl list-timers 'opswatch-supervise@*'
+```
+
+Esperado: los dos timers con su próxima ejecución. Con todo en marcha, no dice nada. `journalctl -t opswatch-supervise` solo muestra líneas cuando hizo algo ([Docker](docker.md#el-vigilante)).
 
 La versión de este primer arranque es la de un commit de `main`, no la de un tag: en producción puede ser una `-SNAPSHOT`. `deploy.sh` la sustituye en el primer despliegue por tag. **Pendiente (OW-060):** todo este bloque.
 
 ### 2.8 Copias de seguridad
 
-Después del primer arranque de producción (la base ya tiene tablas) y **antes del primer tag**: cada despliegue de producción hace antes una copia, y sin copias configuradas da el código 12.
+Después del primer arranque de producción (la base ya tiene tablas, [2.7](#27-primer-arranque-a-mano-y-los-sitios-en-caddy)) y **antes del primer tag**: cada despliegue de producción hace antes una copia, y sin copias configuradas da el código 12.
 
 ```bash
 age-keygen -pq=false -o /etc/opswatch/backup.agekey && chmod 0400 /etc/opswatch/backup.agekey
@@ -334,6 +382,7 @@ Más un ruleset de tags (Settings → Rules) sobre `v*` que impide actualizarlos
 
 - Un monitor externo de `https://<dominio-prod>/actuator/health/readiness` (200 = vivo). La readiness incluye PostgreSQL. Es lo único que avisa si el servidor entero está caído.
 - Avisos de Healthchecks.io de la copia, la restauración y el disco (2.8).
+- Los demás servicios del servidor responden igual que en la foto previa ([2.1](#21-requisitos-y-foto-previa)).
 - **Pendiente (OW-060), criterios de aceptación de la issue:** los controles de `egress.sh` repetidos en el servidor, una copia de R2 restaurada en otra máquina ([5.5](#55-en-otra-máquina-desde-r2)), el rollback probado en staging ([4.2](#42-a-mano)), calificación A en un test público de TLS y un email de verificación a Gmail con SPF, DKIM y DMARC en `pass`. Antes del primer tag, un `workflow_dispatch` a staging ([3.1](#31-a-staging-por-workflow_dispatch)): `release.yml` no se ha ejecutado nunca de punta a punta.
 
 ---
@@ -385,7 +434,7 @@ Los imprime el job como `::error::` (ver [`deploy-ssh.sh`](../../.github/scripts
 | 10 | Petición no válida: versión, digest o hash mal formados, o `-SNAPSHOT` en producción | Sin cambios | Producción no admite una `-SNAPSHOT`. Si el workflow manda otra cosa que `X.Y.Z`, un digest `sha256:<64 hex>` y un hash de 64 hex, es un error del workflow: abre una issue |
 | 11 | El `deploy/` instalado no es el del tag | Sin cambios | [3.4](#34-código-11-instalar-un-deploy-nuevo), y relanza el job |
 | 12 | Falló la copia previa (solo producción) | Sin cambios | Lee el final del log. Lanza `backup.sh prod predeploy` a mano para ver el error en pantalla ([5.2](#52-lanzar-una-copia)): suele ser R2 (token o red), la clave de age, o PostgreSQL parado. Arréglalo y relanza |
-| 13 | Falló otra comprobación previa | Sin cambios | Lee el log: firewall (`egress-firewall.sh check`, [7.2](#72-docker-no-arranca-por-el-firewall)), imagen que no baja (`docker pull` a mano), candado ocupado (otro despliegue o una restauración; espera hasta 15 min), Docker que no responde, `jq` que falta, o un `rollback` sin versión anterior |
+| 13 | Falló otra comprobación previa, o el entorno está parado a propósito | Sin cambios | Lee el log: **el entorno parado a propósito** (`ls /etc/opswatch/<entorno>/stopped`; se levanta con `supervise.sh start <entorno>`, [7.8](#78-queja-por-abuso)), firewall (`egress-firewall.sh check`, [7.2](#72-el-firewall-de-salida-no-se-aplica)), imagen que no baja (`docker pull` a mano), candado ocupado (otro despliegue o una restauración; espera hasta 15 min), Docker que no responde, `jq` que falta, o un `rollback` sin versión anterior |
 | 20 | La versión nueva no quedó lista (o no es la pedida) y ya se volvió a la anterior | La de antes, en marcha | Lee el log (lleva las últimas 80 líneas de la aplicación). El tag no se puede mover: la corrección va en una versión nueva |
 | 21 | No quedó lista y no hay a qué volver, o la anterior no volvió | **Puede estar caído** | Hace falta una persona: [4.2](#42-a-mano) y [7.1](#71-la-web-no-responde). Sin versión anterior, `image.env` se quita |
 | 255 | No se pudo ni conectar por SSH (lo dice `ssh`, no `deploy.sh`) | No se sabe | `DEPLOY_HOST`, que el puerto 22 esté abierto, la clave (`DEPLOY_SSH_KEY`) y la huella (`DEPLOY_KNOWN_HOSTS`, que cambia si se rehizo el servidor) |
@@ -394,7 +443,7 @@ Otros fallos no son de `deploy.sh`: `resolve` rojo (el commit no está en `main`
 
 ### 3.4 Código 11: instalar un `deploy/` nuevo
 
-**Cuándo:** el job dio 11, o sabes que `deploy/` cambió. Cualquier cambio en `deploy/` lo provoca, también un comentario, un cambio de `ssh/` o un PR de Dependabot que sube una imagen de `compose.yml` o de Caddy. Quien lo da por bueno es una persona: el pipeline no puede cambiar el servidor.
+**Cuándo:** el job dio 11, o sabes que `deploy/` cambió. Cualquier cambio en `deploy/` lo provoca, también un comentario, un cambio de `ssh/` o un PR de Dependabot que sube una imagen de `compose.yml`. Quien lo da por bueno es una persona: el pipeline no puede cambiar el servidor.
 
 ```bash
 git -C /root/opswatch-src fetch --tags origin
@@ -407,9 +456,9 @@ cat /opt/opswatch/deploy.sha256                          # el mismo hash
 Después relanza el job fallido (Re-run failed jobs, con el mismo commit). `install.sh` copia, no aplica. Lo que cambió pide, además:
 
 - **`ssh/sudoers` o `ssh/authorized_keys.example`:** repite lo de [2.9](#29-usuario-de-ci-sudoers-y-claves-ssh) (`visudo -cf`, `install` y revisar `authorized_keys`).
-- **`systemd/`:** `install.sh` ya hizo `daemon-reload`. Si cambió la del firewall, aplica con `egress-firewall.sh apply`, no con `systemctl restart` (reiniciaría Docker).
-- **`caddy/` o `env/caddy.env`:** `cd /opt/opswatch/caddy && docker compose --env-file caddy.env up -d --force-recreate --wait`. Recrea el contenedor porque un `Caddyfile` sustituido puede no verse dentro del montaje. Corta unos segundos los dos entornos. **Pendiente (OW-060).**
-- **`compose.yml` o `env/<entorno>.env`:** se aplican en el siguiente despliegue que cambie la versión. Para aplicarlos ya, con la misma versión: `dc up -d --wait` en ese entorno (`deploy.sh` con el mismo digest sano no toca nada). **Pendiente (OW-060).**
+- **`systemd/`:** `install.sh` ya hizo `daemon-reload`. Si cambió la del firewall, aplica con `egress-firewall.sh apply` (con el visto bueno de Ricardo: son reglas de `iptables`). Si cambió la del vigilante, el timer la usa en la siguiente ejecución.
+- **`caddy/opswatch.caddy`:** `/opt/opswatch/bin/caddy-site.sh check` y, con el visto bueno de Ricardo, `caddy-site.sh install`: valida la configuración entera, guarda la anterior y **recarga** Caddy (no lo reinicia). **Pendiente (OW-060).**
+- **`compose.yml` o `env/<entorno>.env`** (topes, redes, IP): se aplican en el siguiente despliegue que cambie la versión. Para aplicarlos ya, con la misma versión: `dc up -d --wait` en ese entorno (`deploy.sh` con el mismo digest sano no toca nada). **Pendiente (OW-060).**
 
 ---
 
@@ -437,7 +486,7 @@ Esperado tras el primer caso: `deploy.sh <entorno> status` con la versión de an
 
 Esperado: `Vuelta a <versión> en prod` y salida 0. `rollback` no hace copia ni mira el hash, pero sí el firewall; comprueba readiness y digest (la versión solo si la imagen la publica: la v0.5.0 no) y, al terminar bien, **borra `previous.env`**: un segundo `rollback` sale con 13 («no hay una versión anterior») en vez de volver a la versión mala. Si el rollback falla, vuelve a la que había (20) o dice que ninguna quedó lista (21).
 
-Después, `image.env` apunta a la versión vieja. Si es anterior a OW-061, el registro vuelve a estar abierto aunque lo hubieras cerrado, y no se pausan más monitores de cuentas deshabilitadas ([7.4](#74-emails-que-no-llegan), punto 3). Para volver a avanzar hace falta un tag nuevo con la corrección; relanzar el tag malo no sirve.
+En este servidor (arm64) solo se puede volver a una imagen publicada desde OW-062: las anteriores, incluida la v0.5.0, son solo de amd64 y no arrancan. Después, `image.env` apunta a la versión vieja. Si es anterior a OW-061, el registro vuelve a estar abierto aunque lo hubieras cerrado, y no se pausan más monitores de cuentas deshabilitadas ([7.4](#74-emails-que-no-llegan), punto 3). Para volver a avanzar hace falta un tag nuevo con la corrección; relanzar el tag malo no sirve.
 
 **Sin versión anterior y el entorno caído (21):** hay que arrancar un digest conocido: el de un tag publicado (`docker pull ghcr.io/<propietario>/opswatch:X.Y.Z` y `docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/<propietario>/opswatch:X.Y.Z`) o uno que ya esté en el servidor (`docker image ls --digests`).
 
@@ -500,7 +549,7 @@ Tras restaurar: `deploy.sh prod status` en `healthy` y entra a la interfaz.
 
 **Cuándo:** el servidor se perdió. Lleva tiempo: tenlo claro de antemano. Necesitas: el paquete de secretos ([5.8](#58-paquete-de-secretos)), la clave privada de age personal, las credenciales de R2 y acceso al DNS.
 
-1. Alta de la máquina: [2.1](#21-requisitos) a [2.5](#25-firewall-de-salida-antes-de-levantar-nada) (Docker, paquetes, `install.sh`, `install-tools.sh` y el firewall).
+1. Alta de la máquina: [2.1](#21-requisitos-y-foto-previa) a [2.5](#25-firewall-de-salida-antes-de-levantar-nada) (Docker, Caddy, paquetes, `install.sh`, `install-tools.sh` y el firewall).
 2. Los secretos del paquete, **antes** de `gen-secrets.sh` (que nunca sobrescribe lo que existe). En la máquina nueva, con la clave personal en un fichero temporal sin eco:
 
 ```bash
@@ -523,7 +572,7 @@ cd /opt/opswatch/prod && docker compose --env-file opswatch.env --env-file image
 
 Con una base vacía no hay aplicación que detener: restaura y cambia la base. Esperado: igual que en 5.4. La confirmación sigue siendo `restaurar prod`.
 
-5. La aplicación y Caddy (2.7), `rm -f /root/age.key`, y el DNS apuntando a la máquina nueva. Si el servidor es otro, actualiza `DEPLOY_HOST` y `DEPLOY_KNOWN_HOSTS` en los environments de GitHub, y las claves SSH de CI (2.9) si no las reutilizas.
+5. La aplicación, los sitios en Caddy y el vigilante (2.7), `rm -f /root/age.key`, y el DNS apuntando a la máquina nueva. Si el servidor es otro, actualiza `DEPLOY_HOST` y `DEPLOY_KNOWN_HOSTS` en los environments de GitHub, y las claves SSH de CI (2.9) si no las reutilizas.
 6. Una copia nueva con `backup.sh prod daily` y los timers (2.8).
 
 **Pendiente (OW-060):** esta restauración, de punta a punta, contra R2 y en una máquina distinta, es un criterio de aceptación y no se ha hecho. Si falla algún paso, anótalo aquí.
@@ -692,12 +741,12 @@ rm staging-key.new
 En el servidor:
 
 ```bash
-install -m 0400 -o root -g root /home/<admin>/staging-key.new /etc/opswatch/caddy/staging-key
+install -m 0440 -o root -g caddy /home/<admin>/staging-key.new /etc/opswatch/caddy/staging-key
 rm /home/<admin>/staging-key.new
-cd /opt/opswatch/caddy && docker compose --env-file caddy.env up -d --force-recreate --wait
+/opt/opswatch/bin/caddy-site.sh check
 ```
 
-Esperado: Caddy `healthy`. Recrear Caddy corta unos segundos **también producción**. Las personas que usaban staging vuelven a entrar con `https://<dominio-staging>/__access?key=<clave>` (la clave se la pasas por otro canal). **Pendiente (OW-060).**
+Esperado: `La configuración entera de Caddy valida con los sitios de OpsWatch` (comprueba, además, que el usuario de Caddy lee la clave nueva). **No hay que recargar Caddy**: lee el fichero en cada petición, así que la clave nueva vale al momento y la vieja deja de valer. Las personas que usaban staging vuelven a entrar con `https://<dominio-staging>/__access?key=<clave>` (la clave se la pasas por otro canal). **Pendiente (OW-060).**
 
 ### 6.9 Claves SSH de CI
 
@@ -768,38 +817,41 @@ docker ps -a --format 'table {{.Names}}\t{{.Status}}'
 | Lo que ves | Qué es | Qué hacer |
 |---|---|---|
 | `curl` no conecta o expira, y el servidor ni responde a SSH | Servidor caído o red | La consola del proveedor; reinicio; [8.1](#81-actualizaciones-y-reinicio-del-servidor) al volver |
-| `docker ps` falla («cannot connect») | Docker caído | [7.2](#72-docker-no-arranca-por-el-firewall) |
-| `opswatch-caddy-caddy-1` ausente o `Exited` | Caddy caído | `cd /opt/opswatch/caddy && docker compose --env-file caddy.env up -d --wait`; si no arranca, `logs caddy` (un `staging-key` que falta, una red `edge` que no existe: arranca antes los entornos) |
+| `docker ps` falla («cannot connect») | Docker caído | [7.2](#72-el-firewall-de-salida-no-se-aplica) |
+| `curl` da un error de certificado o conexión, y `docker ps` muestra la aplicación `healthy` | Caddy, que es del servidor | `systemctl status caddy --no-pager` y `journalctl -u caddy --since '15 minutes ago' --no-pager \| tail -n 30`. **No lo reinicies ni lo pares desde OpsWatch**: sirve a los demás servicios. Si el fallo es del sitio de OpsWatch (`caddy-site.sh check` lo dice), `caddy-site.sh remove` lo quita con la misma validación, y si no recarga, deja todo como estaba |
+| Los contenedores de OpsWatch parados, y `journalctl -t opswatch-supervise --since '1 hour ago'` dice que el firewall no está bien | El vigilante los paró o no los levanta sin firewall | [7.2](#72-el-firewall-de-salida-no-se-aplica) |
+| Los contenedores de OpsWatch parados y `/etc/opswatch/$E/stopped` existe | Alguien lo paró a propósito (`supervise.sh stop`) | Si ya pasó la causa ([7.8](#78-queja-por-abuso)), `/opt/opswatch/bin/supervise.sh start $E` |
+| Contenedores de OpsWatch parados, sin marca ni mensaje del firewall | El vigilante no corre, o Docker no estaba activo | `systemctl list-timers 'opswatch-supervise@*'`; `systemctl is-active docker`. Con Docker inactivo, el vigilante lo dice y no lo arranca: es del servidor. Si el timer falta, [2.7](#27-primer-arranque-a-mano-y-los-sitios-en-caddy) |
 | Caddy bien, `curl` da 502 o 503 | La aplicación no responde | `dc ps`, `dc logs --since 15m app` |
-| La aplicación `unhealthy`, PostgreSQL `healthy` | Aplicación | Los registros dicen por qué. Con `restart: unless-stopped` Docker la reinicia solo; si se queda en bucle, mira si fue una versión nueva ([4.2](#42-a-mano)) |
+| La aplicación `unhealthy`, PostgreSQL `healthy` | Aplicación | Los registros dicen por qué. Los contenedores no se reinician solos (`restart: "no"`) y el vigilante solo levanta uno que **falta**, no uno `unhealthy`: `dc restart app`. Si vuelve a caer, mira si fue una versión nueva ([4.2](#42-a-mano)) |
 | PostgreSQL ausente o `unhealthy` | Base de datos | `dc logs postgres`; casi siempre disco lleno ([7.3](#73-disco-lleno)) |
 | Todo `healthy` y `curl` desde fuera falla | DNS, el puerto 443 o el firewall del servidor | `ss -ltnp \| grep -E ':(80\|443) '`, el DNS (`dig +short <dominio-prod>`) y el firewall del proveedor |
-| Contenedores recién reiniciados sin motivo | Falta de memoria | `dmesg -T \| grep -i -E 'out of memory\|killed process'`; `docker inspect --format '{{.State.OOMKilled}}' "$app"`; `free -m` |
+| Contenedores caídos sin motivo (el vigilante los levanta en un minuto) | Falta de memoria | `dmesg -T \| grep -i -E 'out of memory\|killed process'`; `docker inspect --format '{{.State.OOMKilled}}' "$app"`; `free -m`. Si falta memoria en el servidor, el kernel mata primero a OpsWatch (`oom_score_adj` positivo): que sea la aplicación no quiere decir que sea ella la que gasta |
 
-Un contenedor que se reinicia solo no arregla un secreto que falta o una migración que falla: eso se ve en `dc logs app`. Recuerda que el rollback no toca la base ([4](#4-rollback)).
+Levantar el contenedor no arregla un secreto que falta o una migración que falla: eso se ve en `dc logs app`. Recuerda que el rollback no toca la base ([4](#4-rollback)).
 
-### 7.2 Docker no arranca por el firewall
+### 7.2 El firewall de salida no se aplica
 
-**Cuándo:** tras instalar, reiniciar o actualizar. `docker ps` dice «cannot connect» y `systemctl status docker` falla. La unidad del firewall **requiere** a Docker y falla cerrada: si las reglas no se aplican, Docker no sube y OpsWatch queda caído en lugar de sin protección ([docker.md](docker.md#firewall-de-salida)).
+**Cuándo:** `egress-firewall.sh check` falla, el vigilante dice «El firewall de salida no está bien y no se pudo aplicar», el aviso del disco de Healthchecks llega (`disk-check.sh` lo comprueba cada hora), o tras un reinicio los contenedores de OpsWatch no suben. **Docker y los demás servicios no se ven afectados:** la unidad del firewall ya no es requisito de `docker.service`. Lo que pasa es que OpsWatch se queda parado (el vigilante lo para o no lo levanta) hasta que haya reglas: sin ellas, no corre ([docker.md](docker.md#firewall-de-salida)).
 
 ```bash
 systemctl status opswatch-egress-firewall --no-pager
 journalctl -u opswatch-egress-firewall -b --no-pager | tail -n 30
+journalctl -t opswatch-supervise --since '1 hour ago' --no-pager | tail -n 20
 ```
 
-El motivo suele ser: falta `iptables` o `iptables-restore`, el módulo `ip_tables`, otra ejecución colgada del `flock` o un mensaje de `iptables`. Arregla la causa y prueba:
+El motivo suele ser: falta `iptables` o `iptables-restore`, el módulo `ip_tables`, otra ejecución colgada del `flock` o un mensaje de `iptables`. Arregla la causa y prueba (con el visto bueno de Ricardo si hay que aplicar reglas):
 
 ```bash
 /opt/opswatch/bin/egress-firewall.sh apply      # «Firewall de salida aplicado: 15 rangos bloqueados en 4 bridges»
 /opt/opswatch/bin/egress-firewall.sh check      # «Firewall de salida correcto»
-systemctl reset-failed docker docker.socket opswatch-egress-firewall && systemctl start docker
 ```
 
-El `reset-failed` es necesario: sin él `docker.socket` se queda cerrado por su límite de activaciones. Esperado: Docker arriba y los contenedores vuelven solos (`restart: unless-stopped`), en un par de minutos. **Reiniciar o parar la unidad reinicia o para Docker**: para volver a aplicar las reglas a mano, siempre `egress-firewall.sh apply`.
+Esperado: el vigilante levanta OpsWatch en el siguiente minuto (o ya, con `/opt/opswatch/bin/supervise.sh ensure $E`). No hay que tocar Docker.
 
-**Si `check` falla con Docker sano** (reglas quitadas por otro programa, un `ACCEPT` delante en `FORWARD`, una red sin su bridge): el mensaje dice cuál. `apply` las repone; un salto en otra posición se corrige reiniciando Docker; una red con otro bridge se recrea (`dc down` y `dc up -d --wait`, sin `-v`: **`-v` borra la base de datos**). `disk-check.sh` lo vigila cada hora y avisa a Healthchecks.
+**Si `check` falla con Docker sano** (reglas quitadas por otro programa, un `ACCEPT` delante en `FORWARD`, una red sin su bridge): el mensaje dice cuál. `apply` repone las reglas. Un salto de `FORWARD` a `DOCKER-USER` que no es el primero lo puso otro programa o lo pone Docker al arrancar: no se corrige desde OpsWatch, porque reiniciar Docker corta a todos los servicios. Se quita la regla que se interpone, o se decide con Ricardo cuándo reiniciar Docker. Una red con otro bridge se recrea (`dc down` y `dc up -d --wait`, sin `-v`: **`-v` borra la base de datos**). `disk-check.sh` lo vigila cada hora y avisa a Healthchecks.
 
-**Último recurso:** `systemctl disable opswatch-egress-firewall && systemctl start docker`. Docker arranca **sin el firewall de salida**, y los contenedores que estaban en marcha vuelven con él: pueden llegar a la metadata de la nube y a la red privada. Con Docker caído no hay forma de pararlos antes, así que páralos en cuanto responda: `docker stop $(docker ps -q --filter name=opswatch-)`. Vuelve a activar la unidad (`systemctl enable /opt/opswatch/systemd/opswatch-egress-firewall.service`) en cuanto puedas.
+**Último recurso:** si no hay forma de aplicar las reglas, OpsWatch no se levanta, y es a propósito. Para que nada lo levante mientras tanto, `/opt/opswatch/bin/supervise.sh stop $E` (7.8). Quitar las reglas (`egress-firewall.sh remove`) y levantar a mano deja a la aplicación con acceso a la metadata de la nube y a la red privada: solo con el visto bueno de Ricardo, durante el mínimo tiempo, y volviendo a aplicarlas en cuanto se pueda.
 
 ### 7.3 Disco lleno
 
@@ -815,15 +867,15 @@ journalctl --disk-usage
 Qué quita espacio, de menos a más delicado:
 
 1. **El journal**, si es grande: `journalctl --vacuum-size=200M`.
-2. **Imágenes viejas.** Las imágenes de versiones antiguas no se borran solas. Lista y quita las que no son las que corren ni la anterior:
+2. **Imágenes viejas.** Tras cada despliegue bueno, `deploy.sh` borra las imágenes de OpsWatch que no son la actual ni la anterior de ningún entorno, una a una y sin `-f` (una imagen en uso no se borra). Quedan unos 300 MB por versión. Si aun así hace falta sitio:
 
 ```bash
 cat /opt/opswatch/*/image.env /opt/opswatch/*/previous.env             # las que NO se tocan (no llevan secretos)
-docker image ls --digests --format 'table {{.Repository}}\t{{.Digest}}\t{{.CreatedSince}}\t{{.Size}}'
+docker image ls --digests --format 'table {{.Repository}}\t{{.Digest}}\t{{.CreatedSince}}\t{{.Size}}' | grep -E 'REPOSITORY|opswatch'
 docker rmi ghcr.io/<propietario>/opswatch@sha256:<digest viejo>        # falla si lo usa un contenedor
 ```
 
-   Si borras la de `previous.env`, el `rollback` tendrá que bajarla del registro (necesita red y que el registro responda). No uses `docker image prune -a` sin mirar antes qué borraría. **Pendiente (OW-060):** no se ha comprobado qué considera Docker «sin usar» para imágenes bajadas por digest.
+   Si borras la de `previous.env`, el `rollback` tendrá que bajarla del registro (necesita red y que el registro responda). **Nunca `docker image prune` ni `docker system prune`:** el servidor es de más servicios y borrarían imágenes que no son de OpsWatch.
 3. **Registros de Docker:** ya rotan solos (10 MB × 5 ficheros por contenedor). `/var/log/opswatch/` guarda 20 despliegues por entorno.
 4. **Copias locales** (`/var/backups/opswatch`): la retención las limita (7 + 4 + 5 por entorno, dos ficheros cada una). No las borres a mano salvo que sepas que están en R2 (`rclone lsf`, [5.3](#53-comprobar-que-funcionan)).
 5. **La base de datos** (`docker exec "$pg" psql -U opswatch -d postgres -c "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database"`): una `opswatch_antes_<fecha>` olvidada ([5.6](#56-qué-hacer-con-opswatch_antes_fecha)) es lo primero. Si crece la propia, la purga y la retención están en [data-retention](../database/data-retention.md). Hoy el remedio es más disco.
@@ -860,14 +912,14 @@ docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDA
 
 ### 7.5 Certificado que no se renueva
 
-**Cuándo:** el navegador avisa de un certificado caducado, o el test de TLS lo marca. Caddy los pide y renueva solo a Let's Encrypt, y guarda certificados y cuenta en el volumen `opswatch-caddy_caddy-data`.
+**Cuándo:** el navegador avisa de un certificado caducado, o el test de TLS lo marca. El Caddy del servidor los pide y renueva solo a Let's Encrypt, y guarda certificados y cuenta; esa carpeta es del servidor y **no se toca**.
 
 ```bash
 echo | openssl s_client -connect <dominio-prod>:443 -servername <dominio-prod> 2> /dev/null | openssl x509 -noout -enddate
-cd /opt/opswatch/caddy && docker compose --env-file caddy.env logs --since 24h caddy | grep -i -E 'error|obtain|renew|acme' | tail -n 30
+journalctl -u caddy --since '24 hours ago' --no-pager | grep -i -E 'error|obtain|renew|acme' | tail -n 30
 ```
 
-Causas, por orden de frecuencia: el puerto 80 o el 443 cerrados (Let's Encrypt entra por ahí); el DNS cambiado o puesto **con proxy** (el registro debe ser directo); el contenedor sin DNS (Compose fija 1.1.1.1 y 9.9.9.9; si el firewall de salida está mal aplicado, ver [7.2](#72-docker-no-arranca-por-el-firewall)); los límites de Let's Encrypt si se pidieron muchos certificados seguidos (espera). Arregla la causa y reinicia Caddy: `docker compose --env-file caddy.env restart caddy`. **Nunca borres `opswatch-caddy_caddy-data`**: obliga a pedir todo de nuevo con los límites de Let's Encrypt. **Pendiente (OW-060):** la primera renovación real.
+Causas, por orden de frecuencia: el puerto 80 o el 443 cerrados (Let's Encrypt entra por ahí); el DNS cambiado o puesto **con proxy** (el registro debe ser directo); los límites de Let's Encrypt si se pidieron muchos certificados seguidos (espera); o un problema del propio Caddy o de otro sitio suyo, que afecta a todos. Arregla la causa y recarga (`systemctl reload caddy`, con el visto bueno de Ricardo: es el Caddy de todos). **No reinicies Caddy ni borres su almacenamiento:** obliga a pedir todo de nuevo con los límites de Let's Encrypt, para todos los sitios. **Pendiente (OW-060):** la primera renovación real.
 
 ### 7.6 Despliegue cortado a medias (`deploying.env`)
 
@@ -913,7 +965,7 @@ Después de contener: qué se leyó y cuándo (registros, `journalctl`, el audit
 
 **Cuándo:** una persona o una empresa escribe porque OpsWatch hace peticiones a su servidor, o el proveedor del servidor reenvía una queja a su IP. OpsWatch hace peticiones a la URL que pone cualquier usuario registrado, con un `User-Agent` que lo identifica y que lleva una URL de contacto. El límite es de 10 peticiones simultáneas por host de destino y cada monitor, de una cada 30 s como mínimo.
 
-Responde dentro del plazo del proveedor y no la ignores. Desde OW-061, deshabilitar la cuenta basta para detener sus monitores: la aplicación los pausa sola. El orden:
+Responde dentro del plazo del proveedor y no la ignores: llega a la cuenta que aloja también a los demás servicios del servidor ([R-24](../roadmap/risk-register.md), [ADR-016](../adr/ADR-016-hosting.md)). Desde OW-061, deshabilitar la cuenta basta para detener sus monitores: la aplicación los pausa sola. **Si hay que parar ya, sin esperar:** `/opt/opswatch/bin/supervise.sh stop prod` (y `staging`) para solo los contenedores de OpsWatch, deja la marca `/etc/opswatch/<entorno>/stopped` y no toca nada más del servidor; con ella, ni el vigilante ni un despliegue lo levantan, y sobrevive a un reinicio. Se deshace con `supervise.sh start <entorno>`. El orden:
 
 1. **Qué host y qué cuentas.** Pide el nombre del host al denunciante y los instantes de las peticiones. Los avisos `monitor.host_concentration` y `egress.blocked` del log ayudan: `dc logs --since 24h app | grep -E 'host_concentration|egress.blocked'`. Los monitores que lo apuntan (solo la parte del host de la URL, sin la query string, que puede llevar un token):
 
@@ -959,7 +1011,7 @@ docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDA
 
 **No reanuda nada:** los monitores siguen en `PAUSED` y los reanuda su dueño desde la interfaz o la API.
 
-**Residual aceptado.** El access token de una cuenta deshabilitada vale hasta 15 minutos. En ese rato puede editar un monitor de su organización (cambiar su URL, por ejemplo), pero no crear ni reanudar ninguno: eso da `409`, y el job vuelve a pausar lo que reanude ([T-26](../security/threat-model.md)). Si no puedes esperar, `dc stop app` lo corta todo, a **todos** los usuarios, y se deshace con `dc up -d --wait`.
+**Residual aceptado.** El access token de una cuenta deshabilitada vale hasta 15 minutos. En ese rato puede editar un monitor de su organización (cambiar su URL, por ejemplo), pero no crear ni reanudar ninguno: eso da `409`, y el job vuelve a pausar lo que reanude ([T-26](../security/threat-model.md)). Si no puedes esperar, `supervise.sh stop <entorno>` lo corta todo, a **todos** los usuarios de ese entorno, y se deshace con `supervise.sh start <entorno>`. Un `dc stop app` suelto no sirve: el vigilante vuelve a levantarla en un minuto.
 
 Lo que sigue sin probar en un servidor real (**Pendiente (OW-060)**): ni los `UPDATE` ni el job se han ejecutado en staging o producción. El `UPDATE` de `users` está probado contra un guardado simultáneo (`AccountDisablingIT`) y el job contra PostgreSQL con Testcontainers, pero no en un servidor. Antes de usarlos, prueba el `SELECT` y haz el `UPDATE` primero en staging.
 
@@ -973,27 +1025,28 @@ Lo que sigue sin probar en un servidor real (**Pendiente (OW-060)**): ni los `UP
 
 ### 8.1 Actualizaciones y reinicio del servidor
 
-Las actualizaciones de seguridad se instalan solas (2.2). Los reinicios los decides tú.
+Las actualizaciones y los reinicios son del servidor, no de OpsWatch: cortan también a los demás servicios, y ningún script de OpsWatch los hace ni los pide. Se coordinan con Ricardo. Lo que OpsWatch necesita saber:
 
-- **Cuándo reiniciar:** con `/var/run/reboot-required` (un kernel nuevo) y fuera de un despliegue. Un reinicio corta los dos entornos unos minutos.
-- **Antes:** nada en curso (`flock -n /var/backups/opswatch/prod/.deploy.lock true && echo libre`), una copia reciente (`ls -lt /var/backups/opswatch/prod/daily | head -3`) y fuera de las 03:15 UTC.
-- **Reinicio:** `reboot`. Al volver, el firewall de salida se aplica antes que Docker y los contenedores arrancan solos (`restart: unless-stopped`).
+- **Cuándo reiniciar:** el que decide el servidor (un kernel nuevo, `/var/run/reboot-required`), fuera de un despliegue y de las 03:15 UTC.
+- **Antes:** nada en curso (`flock -n /var/backups/opswatch/prod/.deploy.lock true && echo libre`) y una copia reciente (`ls -lt /var/backups/opswatch/prod/daily | head -3`).
+- **Al volver:** el firewall de salida se aplica antes que Docker (su unidad va antes), y el vigilante levanta los contenedores de OpsWatch en el primer minuto (el timer arranca 30 s tras el arranque). Docker no los levanta: llevan `restart: "no"`.
 - **Después:**
 
 ```bash
-systemctl is-active opswatch-egress-firewall docker      # active, active
+systemctl is-active docker                               # active
 /opt/opswatch/bin/egress-firewall.sh check
-docker ps --format 'table {{.Names}}\t{{.Status}}'       # todos healthy, en unos minutos
+systemctl list-timers 'opswatch-supervise@*' 'opswatch-*'
+docker ps --format 'table {{.Names}}\t{{.Status}}'       # los de OpsWatch, healthy en unos minutos
 /opt/opswatch/bin/deploy.sh staging status; /opt/opswatch/bin/deploy.sh prod status
-systemctl list-timers 'opswatch-*'
+journalctl -t opswatch-supervise --since '15 minutes ago' --no-pager
 curl -sS -o /dev/null -w '%{http_code}\n' https://<dominio-prod>/actuator/health/readiness
 ```
 
-Actualizar el paquete de Docker reinicia el demonio y con él los contenedores y la unidad del firewall (`PartOf=`): unos segundos de corte. Si algo falla al volver, [7.2](#72-docker-no-arranca-por-el-firewall) y [7.1](#71-la-web-no-responde). **Pendiente (OW-060):** primer reinicio real, y su orden con `ufw`/`firewalld` si los hay.
+Actualizar el paquete de Docker reinicia el demonio y con él caen todos los contenedores del servidor, también los de OpsWatch: el vigilante los levanta en menos de un minuto. Si algo falla al volver, [7.2](#72-el-firewall-de-salida-no-se-aplica) y [7.1](#71-la-web-no-responde). **Pendiente (OW-060):** primer reinicio real, y su orden con `ufw`/`firewalld` si los hay.
 
 ### 8.2 Imágenes viejas
 
-No se borran solas y `rollback` usa la anterior (si falta, intenta bajarla del registro). Cada versión desplegada deja unos 300 MB. Se revisan cuando `disk-check.sh` avisa o a mano de vez en cuando ([7.3](#73-disco-lleno), punto 2). Staging y producción comparten el almacén de imágenes de Docker.
+`deploy.sh` las borra tras cada despliegue bueno: quedan la actual y la anterior de cada entorno (`rollback` usa la anterior). Cada versión deja unos 300 MB. Solo se revisan a mano si `disk-check.sh` avisa ([7.3](#73-disco-lleno), punto 2). Staging y producción comparten el almacén de imágenes de Docker, y el servidor tiene además las de los demás servicios: nunca un `prune`.
 
 ### 8.3 Prueba de restauración
 
@@ -1005,8 +1058,8 @@ La semanal es automática (los domingos a las 05:00 UTC, solo producción). Lo q
 
 ### 8.4 Actualizar herramientas y dependencias
 
-- **age y rclone:** cambia la versión y las cuatro sumas en `deploy/bin/install-tools.sh` (de la misma fuente oficial), y en el servidor `install.sh` y `install-tools.sh`.
-- **Imágenes de `deploy/` (PostgreSQL, Caddy):** las sube Dependabot. Un PR así cambia `deploy/` y por eso el siguiente despliegue dará 11 hasta ejecutar `install.sh` ([3.4](#34-código-11-instalar-un-deploy-nuevo)). Subir de versión mayor PostgreSQL no tiene procedimiento: el volumen es de una versión concreta.
+- **age y rclone:** cambia la versión y las cuatro sumas en `deploy/bin/install-tools.sh` (de la misma fuente oficial), y en el servidor `install.sh` y `install-tools.sh` (instalan en `/opt/opswatch/tools`).
+- **Imágenes de `deploy/` (PostgreSQL):** las sube Dependabot. El Caddy es del servidor y se actualiza con él. Un PR así cambia `deploy/` y por eso el siguiente despliegue dará 11 hasta ejecutar `install.sh` ([3.4](#34-código-11-instalar-un-deploy-nuevo)). Subir de versión mayor PostgreSQL no tiene procedimiento: el volumen es de una versión concreta.
 - **Versión de la aplicación:** es un tag ([3.2](#32-a-producción-por-tag)).
 
 ---
@@ -1025,3 +1078,7 @@ Reunido para que nadie lo descubra a las 3 de la mañana:
 - **Desplegar a producción otra cosa que un tag** de `main`, y **a staging otra cosa que un commit de `main`**.
 - **Restaurar a un instante concreto:** el RPO es de 24 h (más la copia de antes de cada despliegue). No hay archivado de WAL.
 - **Vigilar un sitio alojado en el propio servidor:** el firewall de salida lo descarta ([docker.md](docker.md#firewall-de-salida)).
+- **Reiniciar o parar Docker, Caddy o el servidor desde un script de OpsWatch:** ninguno lo hace, a propósito (el servidor es de más servicios). Lo que requiere un reinicio se coordina con Ricardo.
+- **Volver a una versión anterior a OW-062 en este servidor:** son solo de amd64 y el servidor es arm64.
+- **Separar la IP de salida de OpsWatch de la de los demás servicios:** queda fuera a propósito ([ADR-016](../adr/ADR-016-hosting.md)).
+- **Una caída de la aplicación recuperada en segundos:** la levanta el vigilante, cada minuto.

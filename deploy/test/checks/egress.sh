@@ -61,7 +61,8 @@ cleanup() {
   systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1
   # Con `restart: "no"` Docker no levanta la pila: la levanta el vigilante, y Mailpit (sin política de reinicio) se levanta aparte
   ensure_stack
-  dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1  # Sin ExecStop: parar la unidad no quita las reglas, que se quedan puestas para el siguiente paso de run.sh
+  dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
+  # Sin ExecStop: parar la unidad no quita las reglas, que se quedan puestas para el siguiente paso de run.sh
   systemctl stop "${UNIT}" > /dev/null 2>&1
   docker rm -f "${OTHER_CONTAINER}" > /dev/null 2>&1
   docker network rm "${OTHER_NET}" > /dev/null 2>&1

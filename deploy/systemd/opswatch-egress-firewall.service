@@ -8,8 +8,7 @@
 # Servidor compartido (OW-063): esta unidad NO es requisito de docker.service (ni `Requires`, ni `RequiredBy`, ni `PartOf`). Si
 # `apply` falla, Docker arranca igual y los demás servicios del servidor siguen su camino: lo que se queda parado es OpsWatch, no
 # todos. Sus contenedores llevan `restart: "no"` y los levanta supervise.sh (opswatch-supervise@<entorno>.timer) solo con el
-# firewall comprobado; si no se puede aplicar, los para. Un servidor donde la unidad ya estuviera activada con el enlace antiguo
-# (docker.service.requires/) lo cambia install.sh por el nuevo (docker.service.wants/).
+# firewall comprobado; si no se puede aplicar, los para.
 #
 # Va antes de Docker (`Before=`) y, como no es `RemainAfterExit`, vuelve a ejecutarse cada vez que Docker arranca: `Wants=` desde
 # docker.service la arrastra, y systemd espera a que termine antes de arrancar dockerd. Para volver a aplicar las reglas a mano:

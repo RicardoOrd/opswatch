@@ -28,6 +28,10 @@
 # despliegue (deploy.sh sale con 13) lo levantan, y se mantiene tras un reinicio. `start` la quita. `stop` y `start` esperan hasta
 # un minuto al candado de un despliegue en curso; si no llega, `stop` para igualmente (la marca ya impide que se levante).
 #
+# Con Docker parado (docker.service inactivo: alguien lo paró a propósito) no habla con él, ni aplica el firewall: `ensure` y `start`
+# lo dicen y salen con 1; `stop` deja la marca y sale con 0, porque no hay nada que parar. `docker.socket` seguiría escuchando y
+# cualquier consulta arrancaría Docker para todo el servidor.
+#
 # Cada consulta a Docker lleva un tope de tiempo: con el demonio colgado, un `docker ps` sin límite dejaría esto esperando con el
 # candado cogido. Nunca reinicia ni para Docker, y nunca toca contenedores, volúmenes ni redes que no sean del proyecto
 # opswatch-<entorno>.
@@ -77,9 +81,17 @@ marker=${BACKUP_ETC}/${ENVIRONMENT}/stopped
 fingerprint_file=${run_dir}/opswatch-supervise-${ENVIRONMENT}.fp
 lock_file=${ENV_BACKUPS}/.deploy.lock
 
+# Bajo systemd la salida ya va al journal con el identificador de la unidad (SyslogIdentifier): `logger` la repetiría
 say() {
   printf '%s\n' "$*"
-  logger -t opswatch-supervise -- "${ENVIRONMENT}: $*" > /dev/null 2>&1 || true
+  [[ -n ${JOURNAL_STREAM:-} ]] || logger -t opswatch-supervise -- "${ENVIRONMENT}: $*" > /dev/null 2>&1 || true
+}
+
+# ¿Está Docker en marcha? Alguien pudo pararlo a propósito (`systemctl stop docker`), para todos los servicios del servidor, y
+# `docker.socket` sigue escuchando: la primera consulta a Docker lo arrancaría otra vez. Por eso se pregunta a systemd, antes de
+# hablar con Docker. Una parada de Docker no es de OpsWatch: aquí no se arranca
+docker_running() {
+  systemctl is-active --quiet docker.service
 }
 
 # Las consultas a Docker, con un tope (como `dk` en deploy.sh)
@@ -178,6 +190,10 @@ bring_up() {
   if [[ -e ${marker} ]]; then
     return 0
   fi
+  if ! docker_running; then
+    say "Docker está parado (docker.service no está activo): no se arranca desde aquí ni se toca nada de ${COMPOSE_PROJECT}"
+    return 1
+  fi
   if ! containers=$(project_containers); then
     say "Docker no responde: no se puede comprobar ${COMPOSE_PROJECT}"
     return 1
@@ -225,6 +241,10 @@ do_stop() {
   [[ -d $(dirname "${marker}") ]] || install -d -m 0750 "$(dirname "${marker}")"
   : > "${marker}"
   say "Parado a propósito: ${marker} impide que el vigilante o un despliegue lo levanten (supervise.sh start ${ENVIRONMENT} lo quita)"
+  if ! docker_running; then
+    say "Docker está parado: la marca está puesta y no hay nada que parar (no se arranca desde aquí)"
+    return 0
+  fi
   take_lock 60 || say "Un despliegue o una restauración de ${ENVIRONMENT} sigue en curso: se para igualmente (la marca ya está puesta)"
   if ! dk info > /dev/null 2>&1; then
     say "Docker no responde: la marca está puesta, pero los contenedores no se han podido parar"

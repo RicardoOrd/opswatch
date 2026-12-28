@@ -19,16 +19,13 @@
 # necesitan los scripts (jq, curl, unzip, iptables, Caddy 2.8 o superior y su grupo `caddy`) y se niega si falta alguno. Tampoco genera secretos (gen-secrets.sh) ni toca los ficheros de estado que escribe el despliegue
 # (deploy.sh): image.env, previous.env y deploying.env.
 # Si cambió alguna unidad de systemd, recarga systemd (solo en una instalación de verdad), pero no activa ninguna: el
-# firewall de salida y los vigilantes los activa una persona (mensaje final). Un servidor que ya tuviera activado el firewall con la
-# versión anterior de la unidad (requisito de Docker, enlace en docker.service.requires/) lo recibe con el enlace nuevo
-# (docker.service.wants/): si no, un fallo del firewall seguiría impidiendo que arrancara Docker. Nunca reinicia ni para nada.
+# firewall de salida y los vigilantes los activa una persona (mensaje final). Nunca reinicia ni para nada.
 #
 # Una persona la ejecuta; el pipeline de despliegue no puede: solo compara su hash con deploy.sha256 y se detiene si no
 # coincide.
 #
 # Variables, para las pruebas: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_ETC (/etc/opswatch), OPSWATCH_BACKUPS
-# (/var/backups/opswatch), OPSWATCH_CADDY_GROUP (caddy) y OPSWATCH_SYSTEMD_DIR (/etc/systemd/system, donde está el enlace del firewall;
-# con ella se hace la migración del enlace aunque haya OPSWATCH_PREFIX).
+# (/var/backups/opswatch) y OPSWATCH_CADDY_GROUP (caddy).
 set -euo pipefail
 
 source_dir=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,7 +33,6 @@ prefix=${OPSWATCH_PREFIX:-/opt/opswatch}
 etc=${OPSWATCH_ETC:-/etc/opswatch}
 backups=${OPSWATCH_BACKUPS:-/var/backups/opswatch}
 caddy_group=${OPSWATCH_CADDY_GROUP:-caddy}
-systemd_dir=${OPSWATCH_SYSTEMD_DIR:-/etc/systemd/system}
 environments=(staging prod)
 
 # Requisitos: se listan todos los que faltan antes de parar
@@ -184,23 +180,6 @@ if [[ -d ${source_dir}/systemd ]]; then
   fi
 fi
 
-# El firewall de salida ya no es requisito de Docker. Quien lo activó con la unidad anterior tiene su enlace en
-# docker.service.requires/: se cambia por uno de docker.service.wants/ al mismo fichero, sin reiniciar nada (el efecto es el de la
-# próxima vez que arranque Docker). Con la unidad nueva, el enlace viejo haría que un fallo del firewall impidiera arrancar Docker
-legacy_link=${systemd_dir}/docker.service.requires/opswatch-egress-firewall.service
-if [[ -L ${legacy_link} ]] && [[ -z ${OPSWATCH_PREFIX:-} || -n ${OPSWATCH_SYSTEMD_DIR:-} ]]; then
-  unit_target=$(readlink "${legacy_link}")
-  install -d -m 0755 "${systemd_dir}/docker.service.wants"
-  ln -sfn "${unit_target}" "${systemd_dir}/docker.service.wants/opswatch-egress-firewall.service"
-  rm -f -- "${legacy_link}"
-  rmdir --ignore-fail-on-non-empty "${systemd_dir}/docker.service.requires" 2> /dev/null || true
-  echo "Firewall de salida: el enlace de docker.service.requires/ pasa a docker.service.wants/ (ya no impide arrancar Docker)"
-  changed=1
-  if [[ -z ${OPSWATCH_PREFIX:-} ]] && [[ -d /run/systemd/system ]] && command -v systemctl > /dev/null; then
-    systemctl daemon-reload
-  fi
-fi
-
 # El hash va al final: si algo de arriba falló, deploy.sha256 sigue describiendo la instalación anterior
 hash=$("${source_dir}/bin/deploy-hash.sh" "${source_dir}")
 if [[ ! -f ${prefix}/deploy.sha256 ]] || [[ $(< "${prefix}/deploy.sha256") != "${hash}" ]]; then
@@ -221,4 +200,5 @@ echo "    ningún entorno (la unidad lo aplica también cada vez que arranca Doc
 echo "  - ${prefix}/bin/install-tools.sh, para age y rclone en ${prefix}/tools (nunca en /usr/local/bin)"
 echo "  - gen-secrets.sh <staging|prod> para los secretos, y la contraseña del SMTP a mano"
 echo "  - ${prefix}/bin/caddy-site.sh install, los dos sitios en el Caddy del servidor (valida la configuración entera antes)"
-echo "  - systemctl enable --now ${prefix}/systemd/opswatch-supervise@<staging|prod>.timer, quien levanta los contenedores"
+echo "  - systemctl link ${prefix}/systemd/opswatch-supervise@.service ${prefix}/systemd/opswatch-supervise@.timer, y después"
+echo "    systemctl enable --now opswatch-supervise@<staging|prod>.timer, quien levanta los contenedores"

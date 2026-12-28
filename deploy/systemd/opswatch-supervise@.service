@@ -2,7 +2,8 @@
 # opswatch-supervise@<entorno>.timer cada minuto, también tras un reinicio del servidor o de Docker. Los contenedores no se
 # reinician solos (`restart: "no"`): ver deploy/bin/supervise.sh. La activa una persona, por entorno:
 #
-#   systemctl enable --now /opt/opswatch/systemd/opswatch-supervise@staging.timer
+#   systemctl link /opt/opswatch/systemd/opswatch-supervise@.service /opt/opswatch/systemd/opswatch-supervise@.timer
+#   systemctl enable --now opswatch-supervise@staging.timer
 [Unit]
 Description=Vigilante de OpsWatch (%i): firewall de salida y contenedores
 Documentation=file:///opt/opswatch/bin/supervise.sh
@@ -11,6 +12,8 @@ After=docker.service opswatch-egress-firewall.service
 
 [Service]
 Type=oneshot
+# Una sola línea en el journal: lo que escribe el script ya sale con este identificador (supervise.sh no llama a `logger` bajo systemd)
+SyslogIdentifier=opswatch-supervise
 UMask=0077
 ExecStart=/opt/opswatch/bin/supervise.sh ensure %i
 # Levantar un entorno espera a que quede sano (hasta 150 s más lo que tarde Docker)
