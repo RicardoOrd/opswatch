@@ -47,6 +47,7 @@ Para entender el proyecto en una hora:
 | `devops/` | [docker.md](devops/docker.md) | Dockerfile, Compose y endurecimiento de contenedores |
 | | [ci-cd.md](devops/ci-cd.md) | Ramas, pipeline y despliegue |
 | | [environments.md](devops/environments.md) | Perfiles, configuración, secretos y catálogo de propiedades |
+| | [runbook.md](devops/runbook.md) | Operación de staging y producción: alta del servidor, despliegue, rollback, copias, rotación de secretos e incidentes |
 | | [observability.md](devops/observability.md) | Logs, métricas y trazas |
 | | [costs.md](devops/costs.md) | Costos por etapa |
 | `development/` | [code-standards.md](development/code-standards.md) | Convenciones de código y herramientas de calidad |

@@ -135,6 +135,8 @@ Cada uno entra en su fase, con un profile de Compose para que no arranque si no 
 
 Estado: implementado en OW-056, con el firewall de salida de OW-057, las copias de OW-058 y el despliegue por SSH de OW-059 (`gate.sh`, `deploy.sh` y `release.yml`, en [CI/CD](ci-cd.md#pipeline-de-despliegue-fase-6)). Falta OW-060, el alta del servidor, con su usuario de CI, su `sudoers` y sus claves; nada de esto ha corrido todavía en un servidor ([plan de la Fase 6](../../PLAN_FASE-6_2026-12-21.md), [ADR-015](../adr/ADR-015-deployment.md)).
 
+Cómo se opera (alta del servidor, despliegue, rollback, restauración, rotación de secretos e incidentes): [runbook](runbook.md).
+
 Ficheros, todos en [`deploy/`](../../deploy):
 
 | Fichero | Qué es |
@@ -202,7 +204,8 @@ Esto es para un primer arranque a mano o una recuperación. Con el despliegue en
 # Un usuario sin contraseña (el campo `*`): solo entra con una clave
 sudo useradd --create-home --shell /bin/bash --password '*' opswatch-deploy
 # Lo único que puede hacer como root: `gate.sh staging` y `gate.sh prod`
-sudo install -m 0440 -o root -g root /opt/opswatch/ssh/sudoers /etc/sudoers.d/opswatch-deploy && sudo visudo -c
+# (se comprueba antes de instalarlo: un fichero roto en /etc/sudoers.d deja el servidor sin sudo)
+sudo visudo -cf /opt/opswatch/ssh/sudoers && sudo install -m 0440 -o root -g root /opt/opswatch/ssh/sudoers /etc/sudoers.d/opswatch-deploy && sudo visudo -c
 # Una clave por entorno (ssh-keygen -t ed25519 -N '' -C opswatch-ci-<entorno>): la pública, en las dos líneas de la plantilla
 # (las dos con `restrict`); la privada es el secreto DEPLOY_SSH_KEY de ese environment de GitHub
 sudo install -d -m 0700 -o opswatch-deploy -g opswatch-deploy /home/opswatch-deploy/.ssh
@@ -301,7 +304,7 @@ sudo /opt/opswatch/bin/egress-firewall.sh remove   # las quita (solo para diagno
   1. `systemctl status opswatch-egress-firewall` y `journalctl -u opswatch-egress-firewall -b` dicen por qué falló `apply` (falta `iptables`, otra ejecución colgada del `flock`, el módulo `ip_tables`…).
   2. Se arregla la causa y se prueba con `sudo /opt/opswatch/bin/egress-firewall.sh apply` y `check`.
   3. `sudo systemctl reset-failed docker docker.socket opswatch-egress-firewall && sudo systemctl start docker`. Sin el `reset-failed`, `docker.socket` se queda cerrado por su límite de activaciones y Docker no vuelve.
-  4. Quitar la unidad de la ecuación (`systemctl disable`) deja Docker arrancar sin reglas: solo para una emergencia, y con los entornos parados.
+  4. Quitar la unidad de la ecuación (`systemctl disable`) deja Docker arrancar sin reglas, y los contenedores que estaban en marcha vuelven con él: solo para una emergencia, y parándolos en cuanto Docker responda.
 - **Solo toca lo suyo:** las cadenas `OPSWATCH-FORWARD` y `OPSWATCH-INPUT` y un salto a cada una en la primera posición de `DOCKER-USER` y de `INPUT`. Las carga de golpe con `iptables-restore --noflush`, con `iptables -w` y bajo un `flock`. Si `DOCKER-USER` aún no existe (el servidor arranca antes que Docker), la crea.
 - **`check`** exige:
   - las cadenas con exactamente sus reglas, y un único salto en la primera posición de `DOCKER-USER` y de `INPUT`;
@@ -309,7 +312,7 @@ sudo /opt/opswatch/bin/egress-firewall.sh remove   # las quita (solo para diagno
   - que cada red `opswatch-<staging|prod>-<edge|data>` que exista use el bridge esperado (`ow-<entorno>-<edge|data>`). Una red creada sin esa opción recibe un bridge automático y queda fuera de las reglas sin que nada lo diga; se arregla recreándola desde `deploy/compose.yml`. Las redes que todavía no existen no son un fallo;
   - que Docker responda: si no, `check` falla y lo dice.
 
-  Lo ejecuta cada hora `disk-check.sh`, que avisa al vigilante externo si falla ([copias de seguridad](#copias-de-seguridad)). OW-059 lo ejecutará además antes de cada despliegue.
+  Lo ejecuta cada hora `disk-check.sh`, que avisa al vigilante externo si falla ([copias de seguridad](#copias-de-seguridad)). `deploy.sh` lo ejecuta además antes de cada despliegue.
 - **IPv6.** El servicio `app` lo apaga del todo (`sysctls: net.ipv6.conf.all.disable_ipv6`): hubo versiones de Docker (CVE-2024-32473, en la 26.0) que dejaban una dirección `fe80::` en redes sin IPv6, y con ella se llega al host sin pasar por ninguna regla.
 - **Límites:** solo IPv4 (sin reglas de `ip6tables`); recargar `firewalld` o vaciar `iptables` a mano quita las reglas; y OpsWatch no puede vigilar sitios de su propio servidor. Detalle y razones: [capa 6](../security/ssrf-protection.md#capa-6-red-infraestructura).
 
@@ -357,7 +360,7 @@ Estado: implementado en OW-058, probado en un runner con un remoto local. R2, el
 - **Orden de la subida:** primero el volcado y al final el manifiesto, y cada subida se comprueba descargándola (`rclone check --download`). Sin manifiesto, una copia no está completa y nadie la usa: ni `restore.sh`, ni `restore-check.sh`, ni la retención la cuentan.
 - **Si la sesión del snapshot se corta** (PostgreSQL se reinicia, alguien la termina): antes de que `pg_dump` importe el snapshot, `pg_dump` falla y `backup.sh` sale con error, avisa a `/fail` y no deja ni `.partial` ni copia; después, la copia es válida (los recuentos ya se habían leído en esa sesión y `pg_dump` ya tenía su snapshot) y, si la sesión ya había terminado al cerrarla, queda un aviso en el registro.
 - **Retención**, en el servidor y en el remoto: 7 diarias, 4 semanales y 5 de `predeploy`. Se borra solo después de una subida comprobada, solo ficheros con nombre de copia (lo demás no se toca) y nunca la copia recién hecha. Una subida que falla da error y no borra nada.
-- **Un solo trabajo a la vez por entorno** (`flock`): una copia `predeploy` que llega mientras corre la diaria espera hasta 15 minutos. Cualquier fallo sale con un código distinto de cero: OW-059 llamará a `backup.sh prod predeploy` y detendrá el despliegue si falla.
+- **Un solo trabajo a la vez por entorno** (`flock`): una copia `predeploy` que llega mientras corre la diaria espera hasta 15 minutos. Cualquier fallo sale con un código distinto de cero: `deploy.sh` llama a `backup.sh prod predeploy` y detiene el despliegue si falla (12).
 - **Dos copias en el mismo segundo.** El nombre es la hora UTC al segundo, y dos copias seguidas son legítimas (la diaria y una lanzada a mano). Con el candado tomado, si el nombre ya existe en esa clase, en local o en el remoto, `backup.sh` espera al segundo siguiente (hasta 15 s; `BACKUP_STEM_WAIT_SECONDS`) y nunca pisa una copia: `rclone copyto --immutable` rechaza sobrescribir. El formato del nombre no cambia.
 - `restore-check.sh <entorno>`: baja la última copia diaria completa y la restaura en un PostgreSQL desechable (la misma imagen, por digest, que `compose.yml`; `--network none`; no toca la base real; se borra siempre al acabar). Falla si la copia tiene más de 48 h, está cortada o alterada, no se abre con la clave del servidor, `pg_restore` falla, el historial de Flyway no está completo o tiene migraciones fallidas, o los recuentos no coinciden con el manifiesto.
 - `disk-check.sh`: avisa si pasa del 80 % (`BACKUP_DISK_THRESHOLD`) el sistema de ficheros de `/`, el de los datos de Docker o el de las copias, y también si `egress-firewall.sh check` falla: otro programa puede quitar las [reglas de salida](#firewall-de-salida) con el servidor en marcha. No las repone: el aviso dice qué falta, y `egress-firewall.sh apply` las vuelve a poner.
