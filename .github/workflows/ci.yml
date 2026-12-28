@@ -192,59 +192,158 @@ jobs:
           # Sin comentarios en el PR, que pedirían pull-requests: write. El resultado está en el check
           GITLEAKS_ENABLE_COMMENTS: false
 
-  image:
+  # La imagen (OW-062, docs/devops/ci-cd.md#imagen): una construcción por arquitectura, cada una en un runner de esa arquitectura
+  # (sin QEMU), con su Trivy y sus comprobaciones. Cada una deja su imagen como un artefacto OCI: `image` las reúne en un índice
+  # sin reconstruir nada, y `publish` lo sube a GHCR. Ninguno de estos jobs de construcción puede publicar
+  image-build:
     needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
-      # Solo este job puede publicar en GHCR, y solo lo hace en los push a main
+    strategy:
+      # Si una arquitectura falla, la otra termina: así se ven los dos resultados
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Dos salidas de la misma construcción: el daemon (para `docker run` y el tamaño) y un OCI (lo que se escanea y se publica).
+      # Sin atestaciones: el índice final tiene que llevar solo los dos manifiestos de las imágenes
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          tags: opswatch:ci
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: |
+            type=docker
+            type=oci,dest=${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          # Una caché por arquitectura (deploy-check.yml lee `image-amd64` y `image-arm64`)
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+          # La etapa de ejecución, sin cache: con ella, el `apk upgrade` se reutiliza hasta que cambia el digest y Trivy
+          # ve paquetes de Alpine que ya tienen corrección (docs/devops/docker.md). La etapa de build sigue cacheada
+          no-cache-filters: runtime
+      # Trivy no lee el tar: lee el mismo OCI desempaquetado. Lo que se escanea son los bytes que luego se publican
+      - name: Desempaquetar el OCI
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir "${RUNNER_TEMP}/image-oci"
+          tar -xf "${RUNNER_TEMP}/image-${ARCH}.tar" -C "${RUNNER_TEMP}/image-oci"
+      # Vulnerabilidades del sistema y de las dependencias Java, y secretos en las capas
+      - name: Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/image-oci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+      # Criterios de OW-009 que se pueden comprobar sin base de datos (docs/devops/docker.md)
+      - name: Usuario y tamaño
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          uid=$(docker run --rm --entrypoint id opswatch:ci -u)
+          size=$(docker save opswatch:ci | gzip | wc -c)
+          echo "Imagen ${ARCH}: UID $uid, $((size / 1000000)) MB comprimida" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$uid" = 10001
+          test "$size" -lt 200000000
+      # Un día basta: solo lo leen `image` y `publish` de esta misma ejecución (relanzar `publish` pasado ese día falla: hay que
+      # lanzar `ci` de nuevo). `overwrite`: al relanzar todos los jobs, el nombre ya existe. Ya está comprimido por capas
+      - name: Imagen como artefacto
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
+  # El check obligatorio. Corre siempre, también si una construcción falló o se canceló: un check obligatorio que se salta cuenta
+  # como bueno para GitHub, y aquí tiene que quedar en rojo. Junta las dos imágenes en un índice contra un registro local de
+  # este job, también en los PR, y comprueba que lleva exactamente linux/amd64 y linux/arm64 (.github/scripts/publish-image.sh)
+  image:
+    needs: [build, image-build]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - name: Las dos arquitecturas salieron bien
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
+        run: |
+          if [[ ${BUILD_RESULT} != success || ${IMAGE_BUILD_RESULT} != success ]]; then
+            echo "::error::build: ${BUILD_RESULT}; image-build (amd64 y arm64): ${IMAGE_BUILD_RESULT}. Sin las dos no hay imagen"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Imágenes de las dos arquitecturas
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/image-archives
+      - name: Índice de prueba
+        id: index
+        env:
+          ARCHIVES: ${{ runner.temp }}/image-archives
+        run: |
+          TAGS="sha-${GITHUB_SHA::7} main" bash .github/scripts/publish-image.sh
+
+  # Solo en los push a main, y solo después de que `image` lo comprobara todo. Es el único job con permiso de escritura en GHCR:
+  # sube lo mismo que ya probó `image` (y el digest del índice tiene que ser el mismo, EXPECTED_DIGEST)
+  publish:
+    if: ${{ github.event_name == 'push' }}
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Imágenes de las dos arquitecturas
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          context: .
-          load: true
-          tags: opswatch:ci
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          # La etapa de ejecución, sin cache: con ella, el `apk upgrade` se reutiliza hasta que cambia el digest y Trivy
-          # ve paquetes de Alpine que ya tienen corrección (docs/devops/docker.md). La etapa de build sigue cacheada
-          no-cache-filters: runtime
-      # Vulnerabilidades del sistema y de las dependencias Java, y secretos en las capas
-      - name: Trivy
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: opswatch:ci
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: '1'
-      # Criterios de OW-009 que se pueden comprobar sin base de datos (docs/devops/docker.md)
-      - name: Usuario y tamaño
-        run: |
-          uid=$(docker run --rm --entrypoint id opswatch:ci -u)
-          size=$(docker save opswatch:ci | gzip | wc -c)
-          echo "Imagen: UID $uid, $((size / 1000000)) MB comprimida" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$uid" = 10001
-          test "$size" -lt 200000000
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/image-archives
       - name: Login en GHCR
-        if: github.event_name == 'push'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publicar en GHCR
-        if: github.event_name == 'push'
+        env:
+          ARCHIVES: ${{ runner.temp }}/image-archives
+          IMAGE_REPO: ghcr.io/ricardoord/opswatch
+          EXPECTED_DIGEST: ${{ needs.image.outputs.digest }}
         run: |
-          docker tag opswatch:ci "ghcr.io/ricardoord/opswatch:sha-${GITHUB_SHA::7}"
-          docker tag opswatch:ci ghcr.io/ricardoord/opswatch:main
-          docker push --all-tags ghcr.io/ricardoord/opswatch
+          TAGS="sha-${GITHUB_SHA::7} main" bash .github/scripts/publish-image.sh

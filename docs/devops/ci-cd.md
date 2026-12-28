@@ -24,7 +24,7 @@ main  ●───●───●───●───●───●──  (si
 
 Configuración de GitHub, activa desde OW-010 (2026-09-28):
 
-- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010); desde OW-042, `CodeQL` y `openapi-diff`, y desde OW-052, `e2e`. Cada uno está ligado a la app que lo publica: GitHub Actions (`app_id` 15368) en todos menos `CodeQL`, que lo publica code scanning (GitHub Advanced Security, `app_id` 57789). Todos exigen la rama al día con `main` antes del merge. ZAP no es obligatorio: no corre en los PR.
+- Protección de `main` con los checks obligatorios `build`, `secrets-scan` e `image` (desde OW-010); desde OW-042, `CodeQL` y `openapi-diff`, y desde OW-052, `e2e`. Cada uno está ligado a la app que lo publica: GitHub Actions (`app_id` 15368) en todos menos `CodeQL`, que lo publica code scanning (GitHub Advanced Security, `app_id` 57789). Todos exigen la rama al día con `main` antes del merge. `image` es el job que reúne las imágenes de las dos arquitecturas y corre siempre, también si una construcción falla ([Imagen](#imagen)). ZAP no es obligatorio: no corre en los PR.
 - Sin force-push ni borrado, historial lineal y conversaciones del PR resueltas antes del merge. Todo se aplica también a los administradores.
 - Squash merge como única opción y borrado automático de la rama tras el merge.
 - Secret scanning, push protection, alertas de Dependabot y sus actualizaciones de seguridad.
@@ -40,12 +40,13 @@ flowchart LR
     C --> B["compile<br/>javac -Xlint:all -Werror"]
     B --> D["unit + architecture tests<br/>surefire, Modulith verify"]
     D --> E["integration tests<br/>failsafe, Testcontainers"]
-    E --> G["docker build"]
+    E --> G["docker build<br/>amd64 y arm64, cada una en su runner"]
     G --> H["Trivy<br/>imagen y dependencias"]
     H --> U["UID 10001 y<br/>tamaño < 200 MB"]
     A --> S["gitleaks<br/>secretos"]
-    U --> P{"¿push a main?"}
-    P -->|sí| R["push a GHCR<br/>:sha-abc1234 y :main"]
+    U --> I["image: índice<br/>linux/amd64 y linux/arm64"]
+    I --> P{"¿push a main?"}
+    P -->|sí| R["publish: GHCR<br/>:sha-abc1234 y :main"]
     P -->|no| X["fin"]
 ```
 
@@ -55,20 +56,23 @@ flowchart LR
 | Formato | Spotless (`spotless:check`) | El código no sigue el formato |
 | Tests unitarios y de arquitectura | Surefire (`*Test`, y `*Tests`: `ModularityTests` y `ArchitectureRulesTests`) | Falla un test o se viola un límite de módulo |
 | Integración | Failsafe (`*IT`) con Testcontainers | Falla un test |
-| Imagen | `docker/build-push-action` con cache de GitHub Actions | Falla el build |
-| Vulnerabilidades | Trivy (imagen, que incluye las dependencias Java y los secretos en las capas) | `CRITICAL` o `HIGH` con corrección disponible |
-| Usuario y tamaño | `docker run --entrypoint id` y `docker save \| gzip` | El UID no es 10001 o la imagen comprimida pesa 200 MB o más |
+| Imagen | `docker/build-push-action` con cache de GitHub Actions, una por arquitectura | Falla el build de cualquiera de las dos |
+| Vulnerabilidades | Trivy sobre el OCI de cada arquitectura (incluye las dependencias Java y los secretos en las capas) | `CRITICAL` o `HIGH` con corrección disponible, en cualquiera de las dos |
+| Usuario y tamaño | `docker run --entrypoint id` y `docker save \| gzip`, en cada arquitectura | El UID no es 10001 o la imagen comprimida pesa 200 MB o más |
+| Índice | [`publish-image.sh`](../../.github/scripts/publish-image.sh) | Falta una arquitectura, el índice no tiene exactamente `linux/amd64` y `linux/arm64`, o un tag no lleva el digest del índice |
 | E2E de la interfaz | Job `e2e` (OW-052): el jar con el perfil `local`, PostgreSQL y Mailpit, y Playwright en Chromium, WebKit (iPhone 15, tras un proxy HTTPS de prueba) y `ng serve` | Falla un caso, una violación de CSP, un error de consola o una violación `serious` o `critical` de axe. Detalle: [estrategia de testing](../testing/testing-strategy.md#e2e-de-la-interfaz) |
 | Secretos | gitleaks | Aparece un secreto en el diff o el historial |
 
-El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene cuatro jobs, y cada uno es un check obligatorio de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)):
+El workflow es [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (OW-010). Tiene seis jobs. `build`, `e2e`, `secrets-scan` e `image` son checks obligatorios de `main` (los de CodeQL y de la comparación del OpenAPI están en [Otros workflows](#otros-workflows)); `image-build` y `publish` no:
 
 | Job | Qué hace | Permisos |
 |---|---|---|
 | `build` | `spotless:check` primero, porque un fallo de formato no debe esperar a los tests. Después `npm audit --audit-level=high` sobre `frontend/` (falla con una vulnerabilidad alta o crítica conocida; `actions/setup-node` instala el Node de `frontend/.node-version` y cachea `~/.npm`, que reutiliza el `npm ci` del plugin de Maven) y `./mvnw verify`: compilación sin warnings, unitarios, integración con Testcontainers, `verify()` de Modulith y el frontend (`npm ci`, `api:check`, lint, build y Vitest, con el Node que instala `frontend-maven-plugin`). Sube los informes de tests si falla, y la cobertura y la documentación de módulos siempre | `contents: read` |
 | `e2e` | En paralelo con `build` (OW-052). Claves de desarrollo de la ejecución (`scripts/dev-keys.sh`), PostgreSQL y Mailpit con Compose, el jar con la interfaz y la aplicación con el perfil `local`; después Playwright en Chromium, WebKit y `ng serve` (`npm run test:all`). Si falla, sube el informe y las trazas, e imprime el log de la aplicación. Detalle: [estrategia de testing](../testing/testing-strategy.md#e2e-de-la-interfaz) | `contents: read` |
 | `secrets-scan` | gitleaks sobre los commits del PR o del push | `contents: read`, `pull-requests: read` (la acción lista los commits del PR) |
-| `image` | Solo si `build` pasa. Construye la imagen con la cache de GitHub Actions, salvo la etapa de ejecución, que se construye siempre para que el `apk upgrade` corra en cada build ([docker](docker.md#dockerfile-multi-stage)), y la pasa por Trivy. Comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida). En los push a `main`, publica `ghcr.io/ricardoord/opswatch:sha-<7>` y `:main` | `contents: read`, `packages: write` (el único que puede publicar) |
+| `image-build` | Solo si `build` pasa. Una ejecución por arquitectura (`amd64` en `ubuntu-latest`, `arm64` en `ubuntu-24.04-arm`), cada una en su runner y sin QEMU. Construye la imagen con su caché de GitHub Actions (`scope=image-amd64` e `image-arm64`), salvo la etapa de ejecución, que se construye siempre para que el `apk upgrade` corra en cada build ([docker](docker.md#dockerfile-multi-stage)). Exporta el mismo build al daemon y a un OCI, pasa el OCI por Trivy, comprueba el UID 10001 y el tamaño (menos de 200 MB comprimida) y sube el OCI como artefacto de un día | `contents: read` |
+| `image` | El check obligatorio. Corre **siempre**: si `build` o una construcción falló o se canceló, el job termina en rojo. Si no, baja los dos OCI, los reúne en un índice contra un registro local del propio job y comprueba que lleva exactamente `linux/amd64` y `linux/arm64`. Es lo que prueba el índice en cada PR | `contents: read` |
+| `publish` | Solo en los push a `main`, después de `image`. Inicia sesión en GHCR y publica el mismo índice con `sha-<7>` y `main`, y comprueba que su digest es el que ya obtuvo `image` | `contents: read`, `packages: write` (el único que puede publicar) |
 
 Decisiones:
 
@@ -85,12 +89,16 @@ Decisiones:
 | Comentarios de gitleaks desactivados | Pedirían `pull-requests: write`. El resultado se ve en el check |
 | Etiquetas OCI `source` y `revision` | Enlazan el paquete de GHCR con el repositorio y con el commit |
 | Los jobs no tienen `name:` | El id del job es el nombre del check obligatorio. Cambiarlo rompería la protección de `main` |
+| `image` corre con `if: always()` y comprueba `needs.*.result` | GitHub da por bueno un check obligatorio que queda `skipped`. Sin esto, una construcción que falla dejaría `image` saltado, y el PR se podría mergear sin imagen |
+| La imagen pasa de un job a otro como un OCI, no se reconstruye | Se publica exactamente lo que escaneó Trivy. `publish-image.sh` sube sus blobs y su manifiesto tal cual y el digest del manifiesto de cada arquitectura es el que exportó buildx |
+| `packages: write` y el login en GHCR, solo en `publish`, y solo en los push a `main` | Ni `image-build` ni `image`, que corren con el código de un PR, pueden escribir en el registro |
+| `provenance: false` y `sbom: false` en el build | Las atestaciones añaden manifiestos `unknown/unknown` al índice, y el índice tiene que llevar solo las dos arquitecturas |
 | Checks ligados a la app que los publica: GitHub Actions (`app_id` 15368) y, para `CodeQL`, GitHub Advanced Security (`app_id` 57789) | Otra app o un token con permiso de estados no puede marcar un check como correcto |
 | Rama al día antes del merge (`strict`) | Lo que se mergea es lo que se probó contra el `main` actual |
 
 Validado con actionlint y con zizmor en modo pedantic. zizmor solo deja avisos informativos: jobs sin `name:`, a propósito, y permisos sin comentario.
 
-**Tiempos** (OW-010, 2026-09-28, runners `ubuntu-latest`):
+**Tiempos** (OW-010, 2026-09-28, runners `ubuntu-latest`, con una sola arquitectura; con dos (OW-062) no están medidos):
 
 | | `build` | `secrets-scan` | `image` | Total (reloj) |
 |---|---|---|---|---|
@@ -105,7 +113,31 @@ Validado con actionlint y con zizmor en modo pedantic. zizmor solo deja avisos i
 
 Push protection de GitHub **no** bloqueó el push de esa clave genérica: gitleaks es la barrera para los secretos sin un patrón de proveedor.
 
-El job `image` compila de nuevo dentro de Docker. Con la cache tarda menos de un minuto, así que de momento no compensa pasar el jar del job `build` como artefacto.
+Las construcciones de `image-build` compilan de nuevo dentro de Docker. Con la cache tardan menos de un minuto, así que de momento no compensa pasar el jar del job `build` como artefacto.
+
+### Imagen
+
+Desde OW-062 la imagen es un **índice OCI con `linux/amd64` y `linux/arm64`**: el mismo digest arranca en un servidor x86 y en uno ARM, y `sha-<7>`, `main`, `X.Y.Z` y `X.Y` apuntan a él. El digest que se despliega es el del índice.
+
+```mermaid
+flowchart LR
+    B["image-build amd64<br/>ubuntu-latest"] --> O1["OCI + Trivy + UID y tamaño"]
+    C["image-build arm64<br/>ubuntu-24.04-arm"] --> O2["OCI + Trivy + UID y tamaño"]
+    O1 --> A["artefactos image-amd64 e image-arm64<br/>(1 día)"]
+    O2 --> A
+    A --> I["image<br/>índice en un registro local"]
+    I -->|"push a main"| P["publish<br/>índice en GHCR"]
+```
+
+- **Cada arquitectura se construye en su runner**, nativo y sin QEMU, con su propia caché de buildx (`scope=image-amd64` e `image-arm64`). Los dos pasan por el mismo Trivy (`CRITICAL`, `HIGH`, `ignore-unfixed`, `exit-code: 1`) y las mismas comprobaciones: una vulnerabilidad alta en cualquiera deja `image` en rojo.
+- **El mismo build sale por dos salidas** (`type=docker` y `type=oci`): el daemon sirve para `docker run` y el tamaño, y el OCI es lo que se escanea y se publica. Trivy no lee el `.tar` de un OCI, así que `image-build` lo desempaqueta y le pasa el directorio.
+- **`image` nunca se salta.** Corre siempre y falla si `build` o `image-build` no salieron en `success`. GitHub trata un check obligatorio `skipped` como bueno, y sin esto una arquitectura caída no bloquearía el merge.
+- **El índice se prueba en cada PR.** [`publish-image.sh`](../../.github/scripts/publish-image.sh) levanta un registro local con la misma imagen (`registry:3.1.4` por digest) que [`deploy/test/registry/compose.yml`](../../deploy/test/registry/compose.yml), de donde lee la referencia, y sube a él cada OCI **tal cual**, blob a blob por la API del registro: no hay `docker load` ni `docker push` que vuelva a comprimir las capas, así que el digest del manifiesto de cada arquitectura es el que exportó buildx. `docker buildx imagetools create` junta los dos en un índice y lo copia al destino con todos sus tags; en GHCR no quedan tags intermedios. Al final comprueba que el índice tiene **exactamente** `linux/amd64` y `linux/arm64` (con los manifiestos subidos, sin atestaciones) y que cada tag lleva el mismo digest. Falla si falta un archivo, si el de `arm64` contiene una imagen `amd64` o si el digest no es el esperado.
+- **`publish` sube lo mismo, no lo vuelve a hacer.** Baja los mismos artefactos y ejecuta el mismo script contra `ghcr.io/ricardoord/opswatch`, con `EXPECTED_DIGEST` igual al digest que obtuvo `image`: el índice es determinista, y un digest distinto sería otro contenido.
+- **Las etiquetas OCI** `source` y `revision` van en cada imagen. `resolve.sh image` exige que el digest de `sha-<7>` sea un índice con las dos arquitecturas y que `revision` sea el commit en las dos: una imagen anterior a OW-062 (una sola arquitectura) no se promociona ni se despliega.
+- **`promote.sh` copia el índice** con `--prefer-index=false`, y el digest no cambia. `release.yml` genera un SBOM CycloneDX por arquitectura (`opswatch-X.Y.Z-amd64.cdx.json` y `opswatch-X.Y.Z-arm64.cdx.json`).
+- **Acoplamiento:** `publish-image.sh` lee la imagen del registro de `deploy/test/registry/compose.yml` para que Dependabot la mantenga en un solo sitio. Si ese fichero se mueve o cambia de formato, `image` falla con un mensaje que lo dice.
+- **Sin probar hasta que `ci` corra:** que el build de la imagen salga en un runner ARM y que arranque. El arranque en ARM lo cubre `deploy-check` con el servidor compartido (OW-063).
 
 ### Otros workflows
 
@@ -129,7 +161,7 @@ Los cuatro de OW-059:
 
 - [`gate.sh`](../../deploy/test/checks/gate.sh): un `sshd` real, propio, en `127.0.0.1` y otro puerto, con un usuario `opswatch-deploy` temporal y el `sudoers` y las líneas de `authorized_keys` de [`deploy/ssh/`](../../deploy/ssh) (solo cambia el prefijo de la ruta de `gate.sh`). Sesión sin comando, shell, `scp` y `sftp`, inyección (`;`, `&&`, `$( )`, comillas, saltos de línea, espacios de más), versión, digest y hash mal formados, el nombre del otro entorno, reenvío de puertos local y remoto, de agente, variables mandadas con `SendEnv` y `sudo` a otra cosa: todo rechazado y, sobre todo, sin llegar a ejecutar `deploy.sh` (un sustituto anota cada ejecución). Con una clave de control sin `restrict` demuestra que detectaría un reenvío. Comprueba la traducción de cada código de salida con el cliente de `release.yml` y un `status` de punta a punta con el `deploy.sh` de verdad. Instala `openssh-server` si falta. Se niega a empezar si el usuario o el `sudoers` ya existen: no es para un servidor.
 - [`deploy.sh`](../../deploy/test/checks/deploy.sh): el `deploy.sh` instalado en la pila, con una aplicación falsa (`deploy/test/fake-app`) y las imágenes de verdad. Versión buena, versión que no arranca o no queda sana o dice otra versión (20), sin a qué volver (21), `deploy/` distinto (11), copia previa fallida (12), firewall, imagen o candado ocupado (13), el primer despliegue de producción sin base de datos, dos despliegues a la vez, `rollback`, un corte de la conexión (`HUP` y tubería cerrada), un `kill -9` a medias y el rollback a la v0.5.0, también con una migración futura en el historial de Flyway.
-- [`promote.sh`](../../deploy/test/checks/promote.sh): contra el registro local de la pila, el digest de `X.Y.Z` y de `X.Y` es el de origen; `X.Y.Z` con otro digest falla y no se mueve; relanzar no cambia nada; `X.Y` no retrocede ante un patch mayor. También los cuatro pasos de `resolve.sh`: el commit está en `main` y el `pom.xml` lleva la versión del tag (`git`, en un repositorio temporal), `ci` pasó en ese commit (`ci`, con un `gh` sustituto), la imagen se construyó desde él (`image`) y el hash de `deploy/` es el que calcula el servidor (`hash`).
+- [`promote.sh`](../../deploy/test/checks/promote.sh): contra el registro local de la pila, con índices de `linux/amd64` y `linux/arm64` como los de `ci`, el digest de `X.Y.Z` y de `X.Y` es el de origen, con los mismos manifiestos; un índice con una sola arquitectura y una imagen suelta se detectan (y `resolve.sh image` las rechaza); `X.Y.Z` con otro digest falla y no se mueve; relanzar no cambia nada; `X.Y` no retrocede ante un patch mayor. También los cuatro pasos de `resolve.sh`: el commit está en `main` y el `pom.xml` lleva la versión del tag (`git`, en un repositorio temporal), `ci` pasó en ese commit (`ci`, con un `gh` sustituto), la imagen se construyó desde él (`image`) y el hash de `deploy/` es el que calcula el servidor (`hash`).
 - [`smoke.sh`](../../deploy/test/checks/smoke.sh): lanza `npm run smoke` contra staging y producción a través de Caddy. Debe pasar con lo que hay y fallar cuando algo de lo que vigila no se cumple.
 
 `run.sh up` levanta además un registro local (`registry:3.1.4`, por digest, en `127.0.0.1:15000`) y exporta `TEST_REGISTRY`: las imágenes de prueba tienen ahí un digest, y no sirve a nada más. `stack` instala el Node de `e2e/.node-version` y las dependencias de `e2e/` antes de levantar la pila, y el smoke usa el Google Chrome del runner.
@@ -184,7 +216,7 @@ flowchart LR
     PR -->|"el smoke falla"| RB["rollback<br/>a la versión anterior"]
 ```
 
-**La imagen se promociona, no se reconstruye.** La etapa de ejecución del `Dockerfile` corre `apk upgrade`: reconstruir en el tag daría una imagen distinta de la que pasaron `e2e` y Trivy. `ci` ya publicó `sha-<7>` al hacer merge a `main`; el tag solo le pone nombres nuevos al mismo digest, y el despliegue pide siempre un digest, nunca una etiqueta.
+**La imagen se promociona, no se reconstruye.** La etapa de ejecución del `Dockerfile` corre `apk upgrade`: reconstruir en el tag daría una imagen distinta de la que pasaron `e2e` y Trivy. `ci` ya publicó `sha-<7>` al hacer merge a `main`, un índice con amd64 y arm64 ([Imagen](#imagen)); el tag solo le pone nombres nuevos al mismo digest, y el despliegue pide siempre un digest, nunca una etiqueta.
 
 ### Los jobs de `release.yml`
 
@@ -193,14 +225,14 @@ flowchart LR
 | Job | Cuándo | Qué hace | Permisos |
 |---|---|---|---|
 | `resolve` | Siempre | Comprueba el commit y la versión, que `ci` pasó entero y qué digest tiene su imagen, y calcula el hash de `deploy/` de ese commit (`resolve.sh`) | `contents: read`, `actions: read` |
-| `promote` | Solo tags | Pone `X.Y.Z` y `X.Y` sobre el digest, genera el SBOM CycloneDX con Trivy y deja la release en borrador (`promote.sh`) | `contents: write`, `packages: write` |
+| `promote` | Solo tags | Pone `X.Y.Z` y `X.Y` sobre el digest del índice, genera un SBOM CycloneDX con Trivy por arquitectura y deja la release en borrador (`promote.sh`) | `contents: write`, `packages: write` |
 | `staging` | Siempre que `resolve` salga bien y `promote` salga bien o no corra | Despliega en staging y lanza el smoke. **Sin rollback**: si falla, staging se queda como está para mirarlo | `contents: read` |
 | `production` | Solo tags, y solo si `staging` salió bien | Despliega en producción, lanza el smoke y, si el despliegue fue bien y el smoke falla, hace `rollback`. El job queda en rojo igualmente | `contents: read` |
 
 - `workflow_dispatch` pide un `sha` (de 7 a 40 caracteres hexadecimales) y despliega esa imagen **solo en staging**: `production` exige un push de tag. El workflow tiene que lanzarse desde `main`.
 - `staging` y `production` usan los environments del mismo nombre y un grupo de `concurrency` por entorno (`deploy-staging`, `deploy-production`) sin cancelar el que está en marcha. Si ya hay uno esperando, GitHub cancela el pendiente más viejo: dos tags seguidos pueden perder el primero, y se relanza.
 - Antes de desplegar, cada job instala las dependencias del smoke (`npm ci` en `e2e/`, con el Node de `e2e/.node-version`): si fallan, no se despliega nada. El smoke de cada job tiene un tope de 5 minutos por paso. Un smoke colgado es un fallo del paso y no la cancelación del job, y por eso el rollback de producción sí corre.
-- La `promote` se puede relanzar: lo que ya está puesto no se vuelve a poner, y si la release ya existe solo se reemplaza el SBOM.
+- La `promote` se puede relanzar: lo que ya está puesto no se vuelve a poner, y si la release ya existe solo se reemplazan los SBOM.
 
 ### Lo que `resolve` comprueba
 
@@ -208,17 +240,17 @@ Con [`resolve.sh`](../../.github/scripts/resolve.sh), en este orden. Si algo fal
 
 1. **`git`.** En un tag, el evento es el push de `vX.Y.Z` y el commit es el del tag; en `workflow_dispatch`, el workflow corre desde `main` y el commit es el `sha`. En los dos casos el commit tiene que estar en `origin/main`: un tag sobre otra rama no se despliega. En un tag, el `pom.xml` de ese commit lleva exactamente esa versión (la del proyecto, no la de su `parent`); en `workflow_dispatch`, la versión es la del `pom.xml` (`X.Y.Z-SNAPSHOT` mientras no se publique).
 2. **`ci`.** La ejecución de `ci.yml` por push a `main` para ese commit terminó bien. Si sigue en curso o no hay ninguna, falla y dice que se vuelva a lanzar cuando termine.
-3. **`image`.** Existe `ghcr.io/ricardoord/opswatch:sha-<7>`, y su etiqueta `org.opencontainers.image.revision` es el commit completo. Su digest es el que se promociona y se despliega.
+3. **`image`.** Existe `ghcr.io/ricardoord/opswatch:sha-<7>`, es un índice con exactamente `linux/amd64` y `linux/arm64`, y la etiqueta `org.opencontainers.image.revision` de las dos es el commit completo. El digest del índice es el que se promociona y se despliega.
 4. **`hash`.** El hash de `deploy/` en ese commit ([`deploy-hash.sh`](../../deploy/bin/deploy-hash.sh), sin `test/`). Es el que `deploy.sh` compara con el instalado en el servidor.
 
 ### Los tags de imagen
 
 Con [`promote.sh`](../../.github/scripts/promote.sh):
 
-- `X.Y.Z` y `X.Y` salen sobre el **mismo digest** que `sha-<7>`. `docker buildx imagetools create` convierte un manifiesto suelto en un índice, y eso cambia el digest: se usa con `--prefer-index=false` (una copia exacta) y después de cada tag se comprueba que el digest del registro es el de origen.
+- `X.Y.Z` y `X.Y` salen sobre el **mismo digest** que `sha-<7>`: el del índice, con sus dos manifiestos. `docker buildx imagetools create` convierte un manifiesto suelto en un índice, y eso cambia el digest: se usa con `--prefer-index=false` (una copia exacta; con un índice de origen también lo es) y después de cada tag se comprueba que el digest del registro es el de origen.
 - Si `X.Y.Z` ya existe con otro digest, falla y no mueve nada: un tag de versión no cambia nunca. Con el mismo digest, sigue.
 - `X.Y` solo se mueve si no hay un tag de git `vX.Y.Z` con un patch mayor: un parche de una versión vieja no le quita `X.Y` a la más nueva.
-- La release de GitHub sale **en borrador**, con las notas generadas y el SBOM `opswatch-X.Y.Z.cdx.json`. La publica una persona.
+- La release de GitHub sale **en borrador**, con las notas generadas y un SBOM por arquitectura, `opswatch-X.Y.Z-amd64.cdx.json` y `opswatch-X.Y.Z-arm64.cdx.json`. La publica una persona.
 
 ### Por SSH, con un comando forzado
 
@@ -290,7 +322,7 @@ Lleva **un reintento** (`retries: 1`), a diferencia del E2E de la interfaz, que 
 |---|---|---|
 | Environment `staging` | `DEPLOY_SSH_KEY`, `SMOKE_EMAIL`, `SMOKE_PASSWORD`, `STAGING_KEY` | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `SMOKE_URL` |
 | Environment `production` | `DEPLOY_SSH_KEY`, `SMOKE_EMAIL`, `SMOKE_PASSWORD` | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `SMOKE_URL` |
-| Automático | `GITHUB_TOKEN`, con permisos mínimos por job (`packages: write` y `contents: write` solo en `promote`) | |
+| Automático | `GITHUB_TOKEN`, con permisos mínimos por job (`packages: write` solo en `publish` de `ci.yml` y en `promote`; `contents: write` solo en `promote`) | |
 
 - `DEPLOY_HOST` es un **nombre de DNS, no una IP**: las variables de un environment salen en los registros públicos de Actions (a diferencia de los secretos, que GitHub enmascara). `DEPLOY_KNOWN_HOSTS` también es una variable: lleva solo claves públicas del servidor.
 - `DEPLOY_SSH_KEY` es la clave privada de ese entorno, y cada clave solo sirve para el suyo. El workflow no pasa `DEPLOY_PORT` ni `DEPLOY_USER`: valen 22 y `opswatch-deploy`.
@@ -305,9 +337,11 @@ Lleva **un reintento** (`retries: 1`), a diferencia del E2E de la interfaz, que 
 | `gate.sh`, el `sudoers`, `authorized_keys` y `deploy-ssh.sh` | `checks/gate.sh`, con un `sshd` real, también rompiendo a propósito cada regla que vigila. Probado con `sudo` y con `sudo-rs` (Ubuntu 26.04) | `deploy-check` |
 | `deploy.sh`: 0, 10, 11, 12, 13, 20 y 21, el primer despliegue de producción, el candado, el rollback (también a la v0.5.0), el corte de la conexión (`HUP` y tubería cerrada) y `kill -9`, y dos despliegues a la vez | `checks/deploy.sh` | `deploy-check` |
 | `deploy.sh`: la base vacía en producción, los topes de 30 s con Docker colgado y la regla de la versión buena tras dos cortes seguidos | Solo en un laboratorio (un contenedor con su propio Docker), no en el repositorio | Sin automatizar |
-| `promote.sh` y `resolve.sh` | `checks/promote.sh`, contra un registro local, un repositorio temporal y un `gh` sustituto | `deploy-check` |
+| `promote.sh` y `resolve.sh` | `checks/promote.sh`, contra un registro local, un repositorio temporal y un `gh` sustituto, con índices de dos arquitecturas | `deploy-check` |
+| `publish-image.sh`: el índice de `linux/amd64` y `linux/arm64`, sin reconstruir | En local, contra registros propios: publica el índice (con el digest de cada manifiesto igual al exportado por buildx y el mismo digest en todos los tags) y falla si falta una arquitectura, si una está mal etiquetada o si el digest no es el esperado. En CI lo ejecuta `image` en cada PR, con imágenes reales | `ci` |
+| La imagen de verdad, en un runner ARM, y la publicación en GHCR | **Sin probar** hasta que `ci` corra en un PR y en `main` (OW-062). El arranque en ARM lo cubre `deploy-check` (OW-063) | — |
 | El smoke | `checks/smoke.sh`, contra la pila del runner | `deploy-check` |
-| `release.yml` de punta a punta, con sus environments y el SBOM | **Sin probar.** Necesita un tag y los environments (OW-060). `actionlint` valida el YAML | — |
+| `release.yml` de punta a punta, con sus environments y los SBOM por arquitectura (`TRIVY_PLATFORM`) | **Sin probar.** Necesita un tag y los environments (OW-060). `actionlint` valida el YAML | — |
 | El servidor real: el usuario, el `sudoers` y las claves, la huella en `known_hosts` | **Sin probar** (OW-060) | — |
 
 - Las imágenes viejas **no** se borran del servidor: `rollback` las necesita y `docker image prune` no está en ningún script. El disco lo vigila `disk-check.sh`.

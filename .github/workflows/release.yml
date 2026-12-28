@@ -1,6 +1,7 @@
-# Release y despliegue (OW-059, docs/devops/ci-cd.md): un tag vX.Y.Z promociona la imagen que ya pasó `ci` (no se reconstruye),
-# la despliega en staging, hace el smoke y, tras la aprobación del environment `production`, la despliega en producción. Un
-# lanzamiento manual con el sha de un commit de main despliega esa imagen en staging, y nunca en producción.
+# Release y despliegue (OW-059, docs/devops/ci-cd.md): un tag vX.Y.Z promociona la imagen que ya pasó `ci` (el índice de amd64 y
+# arm64: no se reconstruye), la despliega en staging, hace el smoke y, tras la aprobación del environment `production`, la
+# despliega en producción. Un lanzamiento manual con el sha de un commit de main despliega esa imagen en staging, y nunca en
+# producción.
 #
 # El servidor lo cambia deploy.sh, por SSH con una clave por entorno limitada a `deploy`, `rollback` y `status`
 # (.github/scripts/deploy-ssh.sh, deploy/bin/gate.sh). El pipeline no instala ni cambia deploy/ en el servidor: si el hash del
@@ -101,25 +102,36 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Tags de imagen
         run: bash .github/scripts/promote.sh
-      # El inventario de lo que lleva esa imagen, en CycloneDX
-      - name: SBOM
+      # El inventario de lo que lleva cada imagen del índice, en CycloneDX: uno por arquitectura. Sin plataforma, Trivy tomaría la
+      # del runner para las dos
+      - name: SBOM amd64
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
         with:
           image-ref: ghcr.io/ricardoord/opswatch@${{ needs.resolve.outputs.digest }}
           format: cyclonedx
-          output: opswatch-${{ needs.resolve.outputs.version }}.cdx.json
-      # En borrador: una persona la revisa y la publica. Si ya existe (se relanzó), solo se reemplaza el SBOM
+          output: opswatch-${{ needs.resolve.outputs.version }}-amd64.cdx.json
+      - name: SBOM arm64
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ghcr.io/ricardoord/opswatch@${{ needs.resolve.outputs.digest }}
+          format: cyclonedx
+          output: opswatch-${{ needs.resolve.outputs.version }}-arm64.cdx.json
+      # En borrador: una persona la revisa y la publica. Si ya existe (se relanzó), solo se reemplazan los SBOM
       - name: Release en borrador
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           tag="v${VERSION}"
-          sbom="opswatch-${VERSION}.cdx.json"
+          sboms=("opswatch-${VERSION}-amd64.cdx.json" "opswatch-${VERSION}-arm64.cdx.json")
           if gh release view "${tag}" > /dev/null 2>&1; then
-            gh release upload "${tag}" "${sbom}" --clobber
+            gh release upload "${tag}" "${sboms[@]}" --clobber
           else
-            gh release create "${tag}" "${sbom}" --draft --generate-notes --title "${tag}" --verify-tag
+            gh release create "${tag}" "${sboms[@]}" --draft --generate-notes --title "${tag}" --verify-tag
           fi
 
   staging:

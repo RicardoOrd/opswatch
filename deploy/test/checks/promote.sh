@@ -5,7 +5,9 @@
 # imagen se construyó desde él (image) y el hash de deploy/ es el que calcula el servidor (hash).
 #
 # Contra el registro local de la pila de pruebas ($TEST_REGISTRY, run.sh up): imágenes vacías sin capas, con una etiqueta que
-# las distingue, en un repositorio propio de esta ejecución. Las condiciones de git, en un repositorio temporal.
+# las distingue, en un repositorio propio de esta ejecución. Desde OW-062 cada imagen es un índice con linux/amd64 y linux/arm64,
+# como el que publica ci.yml, y los tags de la promoción tienen que conservar el digest del índice y sus dos manifiestos. Las
+# condiciones de git, en un repositorio temporal.
 # Las funciones que llama el trap (SC2317 en shellcheck antiguos, SC2329 en los nuevos) no están sin usar. Un `a && ok || bad` es
 # seguro: ok y bad solo hacen echo y siempre salen con 0
 # shellcheck disable=SC2015,SC2317,SC2329
@@ -21,7 +23,9 @@ REPO_NAME=""
 
 cleanup() {
   [[ -z ${WORK} ]] || rm -rf "${WORK}"
-  docker image rm -f "${REPO_NAME}:a" "${REPO_NAME}:b" > /dev/null 2>&1
+  if [[ -n ${REPO_NAME} ]]; then
+    docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F "${REPO_NAME}:" | xargs -r docker image rm -f > /dev/null 2>&1
+  fi
 }
 trap cleanup EXIT
 
@@ -45,25 +49,68 @@ REPO_NAME=${TEST_REGISTRY}/promote-check-$$
 
 # ---------------------------------------------------------------- imágenes de prueba
 
-# push_image <etiqueta> <texto que la distingue>: sube una imagen sin capas y escribe su digest
-push_image() {
-  local tag=$1 label=$2
-  tar -cT /dev/null | docker import --change "LABEL check=${label}" - "${REPO_NAME}:${tag}" > /dev/null || return 1
-  docker push "${REPO_NAME}:${tag}" > /dev/null || return 1
-  digest_of "${REPO_NAME}:${tag}"
-}
-
 digest_of() {
   docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2> /dev/null | jq -r '.digest // empty'
 }
 
-DIGEST_A=$(push_image a "origen-$$-a") || DIGEST_A=""
-DIGEST_B=$(push_image b "origen-$$-b") || DIGEST_B=""
+# Las plataformas de un índice, ordenadas y separadas por espacios; vacío si la referencia no es un índice. Es la comprobación
+# de que una imagen tiene las dos arquitecturas (la misma que hace publish-image.sh con el índice que publica)
+platforms_of() {
+  docker buildx imagetools inspect "$1" --raw 2> /dev/null | jq -r '[.manifests[]? | "\(.platform.os)/\(.platform.architecture)"] | sort | join(" ")'
+}
+TWO_PLATFORMS="linux/amd64 linux/arm64"
+
+# Los digests de los manifiestos de un índice, en orden
+members_of() {
+  docker buildx imagetools inspect "$1" --raw 2> /dev/null | jq -r '[.manifests[]?.digest] | join(" ")'
+}
+
+# push_arch <etiqueta> <arquitectura> <etiqueta de la imagen>: sube una imagen sin capas de una arquitectura. La etiqueta
+# <etiqueta>-<arquitectura> es solo de paso: lo que cuenta es el índice
+push_arch() {
+  local tag=$1 arch=$2 label=$3
+  tar -cT /dev/null | docker import --platform "linux/${arch}" --change "LABEL ${label}" - "${REPO_NAME}:${tag}-${arch}" > /dev/null || return 1
+  docker push "${REPO_NAME}:${tag}-${arch}" > /dev/null
+}
+
+# put_single_index <etiqueta> <etiqueta de la imagen de origen>: un índice OCI con un solo manifiesto (linux/amd64). `imagetools
+# create` con una sola fuente no lo crea: copia la imagen suelta, así que el índice se escribe a mano por la API del registro
+put_single_index() {
+  local tag=$1 source=$2 descriptor
+  descriptor=$(docker buildx imagetools inspect "${REPO_NAME}:${source}" --format '{{json .Manifest}}') || return 1
+  jq -c '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json",
+    manifests: [{mediaType, digest, size, platform: {architecture: "amd64", os: "linux"}}]}' <<< "${descriptor}" \
+    | curl -fsS -X PUT -H "Content-Type: application/vnd.oci.image.index.v1+json" --data-binary @- -o /dev/null \
+      "http://${TEST_REGISTRY}/v2/${REPO_NAME#"${TEST_REGISTRY}"/}/manifests/${tag}"
+}
+
+# push_index <etiqueta> <etiqueta de la imagen>: sube una imagen por arquitectura y un índice con las dos en <etiqueta>, como
+# el de ci.yml; escribe el digest del índice
+push_index() {
+  local tag=$1 label=$2
+  push_arch "${tag}" amd64 "${label}" || return 1
+  push_arch "${tag}" arm64 "${label}" || return 1
+  docker buildx imagetools create -t "${REPO_NAME}:${tag}" "${REPO_NAME}:${tag}-amd64" "${REPO_NAME}:${tag}-arm64" > /dev/null 2>&1 || return 1
+  digest_of "${REPO_NAME}:${tag}"
+}
+
+DIGEST_A=$(push_index a "check=origen-$$-a") || DIGEST_A=""
+DIGEST_B=$(push_index b "check=origen-$$-b") || DIGEST_B=""
 if [[ ! ${DIGEST_A} =~ ^sha256:[0-9a-f]{64}$ || ! ${DIGEST_B} =~ ^sha256:[0-9a-f]{64}$ || ${DIGEST_A} == "${DIGEST_B}" ]]; then
   bad "no se pudieron subir dos imágenes distintas al registro de pruebas (${DIGEST_A:-?}, ${DIGEST_B:-?})"
   finish
 fi
-ok "dos imágenes de origen con digests distintos"
+ok "dos índices de origen con digests distintos"
+[[ $(platforms_of "${REPO_NAME}:a") == "${TWO_PLATFORMS}" && $(platforms_of "${REPO_NAME}:b") == "${TWO_PLATFORMS}" ]] \
+  && ok "cada uno con linux/amd64 y linux/arm64" || bad "los índices de origen tienen «$(platforms_of "${REPO_NAME}:a")» y «$(platforms_of "${REPO_NAME}:b")»"
+
+# Un índice con una sola arquitectura, y una imagen suelta: lo que el check tiene que detectar
+echo "-- el check detecta un índice con una sola arquitectura"
+push_arch solo amd64 "check=solo-$$" || bad "no se pudo subir la imagen de una sola arquitectura"
+put_single_index solo solo-amd64 || bad "no se pudo crear el índice de una sola arquitectura"
+[[ $(platforms_of "${REPO_NAME}:solo") == "linux/amd64" ]] && ok "el índice de una arquitectura se ve como «linux/amd64»" || bad "índice de una arquitectura: «$(platforms_of "${REPO_NAME}:solo")»"
+[[ $(platforms_of "${REPO_NAME}:solo") != "${TWO_PLATFORMS}" ]] && ok "y no pasa por uno de dos (el check va en rojo)" || bad "un índice con una sola arquitectura pasó por uno de dos"
+[[ $(platforms_of "${REPO_NAME}:solo-amd64") != "${TWO_PLATFORMS}" ]] && ok "una imagen suelta tampoco pasa" || bad "una imagen suelta pasó por un índice de dos"
 
 # Un repositorio de git con los tags que pide cada caso: promote.sh los lee del directorio actual
 git_repo() {
@@ -92,6 +139,11 @@ out=$(promote "${WORK}/g1" 1.2.1 "${DIGEST_A}" 2>&1) && rc=0 || rc=$?
 [[ $(digest_of "${REPO_NAME}:1.2.1") == "${DIGEST_A}" ]] && ok "X.Y.Z (1.2.1) tiene el digest idéntico al de origen" || bad "1.2.1 tiene $(digest_of "${REPO_NAME}:1.2.1")"
 [[ $(digest_of "${REPO_NAME}:1.2") == "${DIGEST_A}" ]] && ok "X.Y (1.2) tiene el digest idéntico al de origen" || bad "1.2 tiene $(digest_of "${REPO_NAME}:1.2")"
 [[ $(digest_of "${REPO_NAME}:a") == "${DIGEST_A}" ]] && ok "el tag de origen sigue igual" || bad "el origen cambió"
+for tag in 1.2.1 1.2; do
+  [[ $(platforms_of "${REPO_NAME}:${tag}") == "${TWO_PLATFORMS}" && $(members_of "${REPO_NAME}:${tag}") == "$(members_of "${REPO_NAME}:a")" ]] \
+    && ok "${tag} sigue siendo el índice de origen: linux/amd64 y linux/arm64, con los mismos manifiestos" \
+    || bad "${tag} tiene «$(platforms_of "${REPO_NAME}:${tag}")», manifiestos «$(members_of "${REPO_NAME}:${tag}")»"
+done
 
 echo "-- relanzar no cambia nada"
 out=$(promote "${WORK}/g1" 1.2.1 "${DIGEST_A}" 2>&1) && rc=0 || rc=$?
@@ -232,11 +284,10 @@ expected=$(bash "${ROOT}/deploy/bin/deploy-hash.sh" "${ROOT}/deploy")
   || bad "hash: salida ${rc}, «$(< "${WORK}/output")», esperado ${expected}: ${out}"
 [[ -z $(ls -A "${WORK}/tmp") ]] && ok "hash: no deja nada en el directorio temporal" || bad "hash: dejó $(ls -A "${WORK}/tmp")"
 
-# Imágenes como las que publica ci.yml: sha-<7>, con el commit entero en su etiqueta de revisión
+# Imágenes como las que publica ci.yml: sha-<7>, un índice de las dos arquitecturas con el commit entero en la etiqueta de
+# revisión de cada una
 push_revision() {
-  tar -cT /dev/null | docker import --change "LABEL org.opencontainers.image.revision=$2" - "${REPO_NAME}:$1" > /dev/null \
-    && docker push "${REPO_NAME}:$1" > /dev/null
-  docker image rm -f "${REPO_NAME}:$1" > /dev/null 2>&1
+  push_index "$1" "org.opencontainers.image.revision=$2" > /dev/null
 }
 push_revision "sha-${real_commit:0:7}" "${real_commit}"
 step image "${real_commit}" IMAGE_REPO="${REPO_NAME}"
@@ -247,6 +298,17 @@ step image "${MAIN_COMMIT}" IMAGE_REPO="${REPO_NAME}"
 [[ ${rc} -ne 0 && ${out} == *"construido desde"* && ! -s ${WORK}/output ]] && ok "image: falla si la imagen dice venir de otro commit" || bad "image de otro commit: salida ${rc}: ${out}"
 step image "${SIDE_COMMIT}" IMAGE_REPO="${REPO_NAME}"
 [[ ${rc} -ne 0 && ${out} == *"no existe"* && ! -s ${WORK}/output ]] && ok "image: falla si ese commit no tiene imagen" || bad "image sin publicar: salida ${rc}: ${out}"
+# Un índice con una sola arquitectura y una imagen suelta (la de antes de OW-062): no se promocionan ni se despliegan
+single_commit=$(git -C "${REAL}" rev-parse HEAD~1)
+push_arch "sha-${single_commit:0:7}" amd64 "org.opencontainers.image.revision=${single_commit}" > /dev/null
+put_single_index "sha-${single_commit:0:7}" "sha-${single_commit:0:7}-amd64" || bad "no se pudo crear el índice de una sola arquitectura"
+step image "${single_commit}" IMAGE_REPO="${REPO_NAME}"
+[[ ${rc} -ne 0 && ${out} == *"no es un índice con linux/amd64 y linux/arm64"* && ! -s ${WORK}/output ]] \
+  && ok "image: falla si el índice tiene una sola arquitectura" || bad "image con un índice de una arquitectura: salida ${rc}: ${out}"
+docker buildx imagetools create --prefer-index=false -t "${REPO_NAME}:sha-${single_commit:0:7}" "${REPO_NAME}:sha-${single_commit:0:7}-amd64" > /dev/null 2>&1
+step image "${single_commit}" IMAGE_REPO="${REPO_NAME}"
+[[ ${rc} -ne 0 && ${out} == *"no es un índice con linux/amd64 y linux/arm64"*"una sola plataforma"* && ! -s ${WORK}/output ]] \
+  && ok "image: falla si la imagen es de una sola plataforma" || bad "image con una imagen suelta: salida ${rc}: ${out}"
 
 # Un `gh` que contesta lo que diga GH_RUNS, con la forma de `gh run list --json status,conclusion,url`
 mkdir -p "${WORK}/bin"

@@ -1872,19 +1872,23 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** threat model, registro de riesgos y runbook al día.
 
 ### OW-062 · Imagen para arm64 y amd64
-`devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
+`devops` · P1 · Milestone: v1.0.0 — V1 desplegada · **Hecha**
 
 - **Context:** F1a del [plan del servidor compartido](../../PLAN_SERVIDOR-COMPARTIDO_2026-12-28.md). El servidor elegido es ARM y la imagen solo se publica para amd64.
 - **Objective:** el mismo digest arranca en las dos arquitecturas, y la promoción por tag sigue sin reconstruir nada.
 - **Tasks:**
-  - [ ] `ci.yml`: una construcción por arquitectura, cada una en su runner, con Trivy, UID y tamaño; `image` las reúne y publica el índice.
-  - [ ] `promote.sh` y `release.yml`: el digest que se promociona es el del índice, y un SBOM por arquitectura.
-  - [ ] `checks/promote.sh`: el caso con un índice de dos arquitecturas.
+  - [x] `ci.yml`: una construcción por arquitectura (`image-build`), cada una en su runner, con Trivy, UID y tamaño; `image` las reúne y comprueba el índice, y `publish` lo sube a GHCR en los push a `main`.
+  - [x] `promote.sh` y `release.yml`: el digest que se promociona es el del índice, y un SBOM por arquitectura.
+  - [x] `checks/promote.sh`: el caso con un índice de dos arquitecturas.
+  - [x] **Añadido:** `publish-image.sh` sube lo mismo que escaneó Trivy, sin reconstruir, y en cada PR lo prueba contra un registro local.
+  - [x] **Añadido:** `publish` va aparte de `image`: el job que corre el código de un PR nunca tiene permiso de escritura en el registro.
+  - [x] **Añadido:** `resolve.sh` rechaza una imagen que no tenga las dos arquitecturas, así que no se despliega ninguna anterior a este cambio.
 - **Acceptance Criteria:**
   - la imagen de `main` arranca en un runner ARM y en uno x86 con el mismo digest;
   - una vulnerabilidad alta en cualquiera de las dos deja `image` en rojo;
   - `X.Y.Z` y `X.Y` conservan el digest de `sha-<7>`.
 - **Testing:** `deploy-check` y los checks del PR. La publicación solo se ve tras el merge.
+  - **Sin probar:** los dos SBOM de `release.yml` (necesitan un tag). La aplicación en marcha sobre ARM la prueba `deploy-check` en OW-063.
 - **Security considerations:** las dos arquitecturas pasan por el mismo escaneo. El permiso de escritura en el registro sigue solo en los push a `main`.
 - **Dependencies:** OW-059.
 - **Definition of Done:** `ci-cd.md` y `docker.md` describen la imagen real.
