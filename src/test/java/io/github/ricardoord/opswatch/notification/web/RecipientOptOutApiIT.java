@@ -111,9 +111,11 @@ class RecipientOptOutApiIT {
         assertThat(header)
                 .isEqualTo("<http://localhost" + ONE_CLICK_URI + "?token=" + unsubscribeTokens.oneClickToken(id) + ">");
         assertThat(message.getHeader("List-Unsubscribe-Post")).containsExactly("List-Unsubscribe=One-Click");
-        // The one-click token travels in the URL only: the body has the one of the footer
-        assertThat(TestEmails.text(message)).doesNotContain("ouc_");
-        assertThat(TestEmails.html(message)).doesNotContain("ouc_");
+        // The one-click token travels in the URL only: the body has the one of the footer. Only at the start of a
+        // token: the
+        // random part of another one can carry the same four characters
+        assertThat(TestEmails.text(message)).doesNotContainPattern("(?<![A-Za-z0-9_-])ouc_");
+        assertThat(TestEmails.html(message)).doesNotContainPattern("(?<![A-Za-z0-9_-])ouc_");
         java.net.URI url = java.net.URI.create(header.substring(1, header.length() - 1));
 
         assertThat(kit.oneClickAt(url)).hasStatus(204);

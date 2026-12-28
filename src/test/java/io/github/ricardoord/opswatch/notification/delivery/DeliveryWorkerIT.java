@@ -817,7 +817,8 @@ class DeliveryWorkerIT {
                 .containsExactly("<http://localhost/api/v1/notification-recipients/one-click-unsubscribe?token="
                         + unsubscribeTokens.oneClickToken(own.confirmationId()) + ">");
         assertThat(message.getHeader("List-Unsubscribe-Post")).containsExactly("List-Unsubscribe=One-Click");
-        assertThat(body).doesNotContain("ouc_");
+        // Only at the start of a token: the random part of another one can carry the same four characters
+        assertThat(body).doesNotContainPattern("(?<![A-Za-z0-9_-])ouc_");
     }
 
     /** The text and the HTML of the message, to look for what they carry. */
