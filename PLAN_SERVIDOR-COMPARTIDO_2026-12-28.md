@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-28
 **Decisión de negocio (Ricardo):** OpsWatch se despliega en la VM ARM de Oracle que ya existe, sin dividirla ni contratar otra. Convive con los servicios que ya corren ahí.
-**Estado:** borrador, pendiente de aprobar
+**Estado:** aprobado el 2026-12-28 | F1a y F1b en curso
 
 Decisiones tomadas:
 
@@ -11,7 +11,7 @@ Decisiones tomadas:
 - **Imagen para arm64 y amd64.** La segunda se conserva para poder irse a un servidor x86 sin tocar nada.
 - **El TLS lo pone el Caddy del servidor.** Ya ocupa los puertos 80 y 443. El contenedor de Caddy de OpsWatch desaparece.
 
-Por confirmar al aprobar el plan (mientras tanto se asume lo indicado):
+Confirmada por Ricardo al aprobar el plan (2026-12-28):
 
 - **La v1.0.0 sale con el registro cerrado**, y se abre con un `UPDATE` cuando haga falta (OW-061). Cambia la decisión del 2026-12-21, «registro abierto». Motivo: OpsWatch hace peticiones a las URL de cualquier persona registrada, y una queja por abuso llega a la cuenta que aloja también a los demás. Los controles técnicos de este plan no quitan ese riesgo; un registro cerrado lo reduce mucho.
 
@@ -86,7 +86,7 @@ El coste es que una caída de la aplicación tarda hasta un minuto en recuperars
 - `deploy/systemd/` → el firewall deja de ser requisito de Docker; nuevos `opswatch-supervise@.service` y `.timer`.
 - `deploy/env/` → producción con 1 CPU y staging con 0,5.
 - `deploy/test/` → la pila corre detrás de un Caddy instalado en el sistema, con un servicio vecino.
-- `deploy-check.yml` → `stack` corre en `ubuntu-22.04-arm`, la arquitectura y el sistema del servidor. Si ese runner no trae Google Chrome, el smoke usa el Chromium de Playwright.
+- `deploy-check.yml` → `stack` corre en los dos: `ubuntu-22.04-arm`, la arquitectura y el sistema del servidor, y `ubuntu-latest`. Si el runner ARM no trae Google Chrome, ahí el smoke usa el Chromium de Playwright.
 
 De paso se arregla otro hueco de la F4: sin el contenedor de Caddy, staging ya no necesita la red de producción para arrancar, y el pipeline puede hacer el primer despliegue.
 
@@ -113,7 +113,7 @@ De paso se arregla otro hueco de la F4: sin el contenedor de Caddy, staging ya n
 - **`checks/neighbour.sh`** (nuevo, solo al final): un contenedor vecino con `unless-stopped`, un sitio suyo en el mismo Caddy y otras versiones de `age` y `rclone`. Tiene que seguir igual durante la instalación, un firewall roto, un reinicio de Docker, un sitio no válido, un `stop` y la retirada completa de OpsWatch.
 - **`checks/supervise.sh`** (nuevo): caída de la aplicación, reinicio de Docker, marca de parado, despliegue en curso y firewall que no se puede aplicar.
 - **Cada control, también en rojo:** se quita y su prueba tiene que fallar.
-- **Los checks que ya existen** pasan sobre ARM, incluido el rollback. El que vuelve a la v0.5.0 usa una versión falsa con las dos arquitecturas.
+- **Los checks que ya existen** pasan en las dos arquitecturas. El rollback a la v0.5.0 solo existe para amd64: se prueba en `ubuntu-latest`, y en ARM se vuelve a una versión falsa.
 
 ## Fases
 
@@ -140,4 +140,4 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
 
 ## Pendiente de decidir
 
-- **Registro cerrado o abierto al publicar la v1.0.0** (Ricardo, al aprobar el plan). Se asume cerrado.
+Nada. El registro se publica cerrado (aprobado el 2026-12-28).
