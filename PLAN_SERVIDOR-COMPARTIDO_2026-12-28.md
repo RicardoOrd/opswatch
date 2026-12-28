@@ -136,7 +136,13 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
 
 ## Registro
 
-<Al cerrar cada fase: PRs y commits, desvíos y decisiones nuevas. La fase siguiente arranca en sesión nueva leyendo esta sección.>
+### F1a · Imagen (OW-062, #200; 2026-12-28)
+
+- **Rama** `feat/ow-062-imagen-arm64`.
+- **Desvío:** la publicación va en un job aparte, `publish`, y no dentro de `image`. Así el job que corre el código de un PR no tiene permiso de escritura en el registro. `image` sigue siendo el check obligatorio y corre siempre: GitHub da por bueno un check obligatorio que se salta.
+- **Decisiones:** se publican los mismos bytes que escaneó Trivy (`publish-image.sh` los sube tal cual), y `resolve.sh` rechaza una imagen que no tenga las dos arquitecturas.
+- **Para la F1b:** la caché de la imagen se lee con `scope=image-amd64` e `image-arm64`, y `publish-image.sh` toma la imagen del registro de `deploy/test/registry/compose.yml`: no moverlo.
+- **Sin probar:** los SBOM de `release.yml`, hasta el primer tag.
 
 ## Pendiente de decidir
 

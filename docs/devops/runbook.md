@@ -114,7 +114,7 @@ Se hace una vez, en este orden: lo que viene después necesita lo de antes. **Pe
 
 ### 2.1 Requisitos
 
-- Linux con systemd, x86-64. **La imagen solo se publica para amd64** (`ci.yml` no declara plataformas). Con un servidor arm64 hace falta antes una imagen multiplataforma; ver [el plan](../../PLAN_FASE-6_2026-12-21.md#pendiente-de-decidir).
+- Linux con systemd, x86-64 o arm64: la imagen se publica para las dos ([CI/CD](ci-cd.md#imagen)). Las imágenes anteriores a OW-062, incluida la v0.5.0, son solo de amd64: en un servidor arm64 no se puede volver a ellas.
 - 4 GB de RAM (los límites de `deploy/env/*.env` están hechos para eso) y disco para dos bases de datos, las copias locales y unas pocas imágenes de unos 300 MB.
 - Docker Engine 25 o superior y Compose 2.20 o superior (`start_interval` en los healthchecks). `install.sh` lo comprueba.
 - Puertos de entrada abiertos: 22, 80 y 443. Nada más. Salida a internet libre (GitHub, el registro de imágenes, Let's Encrypt, el SMTP, R2, los avisos).
@@ -1025,4 +1025,3 @@ Reunido para que nadie lo descubra a las 3 de la mañana:
 - **Desplegar a producción otra cosa que un tag** de `main`, y **a staging otra cosa que un commit de `main`**.
 - **Restaurar a un instante concreto:** el RPO es de 24 h (más la copia de antes de cada despliegue). No hay archivado de WAL.
 - **Vigilar un sitio alojado en el propio servidor:** el firewall de salida lo descarta ([docker.md](docker.md#firewall-de-salida)).
-- **Servidor arm64:** la imagen solo es amd64.

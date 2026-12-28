@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Pone los tags de imagen de una versión sobre el digest que ya pasó la CI (OW-059): X.Y.Z y X.Y apuntan al MISMO digest que
-# sha-<7>, sin reconstruir nada (docs/devops/ci-cd.md). Lo usa release.yml (job promote) y deploy/test/checks/promote.sh.
+# sha-<7>, sin reconstruir nada (docs/devops/ci-cd.md). Desde OW-062 ese digest es el de un índice con linux/amd64 y
+# linux/arm64 (.github/scripts/publish-image.sh): se copia el índice entero, con sus dos manifiestos. Lo usa release.yml (job
+# promote) y deploy/test/checks/promote.sh.
 #
 #   VERSION=1.2.3 DIGEST=sha256:… IMAGE_REPO=ghcr.io/ricardoord/opswatch .github/scripts/promote.sh
 #
@@ -10,8 +12,9 @@
 #     baja entero, con sus tags.
 #
 # Es relanzable: lo que ya está puesto no se vuelve a poner. `docker buildx imagetools create` convierte un manifiesto suelto en
-# un índice, y eso cambia el digest, salvo con --prefer-index=false (una copia exacta): después de cada tag se comprueba que
-# el digest del registro es el de origen. Hace falta haber iniciado sesión en el registro con permiso de escritura.
+# un índice, y eso cambia el digest, salvo con --prefer-index=false (una copia exacta; con un índice de origen también lo es):
+# después de cada tag se comprueba que el digest del registro es el de origen. Hace falta haber iniciado sesión en el registro
+# con permiso de escritura.
 set -euo pipefail
 
 repo=${IMAGE_REPO:-ghcr.io/ricardoord/opswatch}
