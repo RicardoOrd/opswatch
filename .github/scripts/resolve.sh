@@ -13,7 +13,8 @@
 # pom.xml de ese commit lleva exactamente esa versión; en workflow_dispatch la versión es la del pom.xml (X.Y.Z-SNAPSHOT
 # mientras no se publique, y deploy.sh la comprueba contra /actuator/info).
 # ci: la ejecución de ci.yml para ese commit, por push a main, terminó bien. Si sigue en curso o falló, no hay nada que desplegar.
-# image: el digest de sha-<7> en el registro, con la etiqueta org.opencontainers.image.revision igual al commit completo.
+# image: el digest de sha-<7> en el registro: un índice con exactamente linux/amd64 y linux/arm64, y la etiqueta
+# org.opencontainers.image.revision de las dos igual al commit completo.
 # hash: el de deploy/ en ese commit (deploy/bin/deploy-hash.sh), el que deploy.sh compara con el instalado en el servidor.
 set -euo pipefail
 
@@ -82,13 +83,19 @@ resolve_ci() {
 }
 
 resolve_image() {
-  local repo=${IMAGE_REPO:?} commit=${COMMIT:?} ref digest revision
+  local repo=${IMAGE_REPO:?} commit=${COMMIT:?} ref digest platforms revision
   ref=${repo}:sha-${commit:0:7}
   digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' 2> /dev/null | jq -r '.digest // empty') || digest=""
   [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "no existe ${ref}: ¿ci publicó la imagen de ${commit:0:7}?"
-  # Una imagen de una sola plataforma devuelve su configuración; un índice, un objeto por plataforma
+  # Una imagen de una sola plataforma devuelve su configuración; un índice, un objeto por plataforma (linux/arm64 o
+  # linux/arm64/v8, según la configuración). Se promociona y se despliega el digest del índice, y tiene que ser el de OW-062
+  platforms=$(docker buildx imagetools inspect "${ref}" --format '{{json .Image}}' \
+    | jq -r 'if has("config") then "una sola plataforma" else (keys | map(sub("/v8$"; "")) | join(" ")) end') || platforms=""
+  [[ ${platforms} == "linux/amd64 linux/arm64" ]] \
+    || fail "${ref} no es un índice con linux/amd64 y linux/arm64 (tiene: ${platforms:-nada}): ¿se publicó antes de OW-062?"
+  # La etiqueta de cada plataforma: las dos tienen que decir el mismo commit
   revision=$(docker buildx imagetools inspect "${ref}" --format '{{json .Image}}' \
-    | jq -r 'if has("config") then . else (to_entries[0].value) end | .config.Labels["org.opencontainers.image.revision"] // empty') \
+    | jq -r '[.[] | .config.Labels["org.opencontainers.image.revision"] // ""] | unique | join(" ")') \
     || revision=""
   [[ ${revision} == "${commit}" ]] || fail "${ref} dice haberse construido desde «${revision:-nada}» y no desde ${commit}"
   emit digest "${digest}"
