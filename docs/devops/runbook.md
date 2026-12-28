@@ -916,7 +916,7 @@ docker exec -i "$pg" psql -X -U opswatch -d opswatch -c "SELECT id, organization
 docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE monitor_state SET status = 'PAUSED', status_changed_at = now(), next_check_at = NULL, consecutive_failures = 0, consecutive_successes = 0, updated_at = now() WHERE status <> 'PAUSED' AND monitor_id IN ('<id>', '<id>')"
 ```
 
-3. **La cuenta.** Deshabilitarla (`UPDATE users SET status = 'DISABLED' WHERE id = '<created_by>'`) cierra sus sesiones en el siguiente refresh y le impide entrar, **pero no detiene sus monitores**: el motor reclama los monitores por su programación y no mira el estado del usuario. Por eso el paso 2 va antes.
+3. **La cuenta.** Deshabilitarla (`UPDATE users SET status = 'DISABLED', version = version + 1, updated_at = now() WHERE id = '<created_by>'`) cierra sus sesiones en el siguiente refresh y le impide entrar. Sin `version = version + 1`, si la aplicación está guardando esa cuenta en ese momento, la devuelve a `ACTIVE`. **No detiene sus monitores** (OW-061 lo cambia): el motor reclama los monitores por su programación y no mira el estado del usuario. Por eso el paso 2 va antes.
 4. **Responder.** Que las peticiones ya pararon, que salen de un servicio de monitorización cuyos usuarios eligen sus destinos, y qué se hizo con la cuenta. Guarda la queja, lo que viste y lo que contestaste (el riesgo es R-09 del [registro de riesgos](../roadmap/risk-register.md)).
 
 Sin probar (**Pendiente (OW-060)**): los dos `UPDATE` no se han ejecutado. Antes de usarlos, prueba el `SELECT` y haz el `UPDATE` primero en staging.
@@ -975,8 +975,8 @@ Reunido para que nadie lo descubra a las 3 de la mañana:
 
 - **Rotar la clave de cifrado de datos** ni la de huella ([6.4](#64-clave-de-cifrado-de-datos), [6.5](#65-clave-de-huella)): exigen cambiar `deploy/compose.yml` y el código.
 - **Rotar la clave JWT con ventana de transición:** `compose.yml` no pasa `previous-public-key` ([6.3](#63-clave-jwt)).
-- **Cerrar el registro** si el cupo del correo se agota o hay abuso ([7.4](#74-emails-que-no-llegan)).
-- **Suspender una cuenta o sus monitores desde la aplicación:** no hay herramienta de administración ([7.8](#78-queja-por-abuso)). Deshabilitar al usuario no detiene sus monitores.
+- **Cerrar el registro** si el cupo del correo se agota o hay abuso ([7.4](#74-emails-que-no-llegan)). Llega con OW-061.
+- **Suspender una cuenta o sus monitores desde la aplicación:** no hay herramienta de administración ([7.8](#78-queja-por-abuso)). Deshabilitar al usuario no detiene sus monitores hasta OW-061.
 - **Un rollback de producción por workflow:** solo automático tras un smoke rojo, o a mano en el servidor ([4](#4-rollback)).
 - **Dos `rollback` seguidos:** el segundo da 13. Para ir más atrás hay que desplegar un digest concreto.
 - **Desplegar a producción otra cosa que un tag** de `main`, y **a staging otra cosa que un commit de `main`**.
