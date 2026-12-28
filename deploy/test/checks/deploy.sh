@@ -12,7 +12,7 @@
 #   - `rollback` vuelve a la anterior y un segundo da 13; un corte a medias (kill -9) y un despliegue que falla después vuelven a
 #     la última versión buena;
 #   - la salida (la de SSH, pública) no lleva registros de la aplicación, secretos ni IP;
-#   - con la imagen de la pila desplegada por digest y `rollback` a la v0.5.0, también con una migración futura (V999) en el
+#   - con la imagen de la pila desplegada por digest y `rollback` a una anterior (la v0.5.0 en amd64), también con una migración futura (V999) en el
 #     historial de Flyway.
 #
 # Cambia las imágenes de los dos entornos y al salir los deja como estaban (imagen, ficheros de estado y fila de Flyway), por eso
@@ -23,8 +23,12 @@
 # shellcheck source=deploy/test/lib.sh
 source "$(dirname "$0")/../lib.sh"
 
-# La v0.5.0 (tag sha-091e443 de un paquete público): no publica build.version
-V050=ghcr.io/ricardoord/opswatch@sha256:5595ed7bb1d2e9564f10945a505e20d81d27ee2361ac60b33231a329a7220a34
+# La imagen real a la que vuelve el rollback. En amd64, la v0.5.0 (tag sha-091e443 de un paquete público): no publica build.version
+# y trae un esquema anterior. Las imágenes de antes de OW-062 no existen para arm64: ahí es la de la pila con una etiqueta más,
+# que tiene otro digest (se construye más abajo)
+OLD_IMAGE=ghcr.io/ricardoord/opswatch@sha256:5595ed7bb1d2e9564f10945a505e20d81d27ee2361ac60b33231a329a7220a34
+OLD_VERSION=0.5.0
+OLD_NAME="la v0.5.0"
 
 W=${STATE}/deploy-check
 BIN=${PREFIX}/bin
@@ -552,7 +556,7 @@ bg_pids=("${prod2_pid}")
 
 # ------------------------------------------------------------------ las imágenes de verdad
 
-check_begin "imágenes reales: la de la pila por digest, y rollback a la v0.5.0"
+check_begin "imágenes reales: la de la pila por digest, y rollback a una imagen anterior"
 docker tag "${OPSWATCH_IMAGE}" "${TEST_REGISTRY}/opswatch:stack"
 docker push -q "${TEST_REGISTRY}/opswatch:stack" > /dev/null 2>&1 || bad "no se pudo subir la imagen de la pila al registro de pruebas"
 STACK_DIGEST=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${TEST_REGISTRY}/opswatch:stack" | sed -n "s|^${TEST_REGISTRY}/opswatch@||p" | sed -n 1p)
@@ -570,19 +574,27 @@ real_ready() {
   [[ $(via_caddy staging /actuator/health/readiness | jq -r .status 2> /dev/null) == UP && $(status staging /api/v1/me -H "X-Staging-Key: ${STAGING_KEY}") == 401 ]]
 }
 STACK_DEPLOY=(deploy "${REAL_VERSION}" "${STACK_DIGEST}" "${HASH}")
+if [[ $(uname -m) == aarch64 ]]; then
+  printf 'FROM %s\nLABEL check=previous\n' "${TEST_REGISTRY}/opswatch:stack" | docker build -q -t "${TEST_REGISTRY}/opswatch:previous" - > /dev/null 2>&1 \
+    && docker push -q "${TEST_REGISTRY}/opswatch:previous" > /dev/null 2>&1 || bad "no se pudo preparar la imagen anterior"
+  OLD_IMAGE=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${TEST_REGISTRY}/opswatch:previous" | grep -F "${TEST_REGISTRY}/opswatch@" | sed -n 1p)
+  OLD_VERSION=${REAL_VERSION}
+  OLD_NAME="la imagen anterior"
+  [[ -n ${OLD_IMAGE} && ${OLD_IMAGE##*@} != "${STACK_DIGEST}" ]] && ok "la imagen anterior tiene su propio digest" || { bad "la imagen anterior no tiene un digest distinto (${OLD_IMAGE:-nada})"; finish; }
+fi
 
 real stack-1 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 ]] && ok "la imagen de la pila se despliega por digest (${REAL_VERSION})" || bad "la imagen de la pila salió con ${RC}: $(< "${W}/out/stack-1.txt")"
 [[ $(running_digest staging) == "${STACK_DIGEST}" && $(app_version staging) == "${REAL_VERSION}" ]] && real_ready && ok "corre ese digest, publica su versión y responde a través de Caddy" || bad "la imagen de la pila no quedó respondiendo"
 
-printf 'OPSWATCH_IMAGE=%s\nOPSWATCH_VERSION=0.5.0\n' "${V050}" > "${PREFIX}/staging/previous.env"
+printf 'OPSWATCH_IMAGE=%s\nOPSWATCH_VERSION=%s\n' "${OLD_IMAGE}" "${OLD_VERSION}" > "${PREFIX}/staging/previous.env"
 real rollback-v050 rollback
-[[ ${RC} == 0 ]] && ok "rollback a la v0.5.0 sale con 0" || bad "rollback a la v0.5.0 salió con ${RC}: $(< "${W}/out/rollback-v050.txt")"
-[[ $(running_digest staging) == "${V050##*@}" ]] && real_ready && ok "la v0.5.0 arranca con la base que dejó la versión actual y responde" || bad "la v0.5.0 no quedó respondiendo"
+[[ ${RC} == 0 ]] && ok "rollback a ${OLD_NAME} sale con 0" || bad "rollback a ${OLD_NAME} salió con ${RC}: $(< "${W}/out/rollback-v050.txt")"
+[[ $(running_digest staging) == "${OLD_IMAGE##*@}" ]] && real_ready && ok "${OLD_NAME} arranca con la base que dejó la versión actual y responde" || bad "${OLD_NAME} no quedó respondiendo"
 
 real stack-2 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 && $(running_digest staging) == "${STACK_DIGEST}" ]] && real_ready && ok "y se vuelve a la imagen de la pila" || bad "volver a la imagen de la pila salió con ${RC}: $(< "${W}/out/stack-2.txt")"
-[[ $(state_of staging OPSWATCH_IMAGE previous.env) == "${V050}" ]] && ok "previous.env guarda la v0.5.0" || bad "previous.env no guarda la v0.5.0"
+[[ $(state_of staging OPSWATCH_IMAGE previous.env) == "${OLD_IMAGE}" ]] && ok "previous.env guarda ${OLD_NAME}" || bad "previous.env no guarda ${OLD_NAME}"
 
 check_begin "imágenes reales: con una migración futura (V999) en el historial de Flyway"
 V999_INSERTED=1
@@ -596,8 +608,8 @@ delete_v999() {
 }
 insert_v999 && ok "la fila V999 está en flyway_schema_history" || bad "no se pudo insertar la fila V999"
 real rollback-v999 rollback
-[[ ${RC} == 0 ]] && ok "rollback a la v0.5.0 con V999 sale con 0" || bad "rollback a la v0.5.0 con V999 salió con ${RC}: $(< "${W}/out/rollback-v999.txt")"
-[[ $(running_digest staging) == "${V050##*@}" ]] && real_ready && ok "la v0.5.0 arranca con una migración futura en la base y responde" || bad "la v0.5.0 no arrancó con V999"
+[[ ${RC} == 0 ]] && ok "rollback a ${OLD_NAME} con V999 sale con 0" || bad "rollback a ${OLD_NAME} con V999 salió con ${RC}: $(< "${W}/out/rollback-v999.txt")"
+[[ $(running_digest staging) == "${OLD_IMAGE##*@}" ]] && real_ready && ok "${OLD_NAME} arranca con una migración futura en la base y responde" || bad "${OLD_NAME} no arrancó con V999"
 real stack-3 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 && $(running_digest staging) == "${STACK_DIGEST}" ]] && real_ready && ok "la imagen de la pila arranca con V999 y responde" || bad "la imagen de la pila con V999 salió con ${RC}: $(< "${W}/out/stack-3.txt")"
 delete_v999
