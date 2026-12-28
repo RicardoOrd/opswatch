@@ -1841,7 +1841,7 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
 - **Definition of Done:** README con la URL de la demo; threat model y registro de riesgos al día. La release v1.0.0 va en su propia issue.
 
 ### OW-061 · Cuentas suspendidas y cierre del registro
-`feature` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Planned**
+`feature` `security` · P1 · Milestone: v1.0.0 — V1 desplegada · **Ready**
 
 - **Context:** deshabilitar una cuenta le impide entrar, pero sus monitores siguen enviando peticiones, y no hay forma de cerrar el registro. Salió al escribir el [runbook](../devops/runbook.md) (OW-060). Con el registro abierto, ante una queja por abuso solo queda pausar monitores por SQL o parar la aplicación. [Plan](../../PLAN_OW-061_2026-12-28.md).
 - **Objective:** el operador detiene los monitores de una cuenta y cierra el registro con una sentencia SQL cada cosa, sin reiniciar.
