@@ -7,6 +7,9 @@
 #   - ni esa clave ni el token de la baja de un clic quedan en el registro de accesos;
 #   - la aplicación solo se fía del gateway de su red (el servidor), que es la IP desde la que le llega Caddy;
 #   - un X-Forwarded-For falso no cambia la IP que cuenta el límite de login, y la aplicación sí distingue IP reales;
+#   - con las opciones globales del servidor `log_credentials` y `trusted_proxies`, ni la clave ni la cookie ni Authorization
+#     salen en el registro, y un X-Forwarded-For falso no llega a la aplicación (otro Caddy aparte, con una «aplicación» que
+#     devuelve las cabeceras que recibe); en rojo, sin el filtro, el registro lleva la clave;
 #   - staging sin la clave en el servidor (el fichero falta o está vacío) no se abre a nadie: 403 en las tres entradas. Se prueba con
 #     otro Caddy, aparte del del sistema (los demás checks usan la clave a la vez), y en rojo: sin la guarda de la plantilla, ese
 #     mismo caso abre staging.
@@ -170,27 +173,37 @@ done
 W=${STATE}/proxy-check
 mkdir -p "${W}"
 aux_pid=""
+echo_pid=""
 cleanup() {
   [[ -z ${aux_pid} ]] || kill "${aux_pid}" 2> /dev/null
+  [[ -z ${echo_pid} ]] || kill "${echo_pid}" 2> /dev/null
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# Un segundo Caddy, de root y sin API de administración, con la plantilla de deploy/caddy/opswatch.caddy (sin su guarda, si se pide)
-# en dos direcciones HTTP de prueba y la clave en ${W}/key. El Caddy del sistema no se toca: los otros checks usan su clave a la vez.
-# start_aux <con guarda|sin guarda>
+# Un segundo Caddy, de root y sin API de administración, con la plantilla de deploy/caddy/opswatch.caddy (sin su guarda, si
+# se pide) en dos direcciones HTTP de prueba y la clave en ${W}/key. El Caddy del sistema no se toca: los otros checks usan
+# su clave a la vez. start_aux <con guarda|sin guarda|sin filtro>. AUX_GLOBALS añade líneas al bloque de opciones globales
+# del Caddyfile y AUX_UPSTREAM cambia la dirección de las dos aplicaciones por otra (host:puerto)
 start_aux() {
   local variant=$1 template=${ROOT}/deploy/caddy/opswatch.caddy
   [[ -z ${aux_pid} ]] || { kill "${aux_pid}" 2> /dev/null; wait "${aux_pid}" 2> /dev/null; aux_pid=""; }
-  if [[ ${variant} == "sin guarda" ]]; then
-    # Quitar el control: ninguna entrada exige que la clave no venga vacía
-    sed '/vars_regexp/d' "${template}" > "${W}/template"
-  else
-    cp "${template}" "${W}/template"
-  fi
+  case ${variant} in
+    "sin guarda")
+      # Quitar el control: ninguna entrada exige que la clave no venga vacía
+      sed '/vars_regexp/d' "${template}" > "${W}/template"
+      ;;
+    "sin filtro")
+      # Quitar el filtro de credenciales del registro
+      sed -e '/request>headers>Authorization delete/d' -e '/request>headers>Cookie delete/d' -e '/resp_headers>Set-Cookie delete/d' \
+        -e '/request>headers>X-Staging-Key delete/d' "${template}" > "${W}/template"
+      ;;
+    *) cp "${template}" "${W}/template" ;;
+  esac
   sed -e 's|@@OPSWATCH_PROD_DOMAIN@@|http://prod-aux.opswatch.test:18081|' -e 's|@@OPSWATCH_STAGING_DOMAIN@@|http://staging-aux.opswatch.test:18082|' \
     -e "s|@@OPSWATCH_STAGING_KEY_FILE@@|${W}/key|" "${W}/template" > "${W}/opswatch.caddy"
-  printf '{\n\tadmin off\n\tauto_https off\n}\nimport %s\n' "${W}/opswatch.caddy" > "${W}/Caddyfile"
+  [[ -z ${AUX_UPSTREAM:-} ]] || sed -i "s|172\.30\.6[12]\.2:808[01]|${AUX_UPSTREAM}|g" "${W}/opswatch.caddy"
+  printf '{\n\tadmin off\n\tauto_https off\n%s}\nimport %s\n' "${AUX_GLOBALS:-}" "${W}/opswatch.caddy" > "${W}/Caddyfile"
   XDG_DATA_HOME="${W}/xdg" XDG_CONFIG_HOME="${W}/xdg" caddy run --config "${W}/Caddyfile" --adapter caddyfile > "${W}/caddy-aux.log" 2>&1 &
   aux_pid=$!
   wait_for 20 bash -c 'exec 3<> /dev/tcp/127.0.0.1/18082'
@@ -241,5 +254,50 @@ try_entries
 try_entries
 [[ ${AUX_CODES} == *200* || ${AUX_CODES} == *303* ]] && ok "sin la guarda y con el fichero vacío, alguna entrada abre (${AUX_CODES})" \
   || bad "sin la guarda y con el fichero vacío, staging sigue cerrado (${AUX_CODES})"
+
+# ------------------------------------------------------------------ las opciones globales del servidor
+
+check_begin "opciones globales del servidor: log_credentials y trusted_proxies"
+# El servidor es de más servicios, y sus opciones globales también valen para los sitios de OpsWatch: `log_credentials`
+# pondría las cabeceras Cookie, Authorization y Set-Cookie (con la clave de staging) en el registro, y `trusted_proxies`, si
+# el cliente no fuera de confianza, descartaría su X-Forwarded-For, pero uno que sí lo fuera lo dejaría pasar. Con una
+# «aplicación» que devuelve las cabeceras que recibe y un Caddy aparte con las dos opciones
+python3 "${TESTDIR}/echo-headers.py" 18090 > /dev/null 2>&1 &
+echo_pid=$!
+wait_for 10 bash -c 'exec 3<> /dev/tcp/127.0.0.1/18090' \
+  && ok "la «aplicación» de prueba responde" \
+  || bad "la aplicación de prueba no arrancó"
+export AUX_UPSTREAM=127.0.0.1:18090
+export AUX_GLOBALS=$'\tservers {\n\t\tlog_credentials\n\t\ttrusted_proxies static 10.0.0.0/8\n\t}\n'
+# De baja entropía a propósito: uno con aspecto de credencial hace fallar secrets-scan
+AUTH_PROBE="auth-$(printf '0%.0s' {1..24})"
+aux_requests() {
+  printf '%s' "${STAGING_KEY}" > "${W}/key"
+  aux_body=$(curl -sS --max-time 10 --resolve staging-aux.opswatch.test:18082:127.0.0.1 -H "X-Staging-Key: ${STAGING_KEY}" \
+    -H "Cookie: opswatch_staging=${STAGING_KEY}; otra=valor" -H "Authorization: Bearer ${AUTH_PROBE}" -H 'X-Forwarded-For: 203.0.113.99' \
+    http://staging-aux.opswatch.test:18082/)
+  AUX_PATH="/__access?key=${STAGING_KEY}" aux > /dev/null
+}
+logged() { (($(grep -c 'handled request' "${W}/caddy-aux.log") >= 2)); }
+
+start_aux "con guarda"
+aux_requests
+wait_for 10 logged \
+  && ok "el Caddy aparte registra las peticiones" \
+  || bad "el registro del Caddy aparte no tiene las peticiones: $(tail -n 5 "${W}/caddy-aux.log")"
+grep -qF -- "${STAGING_KEY}" "${W}/caddy-aux.log" && bad "la clave de staging aparece en el registro con log_credentials" || ok "la clave de staging no aparece en el registro, con log_credentials puesto"
+grep -qF -- "${AUTH_PROBE}" "${W}/caddy-aux.log" && bad "el Authorization aparece en el registro con log_credentials" || ok "ni el Authorization"
+xff=$(sed -n 's/^X-Forwarded-For: //Ip' <<< "${aux_body}")
+[[ ${xff} == 127.0.0.1 ]] \
+  && ok "con trusted_proxies puesto, a la aplicación le llega una sola IP, la del cliente, no la del X-Forwarded-For falso" \
+  || bad "a la aplicación le llega X-Forwarded-For «${xff}»"
+# En rojo: sin el filtro, log_credentials pone la clave y el Authorization en el registro
+start_aux "sin filtro"
+aux_requests
+wait_for 10 logged
+grep -qF -- "${STAGING_KEY}" "${W}/caddy-aux.log" && grep -qF -- "${AUTH_PROBE}" "${W}/caddy-aux.log" \
+  && ok "en rojo: sin el filtro, la clave y el Authorization salen en el registro: la prueba de arriba discrimina" \
+  || bad "sin el filtro tampoco salen en el registro: la prueba no probaría nada"
+unset AUX_UPSTREAM AUX_GLOBALS
 
 finish

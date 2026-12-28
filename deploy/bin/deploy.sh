@@ -241,6 +241,12 @@ set_compose_args() {
   [[ -z ${OPSWATCH_EXTRA_ENV_FILE:-} ]] || compose_args_no_image+=(--env-file "${OPSWATCH_EXTRA_ENV_FILE}")
 }
 
+# ¿Está Docker en marcha? Se pregunta a systemd y no a Docker: con docker.service parado, docker.socket sigue escuchando y
+# cualquier orden a Docker lo arrancaría otra vez
+docker_is_running() {
+  systemctl is-active --quiet docker.service
+}
+
 # Las consultas a Docker, con un tope: con el demonio colgado, un `docker ps` sin límite dejaría este proceso con el candado, quizá
 # a mitad del cambio. Los que tienen su propio tope (`compose up`, `pull`, `exec`) no pasan por aquí
 dk() {
@@ -347,10 +353,12 @@ capture_logs() {
 
 preflight() {
   local missing=() tool
-  for tool in docker jq flock sha256sum timeout; do
+  for tool in docker jq flock sha256sum timeout systemctl; do
     command -v "${tool}" > /dev/null || missing+=("${tool}")
   done
   ((${#missing[@]} == 0)) || abort 13 "faltan programas en el servidor: ${missing[*]}"
+  # Parado a propósito: `dk info` lo arrancaría por docker.socket, y con él a todos los demás servicios del servidor
+  docker_is_running || abort 13 "Docker está parado (docker.service no está activo): no se arranca desde aquí"
   dk info > /dev/null 2>&1 || abort 13 "Docker no responde"
   dk compose version > /dev/null 2>&1 || abort 13 "falta el plugin Docker Compose"
   [[ -f ${env_dir}/compose.yml && -f ${env_dir}/opswatch.env ]] || abort 13 "${env_dir} no tiene compose.yml y opswatch.env (¿se ejecutó install.sh?)"
@@ -394,9 +402,30 @@ ensure_database_running() {
     --wait-timeout "${wait_timeout}" postgres || detail "no se pudo levantar PostgreSQL antes de la copia previa"
 }
 
-# Borra las imágenes de OpsWatch que no son la actual ni la anterior de ningún entorno. Solo las del repositorio de la aplicación,
-# una a una y sin -f: Docker se niega con una que tenga un contenedor, y las de otros servicios ni se miran. No es un `prune`
+# Borra las imágenes de OpsWatch que no son la actual ni la anterior de ningún entorno. Solo las del repositorio de la
+# aplicación, una a una y sin -f: Docker se niega con una que tenga un contenedor, y las de otros servicios ni se miran. No
+# es un `prune`. La lista de las que se quedan sale de los ficheros de los dos entornos: si el otro está desplegando (su
+# candado está cogido), su imagen nueva puede estar ya en el servidor sin estar todavía en su image.env, y se borraría. En
+# ese caso no se limpia nada y se anota: la próxima vez se limpia. El candado del otro se toma sin esperar, con un descriptor
+# aparte (el 8 es el del propio entorno), y solo se retiene lo que dura la limpieza
 prune_images() {
+  local other=prod other_dir
+  [[ ${ENVIRONMENT} == staging ]] || other=staging
+  other_dir=${BACKUP_ROOT}/${other}
+  if [[ -d ${other_dir} ]]; then
+    if ! { exec 7> "${other_dir}/.deploy.lock"; } 2> /dev/null || ! flock -n 7; then
+      exec 7>&-
+      detail "no se limpian imágenes: ${other} tiene un despliegue o una restauración en curso," \
+        "y su imagen nueva podría ser la que se borraría"
+      return 0
+    fi
+  fi
+  prune_images_unlocked
+  exec 7>&-
+  return 0
+}
+
+prune_images_unlocked() {
   local environment file keep=" " ref digest
   for environment in staging prod; do
     for file in image.env previous.env deploying.env; do
@@ -634,6 +663,10 @@ do_rollback() {
 
 do_status() {
   local version="desconocida" previous="ninguna" current digest_now
+  docker_is_running || {
+    say "Error: Docker está parado"
+    exit 13
+  }
   dk info > /dev/null 2>&1 || {
     say "Error: Docker no responde"
     exit 13

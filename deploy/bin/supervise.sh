@@ -153,18 +153,20 @@ stop_project() {
 # los dos entornos (una sola llamada de cada). Igual huella que la de una comprobación buena, igual resultado
 fingerprint() {
   {
-    iptables -w -S
+    iptables -w 10 -S
     dk network inspect -f '{{.Name}} {{.Id}} {{index .Options "com.docker.network.bridge.name"}}' \
       opswatch-prod-edge opswatch-prod-data opswatch-staging-edge opswatch-staging-data 2> /dev/null || true
   } | sha256sum | cut -d' ' -f1
 }
 
-# 0 si el firewall está bien (aplicándolo si hace falta). Con el resultado en FIREWALL_NOTE
+# 0 si el firewall está bien (aplicándolo si hace falta). Con el resultado en FIREWALL_NOTE. La huella se calcula justo antes
+# del `check` bueno y otra vez justo después, y solo se guarda si coinciden: si Docker o una persona cambió las reglas entre
+# medias, lo comprobado no vale para la huella nueva, y la próxima vuelta lo vuelve a recorrer entero
 FIREWALL_NOTE=""
 firewall_ok() {
-  local current
-  current=$(fingerprint 2> /dev/null) || current=""
-  if [[ -n ${current} && -f ${fingerprint_file} && $(< "${fingerprint_file}") == "${current}" ]]; then
+  local before after
+  before=$(fingerprint 2> /dev/null) || before=""
+  if [[ -n ${before} && -f ${fingerprint_file} && $(< "${fingerprint_file}") == "${before}" ]]; then
     return 0
   fi
   if "${firewall_script}" check > /dev/null 2>&1; then
@@ -172,12 +174,13 @@ firewall_ok() {
   else
     FIREWALL_NOTE="aplicado de nuevo"
     "${firewall_script}" apply > /dev/null 2>&1 || true
+    # Las reglas de ahora son las que se comprueban: su huella es la de «antes» del `check` bueno
+    before=$(fingerprint 2> /dev/null) || before=""
     "${firewall_script}" check > /dev/null 2>&1 || return 1
   fi
-  # La huella de después de aplicar: es la de las reglas buenas
-  current=$(fingerprint 2> /dev/null) || current=""
-  if [[ -n ${current} ]]; then
-    printf '%s\n' "${current}" > "${fingerprint_file}.new" && mv -f "${fingerprint_file}.new" "${fingerprint_file}"
+  after=$(fingerprint 2> /dev/null) || after=""
+  if [[ -n ${before} && ${before} == "${after}" ]]; then
+    printf '%s\n' "${after}" > "${fingerprint_file}.new" && mv -f "${fingerprint_file}.new" "${fingerprint_file}"
   fi
   return 0
 }

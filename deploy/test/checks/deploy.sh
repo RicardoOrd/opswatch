@@ -171,6 +171,10 @@ last_log() {
 check_begin "Preparación: herramientas de copias, imágenes falsas y estado de partida"
 [[ -x ${DEPLOY} ]] && ok "deploy.sh está instalado en la pila de pruebas" || { bad "falta ${DEPLOY}"; finish; }
 [[ -n ${TEST_REGISTRY} ]] && ok "hay registro de pruebas (${TEST_REGISTRY})" || { bad "TEST_REGISTRY no está definido: run.sh up no levantó el registro"; finish; }
+# Otro check (egress.sh reinicia Docker) pudo dejarlo parado: se levanta aquí
+dc_registry up -d --wait --wait-timeout 60 > /dev/null 2>&1
+registry_up() { curl -fsS --max-time 3 "http://${TEST_REGISTRY}/v2/" > /dev/null 2>&1; }
+wait_for 60 registry_up && ok "el registro de pruebas responde" || { bad "el registro de pruebas no responde"; finish; }
 
 # Estado de partida: lo que dejó run.sh. Se guarda para volver a él
 for environment in staging prod; do
@@ -288,10 +292,30 @@ prod_section() {
   [[ ${RC} == 13 ]] && ok "con una imagen que no existe sale con 13" || bad "con una imagen que no existe salió con ${RC}: $(< "${W}/out/prod-noimage.txt")"
   [[ $(snapshot prod) == "${before}" ]] && ok "13 (imagen): nada cambió" || bad "13 (imagen) cambió algo: $(diff <(echo "${before}") <(snapshot prod))"
 
+  check_begin "prod: con PostgreSQL parado, el despliegue lo levanta antes de la copia previa"
+  pg_prod=$(container_of prod postgres)
+  docker stop "${pg_prod}" > /dev/null 2>&1
+  pg_state() { docker inspect -f '{{.State.Running}}' "${pg_prod}" 2> /dev/null; }
+  [[ $(pg_state) == false ]] && ok "PostgreSQL de prod está parado" || bad "PostgreSQL de prod sigue en marcha tras pararlo"
+  # En rojo: sin ensure_database_running, la copia previa no encuentra PostgreSQL y el despliegue sale con 12 sin cambiar
+  # nada
+  sed 's/^    ensure_database_running$/    :/' "${BIN}/deploy.sh" > "${BIN}/deploy-sin-base.sh"
+  if cmp -s "${BIN}/deploy.sh" "${BIN}/deploy-sin-base.sh"; then
+    bad "la copia sin ensure_database_running es igual a deploy.sh: la prueba en rojo no probaría nada"
+  else
+    DEPLOY=${BIN}/deploy-sin-base.sh dep prod-sin-base prod 1.0.1 "${DIGEST[g1]}"
+    [[ ${RC} == 12 && $(pg_state) == false ]] && ok "en rojo: sin levantarla, la copia previa falla (12) y PostgreSQL sigue parado: la prueba de abajo discrimina" \
+      || bad "sin ensure_database_running salió con ${RC} y PostgreSQL en marcha=$(pg_state): la prueba no probaría nada ($(< "${W}/out/prod-sin-base.txt"))"
+    rm -f "${BIN}/deploy-sin-base.sh"
+  fi
+
   check_begin "prod: despliegue con copia previa buena"
   copies_before=$(predeploy_copies prod)
   dep prod-good prod 1.0.1 "${DIGEST[g1]}"
   [[ ${RC} == 0 ]] && ok "la versión buena se despliega en prod (0)" || bad "el despliegue bueno en prod salió con ${RC}: $(< "${W}/out/prod-good.txt")"
+  grep -q 'PostgreSQL de prod parado: se levanta antes de la copia previa' "$(last_log prod)" \
+    && ok "con PostgreSQL parado, el detalle dice que lo levantó antes de la copia" \
+    || bad "el detalle no dice que levantó PostgreSQL"
   new_copy=$(comm -13 <(echo "${copies_before}") <(predeploy_copies prod) | tail -n 1)
   [[ -n ${new_copy} ]] && ok "hay una copia predeploy nueva (${new_copy%.dump.age})" || bad "no hay una copia predeploy nueva"
   [[ $(app_version prod) == 1.0.1 && $(via_caddy prod /) == "fake-app 1.0.1" ]] && ok "prod responde la 1.0.1 a través de Caddy" || bad "prod no responde la 1.0.1: $(via_caddy prod / | head -c 100)"

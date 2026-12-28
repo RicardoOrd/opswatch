@@ -28,6 +28,10 @@ After=network-pre.target ufw.service netfilter-persistent.service nftables.servi
 [Service]
 Type=oneshot
 ExecStart=/opt/opswatch/bin/egress-firewall.sh apply
+# Va antes de Docker y systemd espera a que termine: una ejecución colgada (el candado de xtables, iptables que no responde)
+# retendría el arranque de Docker, y con él el de los demás servicios. El script espera 20 s por su candado y 10 s por el de
+# xtables en cada llamada; pasados 45 s, systemd la da por fallida y Docker arranca igual
+TimeoutStartSec=45
 
 [Install]
 # Solo `Wants`: arrastrada por Docker, y si falla, Docker arranca

@@ -29,13 +29,21 @@
 		-Server
 	}
 
-	# Registro de accesos, sin nada que sirva para entrar o actuar. Caddy ya oculta Authorization, Cookie y Set-Cookie.
-	# Aquí se quitan la clave de staging (cabecera y parámetro `key` de /__access) y el parámetro `token`: la baja de un
-	# clic (RFC 8058) lleva el suyo en la URL, y quien lo leyera del registro podría dar de baja a esa persona
+	# Registro de accesos, sin nada que sirva para entrar o actuar. Por defecto Caddy oculta Authorization, Cookie y Set-Cookie,
+	# pero la opción global `log_credentials` del servidor (que es de todos) los pone en el registro: se quitan aquí, para que
+	# valga con cualquier opción. Con ellos se va la clave de staging, que viaja en la cookie `opswatch_staging` y en el
+	# Set-Cookie de /__access. Además se quitan la clave de staging en su cabecera y como parámetro `key` de /__access, y el
+	# parámetro `token`: la baja de un clic (RFC 8058) lleva el suyo en la URL, y quien lo leyera del registro podría dar de
+	# baja a esa persona. Esto vale para el registro de accesos. Si la aplicación no responde, Caddy apunta el error con la
+	# petición entera en el registro general del servidor, que este fichero no puede filtrar. `handle_errors` lo evitaría,
+	# pero callaría también los errores de los demás sitios: no se pone (riesgo aceptado, docs/security/threat-model.md, §7)
 	log {
 		format filter {
 			wrap json
+			request>headers>Authorization delete
+			request>headers>Cookie delete
 			request>headers>X-Staging-Key delete
+			resp_headers>Set-Cookie delete
 			request>uri query {
 				delete key
 				delete token

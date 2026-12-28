@@ -142,7 +142,23 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
 - **Desvío:** la publicación va en un job aparte, `publish`, y no dentro de `image`. Así el job que corre el código de un PR no tiene permiso de escritura en el registro. `image` sigue siendo el check obligatorio y corre siempre: GitHub da por bueno un check obligatorio que se salta.
 - **Decisiones:** se publican los mismos bytes que escaneó Trivy (`publish-image.sh` los sube tal cual), y `resolve.sh` rechaza una imagen que no tenga las dos arquitecturas.
 - **Para la F1b:** la caché de la imagen se lee con `scope=image-amd64` e `image-arm64`, y `publish-image.sh` toma la imagen del registro de `deploy/test/registry/compose.yml`: no moverlo.
+- **Mergeada** en el PR #202 (`b087280`). `main` publicó el índice con `linux/amd64` y `linux/arm64`, comprobado en el registro.
 - **Sin probar:** los SBOM de `release.yml`, hasta el primer tag.
+
+### F1b · Servidor compartido (OW-063, #201; 2026-12-28)
+
+- **Rama** `feat/ow-063-servidor-compartido`, PR #203.
+- **Desvíos:**
+  - El sitio de Caddy pone el `X-Forwarded-For` con una sola IP, la del cliente según el servidor. El plan decía que Caddy ponía el suyo, pero con un `trusted_proxies` global de otro servicio habría conservado la cadena del cliente.
+  - La unidad del firewall no lleva `RemainAfterExit` ni `PartOf`: es el `Wants` de Docker el que la repite en cada arranque.
+  - `caddy-site.sh` comprueba también el choque de dominios. Caddy da por válidos `https://dominio` y `dominio` a la vez, y uno taparía al otro.
+  - `deploy-check` va en dos partes por arquitectura, para no acercarse al límite de tiempo.
+- **Decisiones:**
+  - Docker parado a propósito se queda parado: ni las copias, ni la restauración, ni el despliegue lo arrancan.
+  - Una lectura de iptables que falla no es una regla que falta: se repite, y si sigue sin poder leerse, el firewall no se da por bueno.
+  - Con la aplicación caída, la clave de staging y el token de la baja quedan en el registro general de Caddy. Se acepta: taparlo callaría los errores de los demás sitios (threat model, §7).
+- **Revisión independiente:** una pasada, sin bloqueantes. Los tres hallazgos importantes (un Caddyfile a medias con el disco lleno, un firewall colgado que retiene a Docker y una copia diaria que arranca Docker) están corregidos y tienen su prueba en rojo.
+- **Para la F2:** todo lo del servidor real está sin probar: el Caddy y el firewall con los demás servicios, un reinicio del servidor, Let's Encrypt y R2. Recargar Caddy y aplicar el firewall piden el visto bueno de Ricardo en el momento.
 
 ## Pendiente de decidir
 

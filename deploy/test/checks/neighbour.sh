@@ -5,9 +5,11 @@
 # en /usr/local/bin. Tiene que seguir igual durante:
 #   - el instalador y las herramientas: install.sh no poda /opt/opswatch/tools, install-tools.sh instala ahí y se niega a escribir
 #     en /usr/local/bin (también si se le pasa a mano), y lo que hay en /usr/local/bin no cambia;
-#   - un Caddy con un sitio nuevo no válido, o que choca con otro, o cuyo Caddyfile ya no valida: caddy-site.sh no cambia nada en
-#     /etc/caddy, no recarga, y el vecino responde. Una recarga que falla deja los ficheros como estaban y recarga otra vez. `remove`
-#     deja /etc/caddy como antes de instalar. Sin una clave de staging válida no instala (falta, vacía, ilegible para caddy);
+#   - un Caddy con un sitio nuevo no válido, o que choca con otro (con y sin https://), o cuyo Caddyfile ya no valida:
+#     caddy-site.sh no cambia nada en /etc/caddy, no recarga, y el vecino responde (un comodín `*.dominio` no es un choque).
+#     Una recarga que falla deja los ficheros como estaban y recarga otra vez; un disco lleno tampoco deja nada a medias.
+#     `remove` deja /etc/caddy como antes de instalar. Sin una clave de staging válida no instala (falta, vacía, ilegible
+#     para caddy);
 #   - un firewall roto y Docker reiniciado: con la unidad como requisito de Docker (en rojo) Docker no arranca y caen todos; con la de
 #     verdad (Wants) Docker arranca igual, el vecino vuelve, y OpsWatch no corre;
 #   - un `stop` de OpsWatch (solo para a OpsWatch);
@@ -58,6 +60,7 @@ cleanup() {
   ensure_stack
   dc_mailpit up -d --wait --wait-timeout 60 > /dev/null 2>&1
   dc_registry up -d --wait --wait-timeout 60 > /dev/null 2>&1
+  mountpoint -q "${W}/small" 2> /dev/null && umount "${W}/small"
   rm -rf "${W}"
   true
 }
@@ -224,7 +227,7 @@ site() {
   local name=$1 dir=$2 action=$3
   shift 3
   RC=0
-  env PATH="${W}/shim:${PATH}" OPSWATCH_CADDY_DIR="${dir}" OPSWATCH_BACKUPS="${W}/bk-${name}" OPSWATCH_RUN="${W}" \
+  env OPSWATCH_SYSTEMCTL="${W}/shim/systemctl" OPSWATCH_CADDY_DIR="${dir}" OPSWATCH_BACKUPS="${W}/bk-${name}" OPSWATCH_RUN="${W}" \
     OPSWATCH_PROD_DOMAIN="${PROD_HOST}" OPSWATCH_STAGING_DOMAIN="${STAGING_HOST}" "$@" \
     bash "${SITE_SCRIPT:-${SITE}}" "${action}" > "${W}/out/site-${name}.txt" 2>&1 || RC=$?
 }
@@ -329,21 +332,61 @@ else
 fi
 rm -f "${BIN}/caddy-site-sin-enlace.sh"
 
-# Un sitio que choca con otro del servidor: el dominio de OpsWatch ya lo sirve otro sitio
-dir=$(new_dir c3 "${BASE_CADDYFILE}
+# Un sitio que choca con otro del servidor: el dominio de OpsWatch ya lo sirve otro sitio. Caddy valida las dos formas
+# (compara las claves como texto), y por eso las mira `caddy adapt`: con `https://`, sin esquema (el de staging, para cubrir
+# los dos dominios)
+for case_ in "https|https://${PROD_HOST}|${PROD_HOST}" "plano|${STAGING_HOST}|${STAGING_HOST}"; do
+  IFS='|' read -r name address domain <<< "${case_}"
+  dir=$(new_dir "clash-${name}" "${BASE_CADDYFILE}
+${address} {
+	respond \"de otro\" 200
+}
+")
+  snap=$(tree_of "${dir}")
+  site "clash-${name}" "${dir}" install
+  [[ ${RC} -eq 1 && $(tree_of "${dir}") == "${snap}" ]] \
+    && ok "un sitio ${address} que choca con otro del servidor: install sale con 1 y no cambia nada" \
+    || bad "con un sitio ${address} que choca: ${RC}: $(< "${W}/out/site-clash-${name}.txt")"
+  [[ $(< "${W}/out/site-clash-${name}.txt") == *"el dominio ${domain} ya lo sirve otro sitio"* ]] \
+    && ok "y dice qué dominio es" \
+    || bad "no dice qué dominio choca: $(< "${W}/out/site-clash-${name}.txt")"
+  site "clash-${name}-check" "${dir}" check
+  [[ ${RC} -eq 1 ]] && ok "check también lo rechaza" || bad "check con un sitio ${address} que choca salió con ${RC}"
+done
+# Un comodín y un sitio sin host (solo el puerto) no son un choque
+dir=$(new_dir clash-wild "${BASE_CADDYFILE}
+*.${PROD_HOST#*.} {
+	respond \"comodin\" 200
+}
+:8089 {
+	respond \"sin host\" 200
+}
+")
+site clash-wild "${dir}" install
+[[ ${RC} -eq 0 && -f ${dir}/opswatch.caddy ]] \
+  && ok "un comodín (*.dominio) y un sitio sin host no son un choque: se instala" \
+  || bad "con un comodín y un sitio sin host: ${RC}: $(< "${W}/out/site-clash-wild.txt")"
+# En rojo: sin la comprobación, el sitio que choca se instala
+sed '/^  check_domain_clash "\${baseline}"$/d' "${SITE}" > "${BIN}/caddy-site-sin-choque.sh"
+if cmp -s "${SITE}" "${BIN}/caddy-site-sin-choque.sh"; then
+  bad "la copia sin la comprobación de choques es igual al script"
+else
+  dir_red=$(new_dir clash-red "${BASE_CADDYFILE}
 https://${PROD_HOST} {
 	respond \"de otro\" 200
 }
 ")
-snap=$(tree_of "${dir}")
-site clash "${dir}" install
-[[ ${RC} -eq 1 && $(tree_of "${dir}") == "${snap}" ]] && ok "un sitio que choca con otro del servidor: sale con 1 y no cambia nada" || bad "con un sitio que choca: ${RC}: $(< "${W}/out/site-clash.txt")"
-[[ $(< "${W}/out/site-clash.txt") == *"no valida con los sitios de OpsWatch"* ]] && ok "y dice que es la validación con los sitios de OpsWatch la que falla" || bad "no dice por qué: $(< "${W}/out/site-clash.txt")"
+  SITE_SCRIPT=${BIN}/caddy-site-sin-choque.sh site red-clash "${dir_red}" install
+  [[ -f ${dir_red}/opswatch.caddy ]] \
+    && ok "sin la comprobación, el sitio que choca se instala (Caddy lo valida): la prueba de arriba discrimina" \
+    || bad "sin la comprobación tampoco se instaló: la prueba no probaría nada ($(< "${W}/out/site-red-clash.txt"))"
+fi
+rm -f "${BIN}/caddy-site-sin-choque.sh"
 
 # Un Caddyfile que ya no valida por sí solo: el fallo no es de OpsWatch, y se dice
 dir=$(new_dir c4 "${BASE_CADDYFILE}
 sitio-ajeno.example {
-	reverse_proxy {{
+	directiva_que_no_existe
 }
 ")
 snap=$(tree_of "${dir}")
@@ -361,7 +404,7 @@ site reloadfail "${dir}" install
 [[ $(tree_of "${dir}") == "${snap}" ]] && ok "los ficheros quedan como estaban (sin opswatch.caddy ni import)" || bad "los ficheros no se restauraron: $(diff <(echo "${snap}") <(tree_of "${dir}"))"
 [[ $(($(reloads) - reloads_before)) -eq 2 ]] && ok "y recarga otra vez, ya con lo anterior (dos recargas)" || bad "recargas: $(($(reloads) - reloads_before))"
 # En rojo: sin volver a lo anterior, los ficheros se quedan con el sitio que no cargó
-sed 's/^  restore_backup$/  :/' "${SITE}" > "${BIN}/caddy-site-sin-volver.sh"
+sed 's/^  restore_backup || true$/  :/' "${SITE}" > "${BIN}/caddy-site-sin-volver.sh"
 if cmp -s "${SITE}" "${BIN}/caddy-site-sin-volver.sh"; then
   bad "la copia sin rollback es igual al script"
 else
@@ -371,6 +414,55 @@ else
   [[ -f ${dir_red}/opswatch.caddy ]] && ok "sin volver a lo anterior, el sitio que no cargó se queda en /etc/caddy: la prueba de arriba discrimina" || bad "sin rollback tampoco quedó: la prueba no probaría nada"
 fi
 rm -f "${BIN}/caddy-site-sin-volver.sh" "${W}/fail-next-reload"
+
+# Un Caddyfile 0640 de root:caddy: Caddy lo lee por el grupo. La copia de la validación conserva el dueño, el grupo y el modo
+dir=$(new_dir c9)
+chown root:caddy "${dir}/Caddyfile"
+chmod 0640 "${dir}/Caddyfile"
+site perm "${dir}" check
+[[ ${RC} -eq 0 ]] \
+  && ok "un Caddyfile 0640 de root:caddy valida (la copia conserva el grupo)" \
+  || bad "con un Caddyfile 0640 de root:caddy: ${RC}: $(< "${W}/out/site-perm.txt")"
+# En rojo: con `install -m`, la copia queda de root:root, que Caddy no puede leer
+sed 's|^  cat "\${main}" > "\(.*\)"$|  install -m "$(stat -c %a "${caddyfile}")" "${main}" "\1"|' "${SITE}" > "${BIN}/caddy-site-sin-dueno.sh"
+if cmp -s "${SITE}" "${BIN}/caddy-site-sin-dueno.sh"; then
+  bad "la copia que no conserva el dueño es igual al script"
+else
+  SITE_SCRIPT=${BIN}/caddy-site-sin-dueno.sh site red-perm "${dir}" check
+  [[ ${RC} -ne 0 ]] \
+    && ok "sin conservar el dueño, el mismo Caddyfile 0640 no valida: la prueba de arriba discrimina" \
+    || bad "sin conservar el dueño también valida: la prueba no probaría nada"
+fi
+rm -f "${BIN}/caddy-site-sin-dueno.sh"
+
+# Un disco lleno: un sistema de ficheros de dos páginas, con el Caddyfile en una y sin sitio para opswatch.caddy (5 KB). Sin
+# la guarda de put_file, `cat` falla, el `mv` pone el fichero truncado y el script dice que todo fue bien
+mkdir -p "${W}/small"
+if mount -t tmpfs -o size=8k,mode=0755 tmpfs "${W}/small"; then
+  printf '%s' "${BASE_CADDYFILE}" > "${W}/small/Caddyfile"
+  chmod 0644 "${W}/small/Caddyfile"
+  snap=$(tree_of "${W}/small")
+  site full "${W}/small" install
+  [[ ${RC} -eq 1 && $(tree_of "${W}/small") == "${snap}" ]] \
+    && ok "con el disco lleno, install sale con 1 y deja el directorio como estaba (ni fichero truncado ni temporales)" \
+    || bad "con el disco lleno: ${RC}: $(< "${W}/out/site-full.txt") $(ls -la "${W}/small")"
+  [[ $(< "${W}/out/site-full.txt") == *"no se pudo escribir"* ]] \
+    && ok "y dice que no pudo escribir" \
+    || bad "no dice por qué: $(< "${W}/out/site-full.txt")"
+  sed 's/^  if ! { cat "\${from}" > "\${tmp}" .*$/  if ! { cat "${from}" > "${tmp}" || true; }; then/' "${SITE}" > "${BIN}/caddy-site-sin-cmp.sh"
+  if cmp -s "${SITE}" "${BIN}/caddy-site-sin-cmp.sh"; then
+    bad "la copia sin la guarda de escritura es igual al script"
+  else
+    SITE_SCRIPT=${BIN}/caddy-site-sin-cmp.sh site red-full "${W}/small" install
+    [[ ${RC} -eq 0 && -f ${W}/small/opswatch.caddy && $(stat -c %s "${W}/small/opswatch.caddy") -le 4096 ]] \
+      && ok "sin la guarda, se instala un opswatch.caddy truncado ($(stat -c %s "${W}/small/opswatch.caddy") bytes) y sale con 0: la prueba de arriba discrimina" \
+      || bad "sin la guarda no quedó un fichero truncado: ${RC}: $(< "${W}/out/site-red-full.txt")"
+  fi
+  rm -f "${BIN}/caddy-site-sin-cmp.sh"
+  umount "${W}/small"
+else
+  bad "no se pudo montar un tmpfs pequeño para la prueba del disco lleno"
+fi
 
 # Sin una clave de staging válida no instala
 dir=$(new_dir c6)
@@ -459,7 +551,10 @@ neighbour_container_ok && bad "el vecino sigue respondiendo con Docker parado" |
 systemctl disable --runtime "${UNIT}" > /dev/null 2>&1
 rm -f "${RUN_UNITS}/docker.service.requires/${UNIT}" "${RUN_UNITS}/${UNIT}"
 install -m 0644 -o 0 -g 0 "${ROOT}/deploy/systemd/${UNIT}" "${UNIT_FILE}"
-[[ $(< "${UNIT_FILE}") == *"WantedBy=docker.service"* && $(< "${UNIT_FILE}") != *RequiredBy* ]] && ok "la unidad de deploy/systemd es de las de Wants (WantedBy, sin RequiredBy)" || bad "la unidad de deploy/systemd no es de Wants"
+# Solo las directivas: los comentarios de la unidad nombran las que no lleva
+grep -qx 'WantedBy=docker.service' "${UNIT_FILE}" && ! grep -qE '^(RequiredBy|Requires|PartOf)=' "${UNIT_FILE}" \
+  && ok "la unidad de deploy/systemd es de las de Wants (WantedBy, sin RequiredBy, Requires ni PartOf)" \
+  || bad "la unidad de deploy/systemd no es de Wants: $(grep -E '^(WantedBy|RequiredBy|Requires|PartOf)=' "${UNIT_FILE}" | tr '\n' ' ')"
 systemctl daemon-reload
 systemctl enable --runtime "${UNIT_FILE}" > /dev/null 2>&1 && ok "se activa con enable de un fichero de <prefijo>/systemd, como en el runbook" || bad "enable falló"
 [[ -L ${RUN_UNITS}/docker.service.wants/${UNIT} && ! -e ${RUN_UNITS}/docker.service.requires/${UNIT} ]] && ok "el enlace queda en docker.service.wants/, no en requires/" || bad "enlaces: $(ls -la "${RUN_UNITS}"/docker.service.* 2>&1 | head -5)"
@@ -478,6 +573,26 @@ else
 fi
 "${FIREWALL}" check > /dev/null 2>&1 && bad "las reglas están puestas con la unidad rota" || ok "las reglas no están (la unidad no las puso)"
 [[ $(usr_local_bin) == "${usr_before}" ]] && ok "/usr/local/bin igual" || bad "/usr/local/bin cambió"
+
+# La unidad colgada, no rota: con su límite (45 s en la de verdad, 5 s aquí) Docker arranca igual y el vecino vuelve
+[[ $(systemctl show -p TimeoutStartUSec --value "${UNIT}") == 45s ]] \
+  && ok "la unidad de verdad tiene TimeoutStartSec=45" \
+  || bad "TimeoutStartUSec es $(systemctl show -p TimeoutStartUSec --value "${UNIT}")"
+printf '[Service]\nExecStart=\nExecStart=/bin/sleep infinity\nTimeoutStartSec=5\n' > "${RUN_UNITS}/${UNIT}.d/fail.conf"
+systemctl daemon-reload
+hang_start=${SECONDS}
+timeout 90 systemctl restart docker > /dev/null 2>&1 \
+  && ok "con la unidad colgada, systemctl restart docker termina ($((SECONDS - hang_start)) s)" \
+  || bad "con la unidad colgada, systemctl restart docker no terminó o falló"
+wait_for 120 docker_up && ok "Docker responde con la unidad colgada" || bad "Docker no responde con la unidad colgada"
+wait_for 60 neighbour_container_ok \
+  && ok "el vecino vuelve (unless-stopped) y responde" \
+  || bad "el vecino no volvió con la unidad colgada"
+systemctl is-failed --quiet "${UNIT}" \
+  && ok "la unidad quedó en fallo por el tiempo (se ve en systemctl --failed)" \
+  || bad "la unidad no figura en fallo"
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > "${RUN_UNITS}/${UNIT}.d/fail.conf"
+systemctl daemon-reload
 
 # Y el firewall que el vigilante no puede aplicar: OpsWatch para, el vecino sigue
 iptables -w -I FORWARD 1 "${FOREIGN[@]}"

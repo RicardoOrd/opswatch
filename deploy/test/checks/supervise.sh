@@ -35,6 +35,7 @@ mkdir -p "${W}/out" "${W}/shim"
 holder_pid=""
 image_env_moved=0
 FOREIGN=(-p tcp --dport 65010 -j ACCEPT)
+CHANGING=(-p tcp --dport 65012 -j ACCEPT)
 RUN_UNITS=/run/systemd/system
 UNIT_DROPIN=${RUN_UNITS}/opswatch-supervise@.service.d
 units_on=0
@@ -55,7 +56,8 @@ cleanup() {
   ENS_ENV=()
   [[ -z ${holder_pid} ]] || kill "${holder_pid}" 2> /dev/null
   iptables -w -D FORWARD "${FOREIGN[@]}" 2> /dev/null
-  rm -f "${MARKER}" "${BIN}"/supervise-sin-*.sh
+  while iptables -w 10 -D INPUT "${CHANGING[@]}" 2> /dev/null; do :; done
+  rm -f "${MARKER}" "${BIN}"/supervise-sin-*.sh "${BIN}"/deploy-sin-*.sh
   if ((image_env_moved)); then
     mv -f "${PREFIX}/${UNDER}/image.env.guardada" "${PREFIX}/${UNDER}/image.env"
   fi
@@ -161,6 +163,42 @@ iptables_calls=$(wc -l < "${W}/calls-iptables.log")
 ((iptables_calls > 20)) && ok "sin la huella, ${iptables_calls} llamadas a iptables: el contador de arriba discrimina" || bad "sin la huella solo ${iptables_calls} llamadas a iptables: la comprobación de arriba no probaría nada"
 ENS_ENV=()
 
+# La huella solo se guarda si las reglas no cambiaron mientras se comprobaba: un firewall de pega que, tras un `check` bueno,
+# añade una regla ajena al final de INPUT (no rompe `check`, pero cambia la huella)
+check_begin "La huella no se guarda si las reglas cambian durante la comprobación"
+cat > "${W}/firewall-cambia.sh" << EOF
+#!/usr/bin/env bash
+${FIREWALL} "\$@"
+rc=\$?
+[[ \$1 != check ]] || iptables -w 10 -A INPUT ${CHANGING[*]}
+exit \${rc}
+EOF
+chmod 0755 "${W}/firewall-cambia.sh"
+rm -f "${FP}"
+ENS_ENV=(OPSWATCH_FIREWALL_SCRIPT="${W}/firewall-cambia.sh")
+ens fp-cambia "${UNDER}"
+ENS_ENV=()
+[[ ${ENS_RC} -eq 0 && ! -e ${FP} ]] \
+  && ok "las reglas cambiaron entre la huella de antes y la de después: ensure sale con 0 y no guarda la huella" \
+  || bad "con las reglas cambiando: ${ENS_RC}, huella $(ls "${FP}" 2>&1): $(< "${W}/out/fp-cambia.txt")"
+while iptables -w 10 -D INPUT "${CHANGING[@]}" 2> /dev/null; do :; done
+ens fp-estable "${UNDER}"
+[[ ${ENS_RC} -eq 0 && -s ${FP} ]] \
+  && ok "sin cambios durante la comprobación, la huella sí se guarda" \
+  || bad "sin cambios no se guardó la huella: ${ENS_RC}"
+# En rojo: sin la comparación, se guarda una huella que ya no describe las reglas
+if mutate huella 's/^  if \[\[ -n \${before} && \${before} == "\${after}" \]\]; then$/  if true; then/'; then
+  rm -f "${FP}"
+  ENS_ENV=(OPSWATCH_FIREWALL_SCRIPT="${W}/firewall-cambia.sh")
+  ens sin-huella "${UNDER}" "${BIN}/supervise-sin-huella.sh"
+  ENS_ENV=()
+  [[ -s ${FP} ]] \
+    && ok "sin la comparación se guarda la huella aunque las reglas cambiaran: la prueba de arriba discrimina" \
+    || bad "sin la comparación tampoco se guardó: la prueba no probaría nada"
+  while iptables -w 10 -D INPUT "${CHANGING[@]}" 2> /dev/null; do :; done
+fi
+rm -f "${BIN}"/supervise-sin-*.sh "${FP}"
+
 # ---------------------------------------------------------------- caídas
 
 check_begin "La aplicación caída se levanta"
@@ -200,7 +238,7 @@ witness_before=$(started_at "${WITNESS}")
 # ---------------------------------------------------------------- parado a propósito
 
 check_begin "Parado a propósito: la marca"
-sup stop "stop-1" "${UNDER}"
+sup stop-1 stop "${UNDER}"
 [[ ${ENS_RC} -eq 0 ]] && ok "stop sale con 0" || bad "stop: ${ENS_RC}: $(< "${W}/out/stop-1.txt")"
 [[ -e ${MARKER} ]] && ok "queda la marca ${MARKER#"${ETC}"/}" || bad "no se escribió la marca"
 none_running "${UNDER}" && ok "los contenedores de ${UNDER} están parados" || bad "stop dejó contenedores en marcha"
@@ -349,6 +387,56 @@ docker_stopped && ok "tras start, Docker sigue parado" || bad "start arrancó Do
 bash "${BIN}/disk-check.sh" > "${W}/out/disk-docker-parado.txt" 2>&1
 [[ $(< "${W}/out/disk-docker-parado.txt") == *"Docker está parado"* ]] && ok "la comprobación horaria avisa de que Docker está parado" || bad "disk-check.sh con Docker parado: $(< "${W}/out/disk-docker-parado.txt")"
 docker_stopped && ok "y no lo arranca" || bad "disk-check.sh arrancó Docker"
+# Los scripts de copias, de restauración y de despliegue: con Docker parado ni siquiera lo arrancan (la copia diaria lo haría
+# sola a las 03:15). Con programas de pega (age, rclone) y una configuración mínima para llegar a la comprobación
+mkdir -p "${W}/stubs" "${W}/etc-parado"
+for tool in age age-keygen rclone; do
+  printf '#!/bin/sh\nexit 0\n' > "${W}/stubs/${tool}"
+  chmod 0755 "${W}/stubs/${tool}"
+done
+printf 'BACKUP_REMOTE="bkt:/nada"\nBACKUP_AGE_RECIPIENTS="age1%s age1%s"\n' "$(printf 'q%.0s' {1..58})" "$(printf 'p%.0s' {1..58})" > "${W}/etc-parado/backup.env"
+chown 0:0 "${W}/etc-parado/backup.env"
+chmod 0400 "${W}/etc-parado/backup.env"
+stopped_script() {
+  local name=$1
+  shift
+  RC=0
+  env PATH="${W}/stubs:${PATH}" OPSWATCH_ETC="${W}/etc-parado" "$@" > "${W}/out/${name}.txt" 2>&1 || RC=$?
+}
+for script_ in "backup.sh staging daily" "restore.sh staging latest --yes" "restore-check.sh staging"; do
+  # shellcheck disable=SC2086 # El nombre y sus argumentos
+  set -- ${script_}
+  stopped_script "parado-$1" bash "${BIN}/$1" "${@:2}"
+  [[ ${RC} -ne 0 && $(< "${W}/out/parado-$1.txt") == *"Docker está parado"* ]] \
+    && ok "$1 con Docker parado: falla y lo dice" \
+    || bad "$1 con Docker parado: ${RC}: $(< "${W}/out/parado-$1.txt")"
+  docker_stopped && ok "$1 no arrancó Docker" || bad "$1 arrancó Docker"
+done
+deploy_with_marker deploy-parado deploy 1.0.1 "sha256:$(printf 'a1%.0s' {1..32})" "${HASH}"
+[[ ${RC} -eq 13 && $(< "${W}/out/deploy-parado.txt") == *"Docker está parado"* ]] \
+  && ok "deploy.sh deploy con Docker parado: sale con 13 y lo dice" \
+  || bad "deploy.sh con Docker parado: ${RC}: $(< "${W}/out/deploy-parado.txt")"
+docker_stopped && ok "deploy.sh no arrancó Docker" || bad "deploy.sh arrancó Docker"
+deploy_with_marker status-parado status
+[[ ${RC} -eq 13 && $(< "${W}/out/status-parado.txt") == *"Docker está parado"* ]] \
+  && ok "deploy.sh status con Docker parado: sale con 13 y lo dice" \
+  || bad "deploy.sh status con Docker parado: ${RC}: $(< "${W}/out/status-parado.txt")"
+docker_stopped && ok "deploy.sh status no arrancó Docker" || bad "deploy.sh status arrancó Docker"
+# En rojo (deploy.sh status, que llega a Docker sin más configuración): sin la comprobación, la primera consulta arranca
+# Docker
+sed 's/^  systemctl is-active --quiet docker.service$/  return 0/' "${BIN}/deploy.sh" > "${BIN}/deploy-sin-docker-parado.sh"
+if cmp -s "${BIN}/deploy.sh" "${BIN}/deploy-sin-docker-parado.sh"; then
+  bad "la copia de deploy.sh sin la comprobación es igual al original"
+else
+  RC=0
+  env -u OPSWATCH_IMAGE OPSWATCH_LOGS="${W}/logs" OPSWATCH_EXTRA_COMPOSE_FILE="${TESTDIR}/compose.test.yml" OPSWATCH_EXTRA_ENV_FILE="${STATE}/${UNDER}.test.env" \
+    bash "${BIN}/deploy-sin-docker-parado.sh" "${UNDER}" status > "${W}/out/sin-deploy-parado.txt" 2>&1 || RC=$?
+  systemctl is-active --quiet docker.service && ok "sin la comprobación, deploy.sh status arranca Docker por docker.socket: la prueba de arriba discrimina" \
+    || bad "sin la comprobación Docker sigue parado: la prueba no probaría nada ($(< "${W}/out/sin-deploy-parado.txt"))"
+  systemctl stop docker.service > /dev/null 2>&1
+  docker_stopped && ok "Docker parado otra vez para lo que sigue" || bad "docker.service no se paró"
+fi
+rm -f "${BIN}"/deploy-sin-*.sh
 # En rojo: sin la comprobación, la primera consulta arranca Docker por el socket, para todos los servicios del servidor
 if mutate docker-parado 's/^  systemctl is-active --quiet docker.service$/  true/'; then
   ENS_ENV=(OPSWATCH_SUPERVISE_UP_TIMEOUT=2)

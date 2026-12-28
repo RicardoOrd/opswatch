@@ -264,6 +264,14 @@ require_tools() {
   fi
 }
 
+# Docker en marcha, sin arrancarlo. Con Docker parado a propósito (`systemctl stop docker`), `docker.socket` sigue escuchando
+# y la primera orden a Docker lo arrancaría otra vez, y con él a todos los demás servicios del servidor: la copia diaria lo
+# haría sola a las 03:15. Va antes de la primera orden a Docker de cada script
+require_docker_running() {
+  systemctl is-active --quiet docker.service \
+    || die "Docker está parado (docker.service no está activo): no se arranca desde aquí, es de todos los servicios del servidor"
+}
+
 # El entorno (staging o prod) y su proyecto de Compose
 require_environment() {
   [[ ${1-} == staging || ${1-} == prod ]] || return 1

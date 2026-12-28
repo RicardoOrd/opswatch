@@ -85,7 +85,7 @@ fi
 
 # Dos ejecuciones a la vez (la unidad y una persona) se turnan
 exec 9> "${OPSWATCH_FIREWALL_LOCK:-/run/opswatch-egress-firewall.lock}"
-flock -w 60 9 || {
+flock -w 20 9 || {
   echo "Error: otra ejecución de egress-firewall.sh no termina" >&2
   exit 1
 }
@@ -114,14 +114,40 @@ input_rules() {
   done
 }
 
-chain_exists() {
-  iptables -w -n -L "$1" > /dev/null 2>&1
+# <argumentos de iptables>: lo ejecuta (esperando hasta 10 s por el candado de xtables: `-w` a secas esperaría sin límite) y
+# deja su salida en IPT_OUT. Devuelve 0 (hay), 1 (iptables dice que la cadena o la regla no está) o 9 (no se pudo leer: el
+# candado, un recurso ocupado, Docker cambiando las reglas en ese instante…). Un 9 se repite hasta tres veces con una pausa
+# corta. Un «no se pudo leer» nunca se toma por «no está»: en el servidor, un falso negativo haría que el vigilante parara
+# OpsWatch, y sin una lectura fiable `check` tampoco da el firewall por bueno
+IPT_OUT=""
+ipt_read() {
+  local attempt rc
+  for attempt in 1 2 3; do
+    rc=0
+    IPT_OUT=$(iptables -w 10 "$@" 2>&1) || rc=$?
+    ((rc != 0)) || return 0
+    if ((rc == 1)) && grep -Eq 'No chain/target/match by that name|Bad rule' <<< "${IPT_OUT}"; then
+      return 1
+    fi
+    ((attempt == 3)) || sleep 0.3
+  done
+  return 9
 }
 
-# Posiciones (1, 2, …) de las reglas de <padre> que saltan a <cadena> sin condiciones, en orden
+chain_exists() {
+  ipt_read -n -L "$1"
+}
+
+# Las posiciones (1, 2, …) de las reglas de <padre> que saltan a <cadena> sin condiciones, en orden, en JUMP_POSITIONS.
+# Devuelve lo que ipt_read: 0, 1 (no existe <padre>) o 9 (no se pudo leer)
+JUMP_POSITIONS=()
 jump_positions() {
-  iptables -w -S "$1" | awk -v parent="$1" -v target="$2" '
-    $1 == "-A" && $2 == parent { n++; if (NF == 4 && $3 == "-j" && $4 == target) print n }'
+  local rc=0
+  JUMP_POSITIONS=()
+  ipt_read -S "$1" || rc=$?
+  ((rc == 0)) || return "${rc}"
+  mapfile -t JUMP_POSITIONS < <(awk -v parent="$1" -v target="$2" '
+    $1 == "-A" && $2 == parent { n++; if (NF == 4 && $3 == "-j" && $4 == target) print n }' <<< "${IPT_OUT}")
 }
 
 # ---------------------------------------------------------------- apply
@@ -130,23 +156,27 @@ jump_positions() {
 # nuevo antes de quitar los viejos, así que nunca hay un instante sin él
 ensure_first_jump() {
   local parent=$1 chain=$2 positions=() extras=() position i
-  mapfile -t positions < <(jump_positions "${parent}" "${chain}")
+  jump_positions "${parent}" "${chain}" || {
+    echo "Error: no se pudieron leer las reglas de ${parent} con iptables" >&2
+    exit 1
+  }
+  positions=("${JUMP_POSITIONS[@]}")
   if ((${#positions[@]} > 0)) && [[ ${positions[0]} -eq 1 ]]; then
     extras=("${positions[@]:1}")
   else
-    iptables -w -I "${parent}" 1 -j "${chain}"
+    iptables -w 10 -I "${parent}" 1 -j "${chain}"
     for position in "${positions[@]}"; do
       extras+=("$((position + 1))")
     done
   fi
   # De la última a la primera, para que cada borrado no cambie la posición de los siguientes
   for ((i = ${#extras[@]} - 1; i >= 0; i--)); do
-    iptables -w -D "${parent}" "${extras[i]}"
+    iptables -w 10 -D "${parent}" "${extras[i]}"
   done
 }
 
 apply() {
-  chain_exists "${DOCKER_CHAIN}" || iptables -w -N "${DOCKER_CHAIN}"
+  chain_exists "${DOCKER_CHAIN}" || iptables -w 10 -N "${DOCKER_CHAIN}"
   {
     echo "*filter"
     # Declarar una cadena que ya existe la vacía dentro de la misma transacción
@@ -155,7 +185,7 @@ apply() {
     forward_rules | sed "s/^/-A ${FORWARD_CHAIN} /"
     input_rules | sed "s/^/-A ${INPUT_CHAIN} /"
     echo "COMMIT"
-  } | iptables-restore --wait 30 --noflush
+  } | iptables-restore --wait 10 --noflush
   ensure_first_jump "${DOCKER_CHAIN}" "${FORWARD_CHAIN}"
   ensure_first_jump INPUT "${INPUT_CHAIN}"
   echo "Firewall de salida aplicado: ${#BLOCKED[@]} rangos bloqueados en ${#BRIDGES[@]} bridges"
@@ -168,13 +198,17 @@ remove() {
   for pair in "${DOCKER_CHAIN} ${FORWARD_CHAIN}" "INPUT ${INPUT_CHAIN}"; do
     read -r parent chain <<< "${pair}"
     chain_exists "${parent}" || continue
-    mapfile -t positions < <(jump_positions "${parent}" "${chain}")
+    jump_positions "${parent}" "${chain}" || {
+      echo "Error: no se pudieron leer las reglas de ${parent} con iptables" >&2
+      exit 1
+    }
+    positions=("${JUMP_POSITIONS[@]}")
     for ((i = ${#positions[@]} - 1; i >= 0; i--)); do
-      iptables -w -D "${parent}" "${positions[i]}"
+      iptables -w 10 -D "${parent}" "${positions[i]}"
     done
     if chain_exists "${chain}"; then
-      iptables -w -F "${chain}"
-      iptables -w -X "${chain}"
+      iptables -w 10 -F "${chain}"
+      iptables -w 10 -X "${chain}"
     fi
   done
   echo "Firewall de salida quitado"
@@ -183,24 +217,36 @@ remove() {
 # ---------------------------------------------------------------- check
 
 problems=()
+UNRELIABLE="sin una lectura fiable no se da por bueno"
 
-# Las reglas esperadas de <cadena> (las que imprime <generador>) están todas y no hay otras
+# Las reglas esperadas de <cadena> (las que imprime <generador>) están todas y no hay otras. Una lectura que no se pudo hacer
+# es un problema aparte («no se pudo leer»), no «falta»
 check_chain() {
-  local chain=$1 generator=$2 expected=0 present=0 absent=0 first_absent="" rule spec
-  if ! chain_exists "${chain}"; then
+  local chain=$1 generator=$2 expected=0 present=0 absent=0 unreadable=0 first_absent="" rule spec state=0
+  ipt_read -S "${chain}" || state=$?
+  if ((state == 1)); then
     problems+=("falta la cadena ${chain}")
     return
+  elif ((state != 0)); then
+    problems+=("no se pudo leer la cadena ${chain} (iptables no respondió): ${UNRELIABLE}")
+    return
   fi
+  present=$(grep -c '^-A ' <<< "${IPT_OUT}" || true)
   while IFS= read -r rule; do
     expected=$((expected + 1))
     read -ra spec <<< "${rule}"
-    if ! iptables -w -C "${chain}" "${spec[@]}" 2> /dev/null; then
+    state=0
+    ipt_read -C "${chain}" "${spec[@]}" || state=$?
+    if ((state == 1)); then
       absent=$((absent + 1))
       [[ -n ${first_absent} ]] || first_absent=${rule}
+    elif ((state != 0)); then
+      unreadable=$((unreadable + 1))
     fi
   done < <("${generator}")
-  present=$(iptables -w -S "${chain}" | grep -c '^-A ' || true)
-  if ((absent > 0)); then
+  if ((unreadable > 0)); then
+    problems+=("no se pudieron leer ${unreadable} de ${expected} reglas de ${chain} (iptables no respondió): ${UNRELIABLE}")
+  elif ((absent > 0)); then
     problems+=("a ${chain} le faltan ${absent} de ${expected} reglas (la primera: ${first_absent})")
   elif ((present != expected)); then
     problems+=("${chain} tiene ${present} reglas y debería tener ${expected}: sobra alguna")
@@ -209,18 +255,18 @@ check_chain() {
 
 # El salto de <padre> a <cadena> existe, una sola vez y el primero
 check_jump() {
-  local parent=$1 chain=$2 positions=()
-  if ! chain_exists "${parent}"; then
+  local parent=$1 chain=$2 state=0
+  jump_positions "${parent}" "${chain}" || state=$?
+  if ((state == 1)); then
     problems+=("falta la cadena ${parent}")
-    return
-  fi
-  mapfile -t positions < <(jump_positions "${parent}" "${chain}")
-  if ((${#positions[@]} == 0)); then
+  elif ((state != 0)); then
+    problems+=("no se pudo leer la cadena ${parent} (iptables no respondió): ${UNRELIABLE}")
+  elif ((${#JUMP_POSITIONS[@]} == 0)); then
     problems+=("${parent} no salta a ${chain}")
-  elif ((positions[0] != 1)); then
-    problems+=("el salto de ${parent} a ${chain} está en la posición ${positions[0]}, no en la primera: otra regla decide antes")
-  elif ((${#positions[@]} > 1)); then
-    problems+=("${parent} salta ${#positions[@]} veces a ${chain}")
+  elif ((JUMP_POSITIONS[0] != 1)); then
+    problems+=("el salto de ${parent} a ${chain} está en la posición ${JUMP_POSITIONS[0]}, no en la primera: otra regla decide antes")
+  elif ((${#JUMP_POSITIONS[@]} > 1)); then
+    problems+=("${parent} salta ${#JUMP_POSITIONS[@]} veces a ${chain}")
   fi
 }
 
@@ -254,7 +300,7 @@ check_networks() {
 }
 
 check() {
-  local forward_positions=()
+  local state=0
   check_chain "${FORWARD_CHAIN}" forward_rules
   check_chain "${INPUT_CHAIN}" input_rules
   check_jump "${DOCKER_CHAIN}" "${FORWARD_CHAIN}"
@@ -262,11 +308,13 @@ check() {
   # Sin este salto, DOCKER-USER no ve nada: es lo que pasa con el backend nftables de Docker, que no usa iptables. Y tiene
   # que ser la primera regla de FORWARD: un ACCEPT anterior (ufw, firewalld, un script) deja pasar el tráfico sin llegar
   # a nuestras reglas
-  mapfile -t forward_positions < <(jump_positions FORWARD "${DOCKER_CHAIN}")
-  if ((${#forward_positions[@]} == 0)); then
+  jump_positions FORWARD "${DOCKER_CHAIN}" || state=$?
+  if ((state != 0)); then
+    problems+=("no se pudo leer la cadena FORWARD (iptables no respondió): ${UNRELIABLE}")
+  elif ((${#JUMP_POSITIONS[@]} == 0)); then
     problems+=("FORWARD no pasa por ${DOCKER_CHAIN}: Docker no usa el backend de iptables o no ha arrancado, y las reglas de salida no se aplican")
-  elif ((forward_positions[0] != 1)); then
-    problems+=("el salto de FORWARD a ${DOCKER_CHAIN} está en la posición ${forward_positions[0]}: otra regla decide antes y se salta el firewall. Reiniciar Docker lo vuelve a poner el primero; si vuelve a pasar, hay que quitar la regla que se adelanta (iptables -S FORWARD)")
+  elif ((JUMP_POSITIONS[0] != 1)); then
+    problems+=("el salto de FORWARD a ${DOCKER_CHAIN} está en la posición ${JUMP_POSITIONS[0]}: otra regla decide antes y se salta el firewall. Reiniciar Docker lo vuelve a poner el primero; si vuelve a pasar, hay que quitar la regla que se adelanta (iptables -S FORWARD)")
   fi
   check_networks
   if ((${#problems[@]} > 0)); then

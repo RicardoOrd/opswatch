@@ -81,6 +81,9 @@ services:
       - SETGID
       - SETUID
     mem_limit: ${DEPLOY_DB_MEMORY:-256m}
+    # Igual que la memoria: sin swap propio (con el límite solo, el contenedor podría usar otro tanto del swap de todo el
+    # servidor)
+    memswap_limit: ${DEPLOY_DB_MEMORY:-256m}
     # Topes de un servidor compartido (deploy/env/<entorno>.env). max_connections=50 caben de sobra en 128 procesos
     cpus: ${DEPLOY_DB_CPUS:?define DEPLOY_DB_CPUS en opswatch.env}
     pids_limit: 128
@@ -153,6 +156,7 @@ services:
     cap_drop:
       - ALL
     mem_limit: ${DEPLOY_APP_MEMORY:-768m}
+    memswap_limit: ${DEPLOY_APP_MEMORY:-768m}
     cpus: ${DEPLOY_APP_CPUS:?define DEPLOY_APP_CPUS en opswatch.env}
     # Una JVM con Tomcat, Hikari y los planificadores no llega a la mitad: el tope solo frena una bifurcación descontrolada
     pids_limit: 512

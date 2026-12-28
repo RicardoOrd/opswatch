@@ -120,8 +120,10 @@ app_ip_of() {
   docker inspect -f "{{(index .NetworkSettings.Networks \"opswatch-$1-edge\").IPAddress}}" "$(container_of "$1" app)"
 }
 
+# Se lee de la interfaz del bridge en el host (los bridges tienen nombre fijo, deploy/compose.yml): con Docker 28, `docker
+# network inspect` no trae el `Gateway` de una red `internal` (la de datos). Vacía si la interfaz no existe
 gateway_of() {
-  docker network inspect "opswatch-$1-$2" -f '{{(index .IPAM.Config 0).Gateway}}'
+  ip -4 -o addr show dev "ow-$1-$2" 2> /dev/null | awk '{ sub("/.*", "", $4); print $4; exit }'
 }
 
 # Repite un comando hasta que sale bien o se acaba el tiempo: wait_for <segundos> <comando…>. Espera por condición,

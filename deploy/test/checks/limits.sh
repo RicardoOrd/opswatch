@@ -30,7 +30,7 @@ cleanup() {
   for pid in "${bg_pids[@]}"; do
     kill "${pid}" 2> /dev/null
   done
-  rm -f "${BIN}/deploy-sin-limpieza.sh"
+  rm -f "${BIN}"/deploy-sin-*.sh
   if ((restore_needed)); then
     rm -f "${PREFIX}/staging/previous.env" "${PREFIX}/staging/deploying.env" "${PREFIX}/staging"/*.new
     cp -p "${ORIG_IMAGE_ENV}" "${PREFIX}/staging/image.env"
@@ -49,6 +49,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# El registro de pruebas: `egress.sh` reinicia Docker y no lo levantaba, y los despliegues de abajo suben imágenes a él
+dc_registry up -d --wait --wait-timeout 60 > "${W}/out/registry.log" 2>&1
+
 # ---------------------------------------------------------------- los topes
 
 # Lo que el compose de un entorno tiene que decir, sobre su `docker compose config` en JSON: <json> <app cpus> <db cpus> <IP de la app>.
@@ -63,6 +66,8 @@ limits_ok() {
     jq -e --arg s "${service}" '.services[$s].oom_score_adj > 0' <<< "${json}" > /dev/null 2>&1 || { LIMITS_WHY="${service} sin oom_score_adj positivo"; return 1; }
     jq -e --arg s "${service}" '.services[$s].restart == "no"' <<< "${json}" > /dev/null 2>&1 || { LIMITS_WHY="${service} no es restart: \"no\""; return 1; }
     jq -e --arg s "${service}" '.services[$s].mem_limit != null' <<< "${json}" > /dev/null 2>&1 || { LIMITS_WHY="${service} sin límite de memoria"; return 1; }
+    jq -e --arg s "${service}" '.services[$s].memswap_limit != null and .services[$s].memswap_limit == .services[$s].mem_limit' <<< "${json}" > /dev/null 2>&1 \
+      || { LIMITS_WHY="${service} sin memswap_limit igual a la memoria: usaría el swap de todo el servidor"; return 1; }
     jq -e --arg s "${service}" '(.services[$s].ports // []) | length == 0' <<< "${json}" > /dev/null 2>&1 || { LIMITS_WHY="${service} publica puertos"; return 1; }
   done
   jq -e --arg ip "${app_ip}" '.services.app.networks.edge.ipv4_address == $ip' <<< "${json}" > /dev/null 2>&1 || { LIMITS_WHY="la aplicación no tiene la IP fija ${app_ip}"; return 1; }
@@ -103,6 +108,7 @@ red "el pids_limit" 'del(.services.app.pids_limit)'
 red "el oom_score_adj" '.services.postgres.oom_score_adj = 0'
 red "restart: \"no\"" '.services.app.restart = "unless-stopped"'
 red "el tope de memoria" 'del(.services.app.mem_limit)'
+red "memswap_limit igual a la memoria" 'del(.services.postgres.memswap_limit)'
 red "la IP fija" 'del(.services.app.networks.edge.ipv4_address)'
 red "el gateway explícito" 'del(.networks.edge.ipam.config[0].gateway)'
 red "el ningún-puerto-publicado" '.services.app.ports = [{"target": 8080, "published": "8080"}]'
@@ -124,6 +130,10 @@ for environment in prod staging; do
     [[ $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "${container}") == no ]] && ok "${environment}/${service}: restart no" || bad "${environment}/${service}: política de reinicio $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "${container}")"
     memory=$(docker inspect -f '{{.HostConfig.Memory}}' "${container}")
     ((memory > 0)) && ok "${environment}/${service}: memoria limitada a $((memory / 1048576)) MiB" || bad "${environment}/${service}: sin tope de memoria"
+    swap_total=$(docker inspect -f '{{.HostConfig.MemorySwap}}' "${container}")
+    [[ ${swap_total} == "${memory}" ]] \
+      && ok "${environment}/${service}: memoria más swap igual a la memoria: no usa el swap del servidor" \
+      || bad "${environment}/${service}: MemorySwap ${swap_total} y Memory ${memory}"
   done
   [[ $(app_ip_of "${environment}") == "${APP_IP[${environment}]}" ]] && ok "${environment}: la aplicación tiene la IP ${APP_IP[${environment}]}" || bad "${environment}: la aplicación tiene otra IP: $(app_ip_of "${environment}")"
 done
@@ -239,5 +249,69 @@ env -u OPSWATCH_IMAGE PATH="${W}/shim:${PATH}" OPSWATCH_IMAGE_REPO="${REPO_A}" O
   bash "${BIN}/deploy.sh" staging deploy 1.7.1 "${DIGEST[fake-limits:t1]}" "${HASH}" > "${W}/out/deploy-fail-rm.txt" 2>&1 || RC=$?
 [[ ${RC} -eq 0 ]] && ok "si borrar una imagen falla, el despliegue sale con 0 igualmente" || bad "un fallo al borrar hizo fallar el despliegue (${RC}): $(< "${W}/out/deploy-fail-rm.txt")"
 grep -q 'no se pudo borrar' "${W}"/logs/deploy-staging-*.log && ok "y el fallo queda en el detalle del servidor" || bad "el fallo al borrar no quedó anotado"
+
+# ---------------------------------------------------------------- el otro entorno desplegando
+
+check_begin "Con el otro entorno desplegando no se limpian imágenes"
+# La imagen que baja un despliegue de producción puede estar ya en el servidor sin estar todavía en su image.env: la limpieza
+# de staging no la ve entre las que se quedan, y la borraría. Con el candado de producción cogido, no limpia y lo anota
+PROD_LOCK=${OPSWATCH_BACKUPS}/prod/.deploy.lock
+holder_pid=""
+hold_prod() {
+  ( exec 8> "${PROD_LOCK}"; flock 8; exec sleep 600 ) &
+  holder_pid=$!
+  bg_pids+=("${holder_pid}")
+  holding() { ! flock -n 7 7> "${PROD_LOCK}"; }
+  wait_for 10 holding
+}
+release_prod() {
+  kill "${holder_pid}" 2> /dev/null
+  wait "${holder_pid}" 2> /dev/null
+  holder_pid=""
+}
+has_image() { images_of "${REPO_A}" | grep -qxF "${DIGEST[fake-limits:$1]}"; }
+pull_image() { docker pull -q "${REPO_A}@${DIGEST[fake-limits:$1]}" > /dev/null 2>&1; }
+rm -f "${PREFIX}/staging/previous.env"
+deploy_with "${BIN}/deploy.sh" "${REPO_A}" t1 1.7.1
+[[ ${RC} -eq 0 ]] && ok "punto de partida: staging con la 1.7.1" || { bad "la 1.7.1 salió con ${RC}: $(< "${W}/out/deploy-t1-fake-limits.txt")"; finish; }
+pull_image t2
+pull_image t3
+hold_prod \
+  && ok "otro proceso tiene el candado de producción (como un despliegue en curso)" \
+  || bad "no se pudo tomar el candado de producción"
+deploy_with "${BIN}/deploy.sh" "${REPO_A}" t2 1.7.2
+[[ ${RC} -eq 0 ]] \
+  && ok "con el candado de producción cogido, el despliegue de staging sale con 0" \
+  || bad "el despliegue salió con ${RC}: $(< "${W}/out/deploy-t2-fake-limits.txt")"
+has_image t3 \
+  && ok "no borró la imagen que sobraba (la 1.7.3): podría ser la de producción" \
+  || bad "borró una imagen con el otro entorno desplegando"
+grep -q 'no se limpian imágenes' "${W}"/logs/deploy-staging-*.log \
+  && ok "y lo anota en el detalle del servidor" \
+  || bad "no anota que se saltó la limpieza"
+grep -q 'no se limpian imágenes' "${W}/out/deploy-t2-fake-limits.txt" && bad "la salida de SSH habla de la limpieza" || ok "la salida (la de SSH, pública) no lo cuenta"
+release_prod
+# Con el candado libre sí limpia, y el candado de producción no queda retenido
+deploy_with "${BIN}/deploy.sh" "${REPO_A}" t3 1.7.3
+[[ ${RC} -eq 0 ]] \
+  && ok "con el candado libre, el siguiente despliegue sale con 0" \
+  || bad "el despliegue salió con ${RC}: $(< "${W}/out/deploy-t3-fake-limits.txt")"
+has_image t1 && bad "con el candado libre no se borró la 1.7.1" || ok "con el candado libre, la 1.7.1 (ni la actual ni la anterior) se borró"
+free_lock() { flock -n 7 7> "${PROD_LOCK}"; }
+free_lock \
+  && ok "la limpieza no deja retenido el candado de producción" \
+  || bad "el candado de producción sigue cogido tras el despliegue"
+# En rojo: sin la comprobación, borra con el otro entorno desplegando
+sed 's/^    if ! { exec 7> .*$/    if false; then/' "${BIN}/deploy.sh" > "${BIN}/deploy-sin-candado-otro.sh"
+if cmp -s "${BIN}/deploy.sh" "${BIN}/deploy-sin-candado-otro.sh"; then
+  bad "la copia sin la comprobación del candado es igual a deploy.sh"
+else
+  pull_image t1
+  hold_prod || bad "no se pudo tomar el candado de producción"
+  deploy_with "${BIN}/deploy-sin-candado-otro.sh" "${REPO_A}" t2 1.7.2
+  has_image t1 && bad "sin la comprobación tampoco se borró la 1.7.1: la prueba no probaría nada ($(< "${W}/out/deploy-t2-fake-limits.txt"))" \
+    || ok "sin la comprobación, borra la imagen aunque el otro entorno esté desplegando: la prueba de arriba discrimina"
+  release_prod
+fi
 
 finish

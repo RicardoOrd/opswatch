@@ -216,6 +216,36 @@ TEST_CERTS_DIR=${STATE}/certs
 EOF
 }
 
+# Por qué un entorno no responde a través de Caddy: sin esto, el fallo se va con la pila. <entorno>
+explain_unready() {
+  local environment=$1 host id
+  host=$(host_of "${environment}")
+  echo "--- la petición a ${environment}"
+  curl -sSv --max-time 10 --cacert "${CADDY_CA}" --resolve "${host}:443:127.0.0.1" "https://${host}/actuator/health/readiness" 2>&1 \
+    | grep -v '^[{}]' | tail -n 30
+  echo "--- directamente a la aplicación, sin Caddy"
+  curl -sS --max-time 10 -w '\n%{http_code}\n' "http://$(app_ip_of "${environment}"):8081/actuator/health/readiness" 2>&1
+  echo "--- reloj y certificado"
+  date -u +%FT%TZ
+  openssl x509 -in "${CADDY_CA}" -noout -subject -dates 2>&1
+  openssl s_client -connect 127.0.0.1:443 -servername "${host}" -CAfile "${CADDY_CA}" < /dev/null 2>&1 \
+    | grep -E '^(subject|issuer)=|Verif|error|notBefore|NotBefore' | head -n 10
+  echo "--- red y firewall"
+  ip -4 -o addr show | awk '{print $2, $4}'
+  ip -4 route get "$(app_ip_of "${environment}")" 2>&1 | head -n 1
+  iptables -w 10 -nvL OPSWATCH-INPUT 2>&1
+  echo "--- contenedores"
+  for id in $(docker ps -aq --filter 'label=com.docker.compose.project'); do
+    docker inspect -f '{{.Name}}: {{.State.Status}}, salida {{.State.ExitCode}}, OOMKilled={{.State.OOMKilled}}, salud {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}, desde {{.State.StartedAt}}, fin {{.State.FinishedAt}}' "${id}"
+  done
+  free -m
+  journalctl -k --no-pager -n 200 2> /dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 10
+  echo "--- aplicación de ${environment}"
+  dc "${environment}" logs --no-color --tail 40 app 2>&1
+  echo "--- Caddy"
+  caddy_log -n 40
+}
+
 up() {
   PROD_HOST=prod.opswatch.test
   STAGING_HOST=staging.opswatch.test
@@ -305,8 +335,10 @@ up() {
   for environment in prod staging; do
     # shellcheck disable=SC2154  # CADDY_CA lo define env.sh
     wait_for 30 curl -fsS --cacert "${CADDY_CA}" --resolve "$(host_of "${environment}"):443:127.0.0.1" \
-      "https://$(host_of "${environment}")/actuator/health/readiness" \
-      || die "${environment} no responde su readiness a través de Caddy"
+      "https://$(host_of "${environment}")/actuator/health/readiness" || {
+      explain_unready "${environment}"
+      die "${environment} no responde su readiness a través de Caddy"
+    }
   done
   log "Listo: dos entornos detrás del Caddy del sistema"
 }
@@ -398,6 +430,23 @@ save_logs() {
   echo "Logs de los servicios en ${STATE}/out/logs"
 }
 
+# Lo que el workflow sube como artefacto, antes de que `down` borre el estado. También cuando falla `up`: sin esto, un fallo
+# del arranque no dejaba nada que mirar
+keep_output() {
+  [[ -n ${DEPLOY_TEST_OUT:-} && -f ${STATE}/env.sh ]] || return 0
+  # shellcheck disable=SC1091  # Lo escribe `up`
+  source "${STATE}/env.sh"
+  [[ -d ${STATE}/out/logs ]] || save_logs > /dev/null 2>&1
+  mkdir -p "${DEPLOY_TEST_OUT}"
+  cp -R "${STATE}/out/." "${DEPLOY_TEST_OUT}/"
+}
+
+on_exit() {
+  local status=$?
+  ((status == 0)) || keep_output
+  down
+}
+
 # ---------------------------------------------------------------- principal
 
 case ${mode} in
@@ -419,20 +468,11 @@ case ${mode} in
     if ((keep)); then
       trap 'exit 130' INT TERM
     else
-      trap 'down' EXIT
+      trap 'on_exit' EXIT
       trap 'exit 130' INT TERM
     fi
     up || exit 1
     checks
-    status=$?
-    # Con la pila en pie, los logs que no se guardaron por fallo siguen ahí; el estado se borra en `down`
-    if ((!keep && status != 0)); then
-      # El estado se borra al salir: lo que el workflow sube como artefacto se copia antes
-      if [[ -n ${DEPLOY_TEST_OUT:-} ]]; then
-        mkdir -p "${DEPLOY_TEST_OUT}"
-        cp -R "${STATE}/out/." "${DEPLOY_TEST_OUT}/"
-      fi
-    fi
-    exit "${status}"
+    exit $?
     ;;
 esac

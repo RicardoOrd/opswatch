@@ -56,11 +56,15 @@ jobs:
           find deploy .github/scripts -name '*.sh' -print0 | xargs -0 shellcheck -x
 
   stack:
-    name: stack (${{ matrix.arch }})
+    name: stack (${{ matrix.arch }}, ${{ matrix.part }})
     strategy:
       # Un fallo en una arquitectura no corta la otra: saber si pasa en las dos es lo que dice si el fallo es de ARM
       fail-fast: false
+      # Dos partes por arquitectura, cada una con su pila: los checks que corren solos van en fila, y en una sola máquina tardaban más
+      # de media hora. El reparto está en el paso de la pila
       matrix:
+        arch: [amd64, arm64]
+        part: [1, 2]
         include:
           - arch: amd64
             runner: ubuntu-latest
@@ -68,7 +72,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +91,7 @@ jobs:
         run: npm ci
       # En un directorio que también lee root, que es quien corre el smoke
       - name: Navegador del smoke en ARM
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' && matrix.part == 2
         working-directory: e2e
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright-browsers
@@ -103,23 +107,34 @@ jobs:
           cache-from: type=gha,scope=image-${{ matrix.arch }}
       # Como root: los secretos son 0400 del UID 10001, y la prueba instala Caddy, unidades de systemd y reglas de iptables. Las
       # variables van por `env`: el sudo del runner ignora -E. El PATH también: el `secure_path` de sudo no incluye el Node de
-      # setup-node, y el smoke lo necesita como root
+      # setup-node, y el smoke lo necesita como root.
+      # La parte 1 lleva los dos checks más largos y la 2, todos los demás del directorio: uno nuevo entra solo en la 2, y si uno de
+      # la 1 cambia de nombre, run.sh falla. Ninguno se queda sin correr
       - name: Pila de staging y producción
         env:
+          PART: ${{ matrix.part }}
           OPSWATCH_IMAGE: opswatch:deploy-check
           DEPLOY_TEST_OUT: ${{ runner.temp }}/deploy-check-out
           SMOKE_BROWSER: ${{ matrix.arch == 'arm64' && 'chromium' || 'chrome' }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/playwright-browsers
         run: |
+          first=(deploy supervise)
+          checks=("${first[@]}")
+          if [[ ${PART} == 2 ]]; then
+            mapfile -t checks < <(find deploy/test/checks -name '*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort \
+              | grep -vxF -f <(printf '%s\n' "${first[@]}"))
+          fi
+          echo "Checks de la parte ${PART}: ${checks[*]}"
+          ((${#checks[@]} > 0))
           [[ ${SMOKE_BROWSER} == chromium ]] || command -v google-chrome
           sudo env PATH="${PATH}" OPSWATCH_IMAGE="${OPSWATCH_IMAGE}" DEPLOY_TEST_OUT="${DEPLOY_TEST_OUT}" \
             SMOKE_BROWSER="${SMOKE_BROWSER}" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH}" \
-            bash -c 'node --version && exec bash deploy/test/run.sh'
+            bash -c 'node --version && exec bash deploy/test/run.sh "$@"' run "${checks[@]}"
       # run.sh copia aquí la salida de cada check y los logs de los servicios solo si algo falló
       - name: Salida de las pruebas
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: deploy-check-out-${{ matrix.arch }}
+          name: deploy-check-out-${{ matrix.arch }}-${{ matrix.part }}
           path: ${{ runner.temp }}/deploy-check-out
           if-no-files-found: warn

@@ -136,12 +136,19 @@ install -d -m 0700 /root/foto-previa
 cp -a /etc/caddy /root/foto-previa/caddy
 iptables-save > /root/foto-previa/iptables.rules
 docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | sort > /root/foto-previa/contenedores.txt
+docker network ls --format '{{.Name}}' | while read -r n; do
+  printf '%s %s\n' "$n" "$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$n")"
+done | sort > /root/foto-previa/redes-docker.txt
+ip route > /root/foto-previa/rutas.txt
 systemctl list-units --type=service --state=running --no-legend --plain | sort > /root/foto-previa/servicios.txt
 for u in <la URL de cada servicio que sirve el Caddy del servidor>; do
   printf '%s %s\n' "$(curl -sS -o /dev/null -m 10 -w '%{http_code}' "$u")" "$u"
 done > /root/foto-previa/sitios.txt
 cat /root/foto-previa/sitios.txt
+cat /root/foto-previa/redes-docker.txt /root/foto-previa/rutas.txt
 ```
+
+**Las subredes.** OpsWatch crea cuatro redes de Docker con subredes fijas: `172.30.61.0/24` y `172.30.63.0/24` (producción, edge y data) y `172.30.62.0/24` y `172.30.64.0/24` (staging). Si alguna red de Docker o alguna ruta del servidor ya usa una subred que se solape con ellas (de `172.30.61.0/24` a `172.30.64.0/24`), **para y avisa a Ricardo**: no se cambia la red de nadie ni se levanta nada para ver qué pasa, porque dos redes solapadas cortan el tráfico de las dos. La salida es otra: cambiar las subredes de OpsWatch con un PR (las variables `DEPLOY_*_SUBNET`, `DEPLOY_EDGE_GATEWAY`, `DEPLOY_APP_IP` y `DEPLOY_EDGE_DYNAMIC_RANGE` de `deploy/env/*.env`, y las dos IP de `deploy/caddy/opswatch.caddy`), y volver a empezar por [2.4](#24-traer-deploy-y-arrancar-con-installsh).
 
 Además, una copia del disco de arranque desde la consola del proveedor. Después de cada paso, se repiten los mismos comandos con otro nombre de fichero y se comparan con `diff`: los contenedores, los servicios y las respuestas tienen que ser los mismos (salvo lo de OpsWatch). Si un servicio cambió, se deshace ese paso.
 
@@ -817,7 +824,7 @@ docker ps -a --format 'table {{.Names}}\t{{.Status}}'
 | Lo que ves | Qué es | Qué hacer |
 |---|---|---|
 | `curl` no conecta o expira, y el servidor ni responde a SSH | Servidor caído o red | La consola del proveedor; reinicio; [8.1](#81-actualizaciones-y-reinicio-del-servidor) al volver |
-| `docker ps` falla («cannot connect») | Docker caído | [7.2](#72-el-firewall-de-salida-no-se-aplica) |
+| `docker ps` falla («cannot connect») | Docker caído, parado o sin responder: es de todos los servicios del servidor, no de OpsWatch | `systemctl status docker --no-pager` y `journalctl -u docker --since '15 minutes ago' --no-pager \| tail -n 30`. **No lo arranques ni lo reinicies sin Ricardo**: parar o reiniciar Docker corta a los demás servicios, y los scripts de OpsWatch tampoco lo hacen (con `docker.service` parado, `supervise.sh`, `deploy.sh` y las copias lo dicen y salen sin arrancarlo). Avísale con lo que dicen los dos comandos |
 | `curl` da un error de certificado o conexión, y `docker ps` muestra la aplicación `healthy` | Caddy, que es del servidor | `systemctl status caddy --no-pager` y `journalctl -u caddy --since '15 minutes ago' --no-pager \| tail -n 30`. **No lo reinicies ni lo pares desde OpsWatch**: sirve a los demás servicios. Si el fallo es del sitio de OpsWatch (`caddy-site.sh check` lo dice), `caddy-site.sh remove` lo quita con la misma validación, y si no recarga, deja todo como estaba |
 | Los contenedores de OpsWatch parados, y `journalctl -t opswatch-supervise --since '1 hour ago'` dice que el firewall no está bien | El vigilante los paró o no los levanta sin firewall | [7.2](#72-el-firewall-de-salida-no-se-aplica) |
 | Los contenedores de OpsWatch parados y `/etc/opswatch/$E/stopped` existe | Alguien lo paró a propósito (`supervise.sh stop`) | Si ya pasó la causa ([7.8](#78-queja-por-abuso)), `/opt/opswatch/bin/supervise.sh start $E` |
