@@ -6,9 +6,9 @@
 # (.github/scripts/deploy-ssh.sh, deploy/bin/gate.sh). El pipeline no instala ni cambia deploy/ en el servidor: si el hash del
 # deploy/ de este commit no es el instalado, el despliegue se detiene antes de tocar nada.
 #
-# Los environments `staging` y `production`, sus secretos (DEPLOY_SSH_KEY, SMOKE_EMAIL, SMOKE_PASSWORD y, en staging,
-# STAGING_KEY) y sus variables (DEPLOY_HOST, DEPLOY_KNOWN_HOSTS, SMOKE_URL) no existen hasta la F4 (OW-060). Hasta entonces los
-# jobs de despliegue no pueden correr: no se lanza ningún tag. Acciones fijadas por SHA, las mismas que usan los demás workflows.
+# Los environments `staging` y `production` ya existen, con su protección. Sus secretos (DEPLOY_SSH_KEY, SMOKE_EMAIL,
+# SMOKE_PASSWORD y, en staging, STAGING_KEY) y sus variables (DEPLOY_HOST, DEPLOY_KNOWN_HOSTS, SMOKE_URL) no, hasta que haya
+# servidor (OW-060). Hasta entonces los jobs de despliegue no pueden correr: no se lanza ningún tag. Acciones fijadas por SHA, las mismas que usan los demás workflows.
 name: release
 
 on:

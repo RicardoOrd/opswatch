@@ -293,7 +293,7 @@ Lleva **un reintento** (`retries: 1`), a diferencia del E2E de la interfaz, que 
 - `DEPLOY_SSH_KEY` es la clave privada de ese entorno, y cada clave solo sirve para el suyo. El workflow no pasa `DEPLOY_PORT` ni `DEPLOY_USER`: valen 22 y `opswatch-deploy`.
 - `SMOKE_EMAIL` y `SMOKE_PASSWORD` son los de una cuenta de pruebas con una organización, en cada entorno.
 - Los secretos de la aplicación (JWT, cifrado, base de datos, SMTP) **no pasan por el pipeline**: el pipeline despliega imágenes, y el servidor ya tiene sus secretos.
-- **Los environments se crean antes de empujar el primer tag.** Un job que nombra un environment que no existe lo crea GitHub solo y sin protección: sin aprobación ni restricción de ramas, y sin los secretos. `staging` admite `main` y los tags `v*`; `production`, solo los tags `v*` y la aprobación obligatoria de Ricardo. Un ruleset impide mover o borrar los tags `v*`. Todo esto es de OW-060.
+- **Los environments se crean antes de empujar el primer tag.** Un job que nombra un environment que no existe lo crea GitHub solo y sin protección: sin aprobación ni restricción de ramas, y sin los secretos. `staging` admite `main` y los tags `v*`; `production`, solo los tags `v*` y la aprobación obligatoria de Ricardo. Un ruleset impide mover o borrar los tags `v*`. Los environments y el ruleset existen desde el 2026-12-28; sus secretos y variables, cuando haya servidor (OW-060, [runbook](runbook.md#210-github-environments-secretos-y-variables)).
 
 ### Qué está probado
 

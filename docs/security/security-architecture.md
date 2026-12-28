@@ -148,7 +148,7 @@ El detalle está en [Modelo de autorización](authorization-model.md). En resume
 
 | Secreto | Dónde vive en producción | Rotación |
 |---|---|---|
-| Clave privada JWT (RSA) | Fichero montado como Docker secret (`/run/secrets/jwt_private_key`) | Con `kid`, sin cortar sesiones (sección 2) |
+| Clave privada JWT (RSA) | Docker secret `opswatch.security.jwt.private-key` | Con `kid`. La aplicación admite la clave anterior durante la transición (sección 2), pero `deploy/compose.yml` todavía no se la pasa: hoy, al cambiarla, los access tokens en curso dejan de valer y la interfaz renueva la sesión con el refresh token ([runbook](../devops/runbook.md#63-clave-jwt)) |
 | Clave de cifrado de datos (AES-256) | Docker secret | Versionada: cada texto cifrado lleva el `keyId`, y una clave retirada sigue configurada mientras haya textos cifrados con ella. Recifrarlos con la clave nueva queda fuera de V1 |
 | Clave de la huella de los destinatarios de email (32 bytes en Base64) | Docker secret `opswatch.security.fingerprint.key` | **No rota en V1**: cambiarla cambia todas las huellas, y recalcularlas exigiría descifrar cada dirección guardada. No es una clave de cifrado y no se reutiliza una como ella (OW-046) |
 | Contraseña de PostgreSQL | Docker secret | Manual, con reinicio coordinado |

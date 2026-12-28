@@ -1824,9 +1824,11 @@ El frontend va primero (decisión de Ricardo del 2026-12-18), según el [plan de
   - [ ] ADR-016 (hosting) y alta del servidor: SSH solo con clave, actualizaciones automáticas y puertos 22, 80 y 443.
   - [ ] DNS sin proxy y Resend con SPF, DKIM y DMARC, con un cupo propio.
   - [ ] Bucket y token de R2; paquete de secretos cifrado fuera del servidor.
-  - [ ] Environments de GitHub, revisor de `production` y ruleset de los tags `v*`.
+  - [x] Environments de GitHub, revisor de `production` y ruleset de los tags `v*` (2026-12-28).
+  - [ ] Secretos y variables de los environments.
   - [ ] Monitor externo de la URL pública y avisos de copia, restauración y disco.
-  - [ ] `docs/devops/runbook.md`: alta, despliegue, rollback, restauración, rotación de claves e incidentes.
+  - [x] `docs/devops/runbook.md`: alta, despliegue, rollback, restauración, rotación de claves e incidentes.
+  - [ ] El runbook, corregido con lo que pase en el servidor real (sus marcas «Pendiente (OW-060)»).
 - **Acceptance Criteria:**
   - los controles de `egress.sh`, repetidos en el servidor, pasan;
   - una copia de R2 se restaura en otra máquina;
