@@ -162,16 +162,27 @@ class AuditEventsListenerTest {
     }
 
     @Test
-    void pausingAndResumingAMonitorKeepTheProject() {
-        listener.on(new MonitorPaused(TARGET, ORGANIZATION, OTHER, AT, ACTOR));
+    void pausingAMonitorKeepsTheProjectAndTheCauseAndResumingKeepsTheProject() {
+        listener.on(new MonitorPaused(TARGET, ORGANIZATION, OTHER, AT, ACTOR, MonitorPaused.Cause.REQUEST));
         AuditLogEntry paused = written();
         assertEntry(paused, AuditAction.MONITOR_PAUSED, ACTOR, TARGET);
-        assertThat(paused.details()).isEqualTo("{\"projectId\":\"" + OTHER + "\"}");
+        assertThat(paused.details()).isEqualTo("{\"projectId\":\"" + OTHER + "\",\"cause\":\"request\"}");
 
         listener.on(new MonitorResumed(TARGET, ORGANIZATION, OTHER, AT, ACTOR));
         AuditLogEntry resumed = lastOf(2);
         assertEntry(resumed, AuditAction.MONITOR_RESUMED, ACTOR, TARGET);
         assertThat(resumed.details()).isEqualTo("{\"projectId\":\"" + OTHER + "\"}");
+    }
+
+    @Test
+    void aPauseBySystemBecauseTheAccountIsDisabledHasNoActorAndSaysWhy() {
+        listener.on(new MonitorPaused(TARGET, ORGANIZATION, OTHER, AT, null, MonitorPaused.Cause.ACCOUNT_DISABLED));
+
+        AuditLogEntry entry = written();
+        assertThat(entry.action()).isEqualTo(AuditAction.MONITOR_PAUSED);
+        assertThat(entry.actorUserId()).isNull();
+        assertThat(entry.targetId()).isEqualTo(TARGET);
+        assertThat(entry.details()).isEqualTo("{\"projectId\":\"" + OTHER + "\",\"cause\":\"account-disabled\"}");
     }
 
     @Test

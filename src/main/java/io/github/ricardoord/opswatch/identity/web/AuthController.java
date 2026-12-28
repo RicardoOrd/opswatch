@@ -70,10 +70,18 @@ class AuthController {
                     + "who has an account. A new email gets an account that cannot sign in until it verifies the "
                     + "email, with the token sent there. An email that is registered gets a warning instead, at "
                     + "most one per hour. Neither signs the user in")
-    @ApiResponse(responseCode = "202", description = "Accepted, always, with no body")
+    @ApiResponse(responseCode = "202", description = "Accepted, with no body, whether the email is registered or not")
     @ApiResponse(
             responseCode = "400",
             description = "Invalid fields, malformed JSON or unknown properties",
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                            schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(
+            responseCode = "403",
+            description = "registration-closed: the operator closed registration. The same answer for every email,"
+                    + " registered or not, and for an invitation that is waiting for its account",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,

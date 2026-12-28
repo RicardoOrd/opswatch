@@ -1,6 +1,6 @@
 # Ciclo de vida de incidentes
 
-Estado: diseño inicial · Última revisión: 2026-10-05
+Estado: diseño inicial · Última revisión: 2026-12-28
 
 ## 1. Qué es un incidente
 
@@ -46,7 +46,7 @@ stateDiagram-v2
 | — → `OPEN` | `MonitorWentDown` | sistema | `IncidentOpened` |
 | `OPEN` → `ACKNOWLEDGED` | `POST /api/v1/incidents/{id}/acknowledge` | usuario | `IncidentAcknowledged` |
 | `OPEN` o `ACKNOWLEDGED` → `RESOLVED` | `MonitorRecovered` | sistema | `IncidentResolved` (`AUTO_RECOVERED`) |
-| `OPEN` o `ACKNOWLEDGED` → `RESOLVED` | `MonitorPaused` | usuario que pausó | `IncidentResolved` (`MONITOR_PAUSED`) |
+| `OPEN` o `ACKNOWLEDGED` → `RESOLVED` | `MonitorPaused` | usuario que pausó; **sistema** si la pausa es por una cuenta deshabilitada o una organización sin `OWNER` activo (`pausedBy` nulo, OW-061) | `IncidentResolved` (`MONITOR_PAUSED`) |
 | `OPEN` o `ACKNOWLEDGED` → `RESOLVED` | `MonitorDeleted` | usuario que borró | `IncidentResolved` (`MONITOR_DELETED`) |
 
 ### ¿Bastan `OPEN`, `ACKNOWLEDGED` y `RESOLVED`?
@@ -90,6 +90,7 @@ No hay recordatorios periódicos ni escalado en V1. Llegarán con `AlertRule` si
 | Alguien quiere cerrar un incidente de un monitor que sigue caído | Tiene que pausar el monitor (R6) |
 | Se pausa el monitor con un check en vuelo | La pausa resuelve el incidente. El check en vuelo guarda su resultado y no cambia nada ([motor](monitoring-engine.md#pausa-reanudación-borrado-y-edición)) |
 | Se borra el proyecto | `ProjectDeleted` → `monitoring` borra los monitores → `MonitorDeleted` → el incidente se resuelve con `MONITOR_DELETED` |
+| `SuspendedMonitorsJob` pausa un monitor con un incidente abierto (OW-061) | Igual que una pausa a mano: el incidente se resuelve como `MONITOR_PAUSED`, pero sin actor (`pausedBy` nulo) y, en el audit log, con la causa `account-disabled`. Se envía el aviso de «resuelto», como en cualquier pausa: como mucho uno por incidente y canal ([motor](monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)) |
 | Se baja el `failureThreshold` mientras el monitor falla | El siguiente fallo compara con `≥` contra el nuevo umbral y, si lo alcanza, abre el incidente |
 | Se sube el `recoveryThreshold` durante la recuperación | Se necesitan más éxitos. Correcto |
 | La aplicación se reinicia con un incidente abierto | No pasa nada especial: el estado vive en la base de datos |

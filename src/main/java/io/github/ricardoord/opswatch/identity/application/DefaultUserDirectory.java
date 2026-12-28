@@ -8,6 +8,7 @@ import io.github.ricardoord.opswatch.identity.domain.UserStatus;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -60,6 +61,12 @@ class DefaultUserDirectory implements UserDirectory {
         return users.findAllById(ids).stream()
                 .filter(user -> user.status() == UserStatus.ACTIVE && user.emailVerifiedAt() != null)
                 .collect(Collectors.toMap(User::id, User::email));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> disabledIds() {
+        return Set.copyOf(users.findIdsByStatus(UserStatus.DISABLED));
     }
 
     private static UserSummary summary(User user) {

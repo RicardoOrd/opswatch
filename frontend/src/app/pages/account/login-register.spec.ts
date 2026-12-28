@@ -261,5 +261,63 @@ describe('account forms', () => {
       expect(text(root)).toContain('That password is too common.');
       expect(field(root, 'Password')?.getAttribute('aria-invalid')).toBe('true');
     });
+
+    it('replaces the form with the closed state on a 403 registration-closed', async () => {
+      const root = await open();
+
+      fill(root, 'twelve chars');
+      await settle(harness.fixture);
+      http.expectOne('/api/v1/auth/register').flush(
+        { code: 'registration-closed', status: 403, requestId: 'req-closed' },
+        { status: 403, statusText: 'Forbidden' },
+      );
+      await settle(harness.fixture);
+
+      const title = root.querySelector('h1');
+      expect(heading(root)).toBe('Registration is closed');
+      expect(document.activeElement).toBe(title);
+      expect(text(root)).toContain(
+        'New accounts are not being created right now. If you already have an account, you can sign in.',
+      );
+      expect(link(root, 'Sign in')?.getAttribute('href')).toBe('/login');
+      expect(root.querySelector('form')).toBeNull();
+      expect(root.querySelector('input')).toBeNull();
+      expect(root.querySelector('[role="alert"]')).toBeNull();
+      expect(text(root)).not.toContain('req-closed');
+    });
+
+    it('does not keep the password once the registration is closed', async () => {
+      const root = await open();
+
+      fill(root, 'twelve chars');
+      await settle(harness.fixture);
+      http.expectOne('/api/v1/auth/register').flush(
+        { code: 'registration-closed', status: 403 },
+        { status: 403, statusText: 'Forbidden' },
+      );
+      await settle(harness.fixture);
+
+      const page = harness.fixture.debugElement.query((el) => el.componentInstance instanceof RegisterPage)
+        ?.componentInstance as { form: { getRawValue(): Record<string, string> } };
+      expect(page.form.getRawValue()).toEqual({ displayName: '', email: '', password: '' });
+    });
+
+    it('keeps the form and shows the alert on any other 403', async () => {
+      const root = await open();
+
+      fill(root, 'twelve chars');
+      await settle(harness.fixture);
+      http.expectOne('/api/v1/auth/register').flush(
+        { code: 'access-denied', status: 403, requestId: 'req-denied' },
+        { status: 403, statusText: 'Forbidden' },
+      );
+      await settle(harness.fixture);
+
+      expect(heading(root)).toBe('Create your account');
+      expect(root.querySelector('form')).not.toBeNull();
+      expect(text(root.querySelector('[role="alert"]'))).toContain(
+        'You do not have permission to do that.',
+      );
+    });
   });
 });

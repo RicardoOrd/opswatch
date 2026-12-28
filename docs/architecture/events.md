@@ -1,6 +1,6 @@
 # Eventos internos
 
-Estado: diseño inicial · Última revisión: 2026-12-12 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 · Decisión: [ADR-005](../adr/ADR-005-internal-events.md)
 
 ## 1. Para qué hay eventos
 
@@ -40,7 +40,12 @@ public record MonitorRecovered(
         Instant occurredAt,
         Instant downSince) {}
 
-public record MonitorPaused(UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID pausedBy) {}
+public record MonitorPaused(
+        UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt,
+        @Nullable UUID pausedBy,     // nulo cuando pausa el sistema (ACCOUNT_DISABLED): no hay quien lo pida (OW-061)
+        Cause cause) {               // REQUEST o ACCOUNT_DISABLED
+    public enum Cause { REQUEST, ACCOUNT_DISABLED }
+}
 
 public record MonitorResumed(UUID monitorId, UUID organizationId, UUID projectId, Instant occurredAt, UUID resumedBy) {}
 
@@ -53,6 +58,8 @@ public record MonitorDeleted(
 ```
 
 `FailureReason` se expone en el paquete raíz de `monitoring` porque aparece en la firma de un evento público. `MonitorResumed` (OW-040) solo lo escucha `audit`. `name` y `cause` de `MonitorDeleted` también son para `audit`: `incident` no los lee. `deletedBy` es quien borró el monitor o, con `PROJECT_DELETED`, quien borró el proyecto.
+
+`MonitorPaused` (OW-061) lleva la causa. Con `REQUEST` lo publica `MonitorService.pause`, con `pausedBy` el usuario que pidió la pausa. Con `ACCOUNT_DISABLED` lo publica `MonitorService.pauseSuspended`, que llama `SuspendedMonitorsJob` cuando el creador del monitor está deshabilitado o su organización se quedó sin `OWNER` activo ([motor](monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas)), y `pausedBy` es `null`: no hay nadie que lo pidiera. Solo lo escuchan listeners síncronos (`incident` y `audit`), así que no se guarda en `event_publication` y el cambio de forma no deja publicaciones pendientes con la anterior.
 
 ### `incident`
 
@@ -173,7 +180,7 @@ Los siete de OW-040 sí son API: `audit` los importa. Por eso `type` de `Channel
 |---|---|---|---|---|
 | `MonitorWentDown` | `monitoring` | `incident` | **Síncrono, misma transacción** | Invariante: estado `DOWN` ⇔ incidente activo |
 | `MonitorRecovered` | `monitoring` | `incident` | **Síncrono, misma transacción** | Ídem |
-| `MonitorPaused` | `monitoring` | `incident`, `audit` (OW-040) | **Síncrono, misma transacción** | Resolver el incidente activo al pausar. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032 |
+| `MonitorPaused` | `monitoring` | `incident`, `audit` (OW-040) | **Síncrono, misma transacción** | Resolver el incidente activo al pausar, a petición o por suspensión de la cuenta (`cause`, OW-061). Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032 |
 | `MonitorResumed` | `monitoring` (`MonitorService.resume`) | `audit` | **Síncrono, misma transacción** | Dejar constancia de quién reanudó el monitor (OW-040). Nadie más lo necesita |
 | `MonitorDeleted` | `monitoring` | `incident`, `audit` (OW-040) | **Síncrono, misma transacción** | Ídem al borrar, también cuando lo borra la limpieza de un proyecto. Se publica desde OW-044 y lo escucha `MonitorEventsListener` desde OW-032. `audit` deja la entrada con el nombre y la causa |
 | `IncidentOpened` | `incident` | `notification` | **Asíncrono, después del commit, con registro** | Efecto lateral con I/O externo y reintentos |
@@ -320,8 +327,9 @@ La entrada de cada acción sensible se escribe **en la transacción de la acció
 - **Listener.** `AuditEventsListener` (en `audit.application`) tiene un `@EventListener` por evento, y la clase lleva `@Transactional(propagation = MANDATORY)`. Cada método traduce el evento a una acción del catálogo (`AuditAction`), un objetivo y unos `details`: un record por forma, escrito con un `JsonMapper` propio del módulo, para que lo guardado no cambie con la configuración de Jackson de la capa web.
 - **Por qué no `@ApplicationModuleListener`.** Ese corre después del commit y en otra transacción: la acción podría confirmarse y su entrada no escribirse. Con `@EventListener` y `MANDATORY` pasa lo contrario, y es deliberado (**fail-closed**): si la acción se revierte, la entrada también, y si la entrada no se puede escribir, la acción falla. Un evento publicado fuera de una transacción hace fallar la acción con `IllegalTransactionStateException`, en lugar de dejar una entrada que no es atómica con ella.
 - **No pasan por `event_publication`.** Los `@EventListener` síncronos no usan el registro, así que los eventos que solo escucha `audit` no se guardan ahí y no hay reintento: el mecanismo es la propia transacción. `OrganizationDeleted` y `ProjectDeleted` sí se guardan, por sus listeners asíncronos, y al reenviar una publicación pendiente Spring Modulith invoca solo a su listener de destino: `audit` nunca recibe un evento viejo, y uno recién publicado siempre lleva los campos nuevos.
-- **Publicación.** Dentro de la transacción de la acción y solo si algo cambia: un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no publican nada. En los métodos que abren la transacción con `TransactionOperations` (`InvitationService.createLocked` y `acceptLocked`, `MonitorService.pause`, `resume` y `delete`, y `ChannelService.create`, `update` y `rotateSecret`), la publicación va dentro de la lambda.
+- **Publicación.** Dentro de la transacción de la acción y solo si algo cambia: un `PATCH` que deja el nombre igual, un cambio de rol al mismo rol o una baja repetida no publican nada. En los métodos que abren la transacción con `TransactionOperations` (`InvitationService.createLocked` y `acceptLocked`, `MonitorService.pause`, `pauseSuspended`, `resume` y `delete`, y `ChannelService.create`, `update` y `rotateSecret`), la publicación va dentro de la lambda.
 - **Destinatarios.** `RecipientConfirmations.confirm`, `unsubscribe` y `resubscribe` no tenían transacción de servicio, solo la del `UPDATE … RETURNING`. Ahora abren una con `TransactionOperations` que envuelve el `UPDATE` y la publicación. El límite por IP, la forma y la firma del token y los logs siguen fuera. El actor es nulo: quien confirma o se da de baja es el titular de un buzón y no tiene cuenta.
+- **`monitor.paused` y su causa (OW-061).** `AuditEventsListener.on(MonitorPaused)` guarda `{ "projectId", "cause" }`, con `request` o `account-disabled` según `MonitorPaused.Cause`, en su propio record de detalles (`AuditDetails.MonitorPaused`; `monitor.resumed` conserva `MonitorProject`). Con `account-disabled` la entrada va sin actor, porque `pausedBy` es nulo: ver `actor_user_id` en el [modelo de dominio](domain-model.md#auditlogentry). Las entradas anteriores a OW-061 no llevan `cause` y siguen siendo válidas: quien las lee no debe suponer que existe.
 - **Bajas en cascada.** Borrar una organización o un proyecto también deja una entrada por cada cosa que se va con él, con su causa:
   - los proyectos que borra `ProjectService.deleteAllOf` llevan `ORGANIZATION_DELETED`;
   - los monitores que borra `MonitorService.deleteAllOf`, en la transacción del listener asíncrono, llevan `PROJECT_DELETED`;

@@ -3,6 +3,7 @@ package io.github.ricardoord.opswatch.identity;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** How other modules find users (docs/architecture/modules.md#identity). */
@@ -28,4 +29,11 @@ public interface UserDirectory {
      * ones that are {@code ACTIVE} and verified. Unknown, disabled and unverified accounts are left out.
      */
     Map<UUID, String> verifiedEmailsOf(Collection<UUID> ids);
+
+    /**
+     * The ids of every account whose status is {@code DISABLED}, in one query that loads no entity. Empty is the normal
+     * case. For the modules that stop what a disabled account runs, such as monitors
+     * (docs/architecture/modules.md#identity).
+     */
+    Set<UUID> disabledIds();
 }

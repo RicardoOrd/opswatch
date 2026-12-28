@@ -146,7 +146,12 @@ class IncidentModuleIT {
         IncidentResolved resolved = arrived(
                 scenario,
                 new MonitorPaused(
-                        monitor.id(), monitor.organization(), monitor.project(), now().plusSeconds(60), pausedBy),
+                        monitor.id(),
+                        monitor.organization(),
+                        monitor.project(),
+                        now().plusSeconds(60),
+                        pausedBy,
+                        MonitorPaused.Cause.REQUEST),
                 IncidentResolved.class,
                 event -> event.monitorId().equals(monitor.id()));
 
@@ -160,6 +165,36 @@ class IncidentModuleIT {
                         UUID.class,
                         opened.incidentId()))
                 .isEqualTo(pausedBy);
+    }
+
+    /** A pause by the system (the account of its creator was disabled) has nobody to say: the incident resolves all the same. */
+    @Test
+    void aPauseBySystemResolvesItsIncidentWithoutAUser(Scenario scenario) {
+        Monitor monitor = newMonitor();
+        IncidentOpened opened = open(scenario, monitor, now());
+
+        IncidentResolved resolved = arrived(
+                scenario,
+                new MonitorPaused(
+                        monitor.id(),
+                        monitor.organization(),
+                        monitor.project(),
+                        now().plusSeconds(60),
+                        null,
+                        MonitorPaused.Cause.ACCOUNT_DISABLED),
+                IncidentResolved.class,
+                event -> event.monitorId().equals(monitor.id()));
+
+        assertThat(resolved.resolution()).isEqualTo(Resolution.MONITOR_PAUSED);
+        assertThat(incidentRow(opened.incidentId()))
+                .containsEntry("status", "RESOLVED")
+                .containsEntry("resolution", "MONITOR_PAUSED")
+                .containsEntry("resolved_by", null);
+        assertThat(jdbc.queryForObject(
+                        "SELECT actor_user_id FROM incident_timeline WHERE incident_id = ? AND type = 'RESOLVED'",
+                        UUID.class,
+                        opened.incidentId()))
+                .isNull();
     }
 
     /** Also when the cleanup of a deleted project deletes it: the event carries who deleted the project. */
@@ -194,7 +229,14 @@ class IncidentModuleIT {
         UUID user = newUser();
 
         publishInTransaction(
-                scenario, new MonitorPaused(monitor.id(), monitor.organization(), monitor.project(), now(), user));
+                scenario,
+                new MonitorPaused(
+                        monitor.id(),
+                        monitor.organization(),
+                        monitor.project(),
+                        now(),
+                        user,
+                        MonitorPaused.Cause.REQUEST));
         publishInTransaction(
                 scenario,
                 new MonitorDeleted(

@@ -8,6 +8,14 @@
     <p class="form-links">
       <a class="link" routerLink="/login">Back to sign in</a>
     </p>
+  } @else if (closed()) {
+    <h1 class="form-title" owFocusOnRender>Registration is closed</h1>
+    <p class="form-lede">
+      New accounts are not being created right now. If you already have an account, you can sign in.
+    </p>
+    <p class="form-links">
+      <a class="link" routerLink="/login">Sign in</a>
+    </p>
   } @else {
     <h1 class="form-title">Create your account</h1>
     <p class="form-lede">You will confirm your email before you can sign in.</p>

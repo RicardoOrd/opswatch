@@ -437,7 +437,7 @@ Esperado tras el primer caso: `deploy.sh <entorno> status` con la versión de an
 
 Esperado: `Vuelta a <versión> en prod` y salida 0. `rollback` no hace copia ni mira el hash, pero sí el firewall; comprueba readiness y digest (la versión solo si la imagen la publica: la v0.5.0 no) y, al terminar bien, **borra `previous.env`**: un segundo `rollback` sale con 13 («no hay una versión anterior») en vez de volver a la versión mala. Si el rollback falla, vuelve a la que había (20) o dice que ninguna quedó lista (21).
 
-Después, `image.env` apunta a la versión vieja. Para volver a avanzar hace falta un tag nuevo con la corrección; relanzar el tag malo no sirve.
+Después, `image.env` apunta a la versión vieja. Si es anterior a OW-061, el registro vuelve a estar abierto aunque lo hubieras cerrado, y no se pausan más monitores de cuentas deshabilitadas ([7.4](#74-emails-que-no-llegan), punto 3). Para volver a avanzar hace falta un tag nuevo con la corrección; relanzar el tag malo no sirve.
 
 **Sin versión anterior y el entorno caído (21):** hay que arrancar un digest conocido: el de un tag publicado (`docker pull ghcr.io/<propietario>/opswatch:X.Y.Z` y `docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/<propietario>/opswatch:X.Y.Z`) o uno que ya esté en el servidor (`docker image ls --digests`).
 
@@ -842,7 +842,20 @@ docker exec "$app" wget -q -O - http://127.0.0.1:8081/actuator/prometheus | grep
 ```
 
    Un valor que no baja es un listener que falla una y otra vez ([observabilidad](observability.md)).
-3. **El cupo.** Resend con cupo propio tiene límites diarios y mensuales (a 2026-12-21, 100 y 3 000 en el plan gratuito; vuelve a mirarlos). Un registro abierto puede agotarlo, y entonces el proveedor rechaza los envíos. Se ve en su panel. Los límites de registro por IP y por cuenta de la aplicación no lo impiden del todo y **no hay hoy un interruptor para cerrar el registro**: si el cupo se agota, la salida es esperar al reinicio del cupo, subir de plan o rotar de proveedor.
+3. **El cupo.** Resend con cupo propio tiene límites diarios y mensuales (a 2026-12-21, 100 y 3 000 en el plan gratuito; vuelve a mirarlos). Un registro abierto puede agotarlo, y entonces el proveedor rechaza los envíos. Se ve en su panel. Los límites de registro por IP y por cuenta de la aplicación no lo impiden del todo: para eso está el **interruptor del registro** (OW-061), una fila de `registration_settings`. Cerrarlo, comprobarlo y reabrirlo:
+
+```bash
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE registration_settings SET registration_open = false"   # cerrar
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -c "SELECT registration_open FROM registration_settings"                              # comprobar: f
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE registration_settings SET registration_open = true"    # reabrir
+```
+
+   Surte efecto al momento y en todas las instancias, sin reiniciar: la aplicación lee la fila en cada registro. Con el registro cerrado, `POST /api/v1/auth/register` da `403 registration-closed` y la pantalla de registro lo dice. Detalles:
+   - **Sin la fila cuenta como cerrado.** Si alguien vacía la tabla, nadie se registra hasta que vuelva a haber fila: `INSERT INTO registration_settings (registration_open) VALUES (true)`.
+   - **Cerrado es para todos**, también para quien recibió una invitación y todavía no tiene cuenta: tiene que esperar a la reapertura. Quien ya tiene cuenta entra y acepta invitaciones igual.
+   - La respuesta es la misma tenga cuenta o no el email, y no se manda ningún correo. Cada intento rechazado deja el evento `auth.register.rejected` en el log, con la IP y sin el email ([observabilidad](observability.md#eventos-de-seguridad)).
+   - Cerrarlo no deshace lo ya registrado: las cuentas de un abuso se deshabilitan según [7.8](#78-queja-por-abuso).
+   - **Un rollback a una versión anterior a OW-061 reabre el registro sin avisar.** Esa versión no conoce `registration_settings` y admite registros aunque la fila diga `false`; pasa igual con la instancia vieja mientras conviven dos versiones durante un despliegue. La fila sigue en `false`, así que el registro se cierra otra vez al volver a la versión nueva. Tampoco tiene `SuspendedMonitorsJob`: lo que ya estaba pausado sigue pausado, pero un monitor que una cuenta deshabilitada reanude con un access token vivo ya no se vuelve a pausar.
 4. **DNS del correo** (SPF, DKIM y DMARC del dominio de envío) en el panel del proveedor: un registro que dejó de validar manda el correo a spam o lo rechaza. La clave de Resend revocada o rotada: 6.7.
 
 ### 7.5 Certificado que no se renueva
@@ -900,7 +913,7 @@ Después de contener: qué se leyó y cuándo (registros, `journalctl`, el audit
 
 **Cuándo:** una persona o una empresa escribe porque OpsWatch hace peticiones a su servidor, o el proveedor del servidor reenvía una queja a su IP. OpsWatch hace peticiones a la URL que pone cualquier usuario registrado, con un `User-Agent` que lo identifica y que lleva una URL de contacto. El límite es de 10 peticiones simultáneas por host de destino y cada monitor, de una cada 30 s como mínimo.
 
-Responde dentro del plazo del proveedor y no la ignores. Identifica y contén primero:
+Responde dentro del plazo del proveedor y no la ignores. Desde OW-061, deshabilitar la cuenta basta para detener sus monitores: la aplicación los pausa sola. El orden:
 
 1. **Qué host y qué cuentas.** Pide el nombre del host al denunciante y los instantes de las peticiones. Los avisos `monitor.host_concentration` y `egress.blocked` del log ayudan: `dc logs --since 24h app | grep -E 'host_concentration|egress.blocked'`. Los monitores que lo apuntan (solo la parte del host de la URL, sin la query string, que puede llevar un token):
 
@@ -908,18 +921,47 @@ Responde dentro del plazo del proveedor y no la ignores. Identifica y contén pr
 docker exec -i "$pg" psql -X -U opswatch -d opswatch -c "SELECT id, organization_id, created_by, interval_seconds, created_at FROM monitors WHERE deleted_at IS NULL AND split_part(split_part(url, '://', 2), '/', 1) ILIKE '%<host>%'"
 ```
 
-2. **Contener.** Hoy no hay una herramienta de administración. Dos opciones, de más brusca a más fina:
-   - Parar la aplicación entera (`dc stop app`): para a **todos** los usuarios, pero es inmediato y reversible (`dc up -d --wait`).
-   - Pausar esos monitores directamente en la base, que es lo que hace la API (estado `PAUSED`, sin siguiente check). Es una escritura fuera de la aplicación: no deja entrada en el audit log ni cierra incidentes. **No probada.**
+2. **Los `OWNER` de esas organizaciones.** Antes de tocar nada: si el creador tiene un cómplice que también es `OWNER`, la organización sigue teniendo un `OWNER` activo y los monitores que creó el cómplice siguen en marcha. Hay que deshabilitar las dos cuentas.
 
 ```bash
-docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE monitor_state SET status = 'PAUSED', status_changed_at = now(), next_check_at = NULL, consecutive_failures = 0, consecutive_successes = 0, updated_at = now() WHERE status <> 'PAUSED' AND monitor_id IN ('<id>', '<id>')"
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -c "SELECT m.organization_id, u.id AS user_id, u.email, u.status FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.role = 'OWNER' AND m.organization_id IN ('<organization_id>', '<organization_id>') ORDER BY m.organization_id, u.email"
 ```
 
-3. **La cuenta.** Deshabilitarla (`UPDATE users SET status = 'DISABLED', version = version + 1, updated_at = now() WHERE id = '<created_by>'`) cierra sus sesiones en el siguiente refresh y le impide entrar. Sin `version = version + 1`, si la aplicación está guardando esa cuenta en ese momento, la devuelve a `ACTIVE`. **No detiene sus monitores** (OW-061 lo cambia): el motor reclama los monitores por su programación y no mira el estado del usuario. Por eso el paso 2 va antes.
-4. **Responder.** Que las peticiones ya pararon, que salen de un servicio de monitorización cuyos usuarios eligen sus destinos, y qué se hizo con la cuenta. Guarda la queja, lo que viste y lo que contestaste (el riesgo es R-09 del [registro de riesgos](../roadmap/risk-register.md)).
+3. **Deshabilitar la cuenta** (o las cuentas) del paso 1, y las de los `OWNER` que correspondan del 2:
 
-Sin probar (**Pendiente (OW-060)**): los dos `UPDATE` no se han ejecutado. Antes de usarlos, prueba el `SELECT` y haz el `UPDATE` primero en staging.
+```bash
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE users SET status = 'DISABLED', version = version + 1, updated_at = now() WHERE id = '<id>' AND status = 'ACTIVE'"
+```
+
+   Cierra sus sesiones en el siguiente refresh y le impide entrar. **`version = version + 1` es obligatorio:** sin él, si la aplicación está guardando esa cuenta en ese momento, su escritura la devuelve a `ACTIVE` sin dejar rastro (`AccountDisablingIT` lo prueba contra un guardado simultáneo, y prueba también que sin la versión se pierde). `UPDATE 0` quiere decir que la cuenta no existe o ya estaba deshabilitada.
+
+   Qué monitores caen, según [`SuspendedMonitorsJob`](../architecture/monitoring-engine.md#suspensión-de-las-cuentas-deshabilitadas):
+   - **Los que creó la cuenta**, en cualquier organización, también si la organización es ajena.
+   - **Todos los de las organizaciones que se quedan sin ningún `OWNER` activo**, los haya creado quien los haya creado.
+
+   Consecuencia: si deshabilitas a un miembro de un equipo con otro `OWNER` activo, ese equipo **no puede reanudar** los monitores que creó esa persona (`409 business-rule-violation`) y tiene que crearlos de nuevo.
+4. **Comprobar que pararon.** El job corre cada 30 s: en menos de un minuto no empieza ningún check nuevo (cuenta el que estuviera en vuelo, con 30 s de tope). Los monitores de esa cuenta, y todos los de las organizaciones que se quedaron sin `OWNER` activo, deben estar en `PAUSED`, y cada uno deja `monitor.suspended` en el log y un `monitor.paused` sin actor en el audit log de su organización:
+
+```bash
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -c "SELECT m.id, m.organization_id, m.created_by, s.status FROM monitors m JOIN monitor_state s ON s.monitor_id = m.id WHERE m.deleted_at IS NULL AND (m.created_by = '<id>' OR m.organization_id IN ('<organization_id>', '<organization_id>')) ORDER BY s.status"
+dc logs --since 5m app | grep monitor.suspended
+```
+
+   Si siguen sin pausar pasado un minuto: mira que la aplicación corre y que `opswatch.monitoring.suspension.enabled` no es `false` ([environments](environments.md#motor-de-monitoreo)), y los `WARN` «Could not pause suspended monitor» del log (una pausa que falla se repite en la vuelta siguiente). Si la aplicación no está en marcha no hay motor tampoco: no se hace ningún check.
+5. **Cerrar el registro** si siguen llegando cuentas del mismo abuso ([7.4](#74-emails-que-no-llegan), punto 3).
+6. **Responder.** Que las peticiones ya pararon, que salen de un servicio de monitorización cuyos usuarios eligen sus destinos, y qué se hizo con la cuenta. Guarda la queja, lo que viste y lo que contestaste (el riesgo es R-09 del [registro de riesgos](../roadmap/risk-register.md)).
+
+**Reactivar una cuenta** es el `UPDATE` inverso, también con `version`:
+
+```bash
+docker exec -i "$pg" psql -X -U opswatch -d opswatch -v ON_ERROR_STOP=1 -c "UPDATE users SET status = 'ACTIVE', version = version + 1, updated_at = now() WHERE id = '<id>' AND status = 'DISABLED'"
+```
+
+**No reanuda nada:** los monitores siguen en `PAUSED` y los reanuda su dueño desde la interfaz o la API.
+
+**Residual aceptado.** El access token de una cuenta deshabilitada vale hasta 15 minutos. En ese rato puede editar un monitor de su organización (cambiar su URL, por ejemplo), pero no crear ni reanudar ninguno: eso da `409`, y el job vuelve a pausar lo que reanude ([T-26](../security/threat-model.md)). Si no puedes esperar, `dc stop app` lo corta todo, a **todos** los usuarios, y se deshace con `dc up -d --wait`.
+
+Lo que sigue sin probar en un servidor real (**Pendiente (OW-060)**): ni los `UPDATE` ni el job se han ejecutado en staging o producción. El `UPDATE` de `users` está probado contra un guardado simultáneo (`AccountDisablingIT`) y el job contra PostgreSQL con Testcontainers, pero no en un servidor. Antes de usarlos, prueba el `SELECT` y haz el `UPDATE` primero en staging.
 
 ### 7.9 El servidor se perdió
 
@@ -975,8 +1017,9 @@ Reunido para que nadie lo descubra a las 3 de la mañana:
 
 - **Rotar la clave de cifrado de datos** ni la de huella ([6.4](#64-clave-de-cifrado-de-datos), [6.5](#65-clave-de-huella)): exigen cambiar `deploy/compose.yml` y el código.
 - **Rotar la clave JWT con ventana de transición:** `compose.yml` no pasa `previous-public-key` ([6.3](#63-clave-jwt)).
-- **Cerrar el registro** si el cupo del correo se agota o hay abuso ([7.4](#74-emails-que-no-llegan)). Llega con OW-061.
-- **Suspender una cuenta o sus monitores desde la aplicación:** no hay herramienta de administración ([7.8](#78-queja-por-abuso)). Deshabilitar al usuario no detiene sus monitores hasta OW-061.
+- **Administrar cuentas desde la aplicación:** no hay pantalla ni API de administración, a propósito: un rol de administrador es otra superficie de ataque y con un solo operador no compensa. Deshabilitar una cuenta, reactivarla y cerrar o abrir el registro son `UPDATE` por SQL ([7.4](#74-emails-que-no-llegan), [7.8](#78-queja-por-abuso)); la aplicación hace el resto. Tampoco hay un script que los envuelva.
+- **Reanudar los monitores de una cuenta que se reactiva:** reactivarla no reanuda nada. Los reanuda su dueño. Y un equipo no puede reanudar los que creó una persona deshabilitada: tiene que crearlos de nuevo ([7.8](#78-queja-por-abuso)).
+- **Abrir el registro solo a quien tiene una invitación:** cerrado es para todos ([7.4](#74-emails-que-no-llegan)).
 - **Un rollback de producción por workflow:** solo automático tras un smoke rojo, o a mano en el servidor ([4](#4-rollback)).
 - **Dos `rollback` seguidos:** el segundo da 13. Para ir más atrás hay que desplegar un digest concreto.
 - **Desplegar a producción otra cosa que un tag** de `main`, y **a staging otra cosa que un commit de `main`**.

@@ -54,6 +54,11 @@ opswatch:
       # Sin motor en el contexto compartido: haría peticiones reales por cada monitor que crean los tests (el DNS falso
       # resuelve api.example.com a una IP pública). Los tests del motor lo activan en su propio contexto (OW-026)
       enabled: false
+    suspension:
+      # Sin el job en el contexto compartido: pausaría, a mitad de otro test, los monitores de las cuentas que ese test
+      # deshabilita (o que deja deshabilitadas) en la base compartida. Los tests del job lo construyen a mano y lo llaman
+      # (OW-061)
+      enabled: false
   notification:
     recipients:
       # Los tests de canales comparten usuarios y organizaciones, y los 20 por hora de producción se sumarían entre ellos;

@@ -14,6 +14,7 @@ public enum ProblemCode {
     UNAUTHENTICATED("unauthenticated", HttpStatus.UNAUTHORIZED, "Authentication required"),
     INVALID_CREDENTIALS("invalid-credentials", HttpStatus.UNAUTHORIZED, "Invalid credentials"),
     EMAIL_NOT_VERIFIED("email-not-verified", HttpStatus.FORBIDDEN, "Email not verified"),
+    REGISTRATION_CLOSED("registration-closed", HttpStatus.FORBIDDEN, "Registration closed"),
     ACCESS_DENIED("access-denied", HttpStatus.FORBIDDEN, "Access denied"),
     RESOURCE_NOT_FOUND("resource-not-found", HttpStatus.NOT_FOUND, "Resource not found"),
     METHOD_NOT_ALLOWED("method-not-allowed", HttpStatus.METHOD_NOT_ALLOWED, "Method not allowed"),

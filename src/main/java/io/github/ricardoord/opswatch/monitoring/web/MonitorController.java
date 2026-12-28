@@ -97,7 +97,9 @@ class MonitorController {
                             schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(
             responseCode = "409",
-            description = "The project already has a monitor with this name, whatever its case",
+            description = "conflict: the project already has a monitor with this name, whatever its case."
+                    + " business-rule-violation: monitoring is suspended in the organization (it has no active owner)"
+                    + " or the caller's account cannot start monitors (it is disabled)",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
@@ -331,7 +333,10 @@ class MonitorController {
                             schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(
             responseCode = "409",
-            description = "It is not paused",
+            description =
+                    "conflict: it is not paused. business-rule-violation: the monitor is suspended (its creator is"
+                            + " disabled, or its organization has no active owner) or the caller's account cannot start"
+                            + " monitors (it is disabled)",
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,

@@ -44,7 +44,13 @@ final class AuditDetails {
     /** {@code monitor.deleted}: the cause is {@code request} or {@code project-deleted}. */
     record MonitorDeleted(String name, UUID projectId, String cause) {}
 
-    /** {@code monitor.paused} and {@code monitor.resumed}. */
+    /**
+     * {@code monitor.paused}: the cause is {@code request} or {@code account-disabled}, and then the entry has no actor.
+     * Entries written before the cause existed have none, and stay valid.
+     */
+    record MonitorPaused(UUID projectId, String cause) {}
+
+    /** {@code monitor.resumed}. */
     record MonitorProject(UUID projectId) {}
 
     /** {@code channel.created}: {@code projectId} is null for a channel of every project. */

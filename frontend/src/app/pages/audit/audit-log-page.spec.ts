@@ -128,6 +128,24 @@ describe('AuditLogPage', () => {
     expect(text(cells[1]?.querySelector('.c-details'))).toBe('');
   });
 
+  it('says why a monitor was paused by the system, keeps its link, and names OpsWatch as the actor', async () => {
+    const app = await open('OWNER', [
+      auditEntry({ id: 'a', action: 'monitor.paused', actor: null, target: { type: 'monitor', id: 'm1' }, details: { projectId: 'p1', cause: 'account-disabled' }, requestId: null }),
+      auditEntry({ id: 'b', action: 'monitor.paused', target: { type: 'monitor', id: 'm2' }, details: { projectId: 'p1', cause: 'request' }, requestId: null }),
+      auditEntry({ id: 'c', action: 'monitor.paused', target: { type: 'monitor', id: 'm3' }, details: { projectId: 'p1' }, requestId: null }),
+      auditEntry({ id: 'd', action: 'monitor.resumed', target: { type: 'monitor', id: 'm4' }, details: { projectId: 'p1', cause: 'account-disabled' }, requestId: null }),
+    ]);
+
+    expect(rows(app).map((row) => [row[1], row[3]])).toEqual([
+      ['OpsWatch', 'Paused because an account is disabled View monitor'],
+      ['Ana Ruiz', 'View monitor'],
+      ['Ana Ruiz', 'View monitor'],
+      ['Ana Ruiz', 'View monitor'],
+    ]);
+    const first = app.root.querySelector('tbody tr') as HTMLElement;
+    expect(link(first, 'View monitor')?.getAttribute('href')).toBe('/orgs/o1/projects/p1/monitors/m1');
+  });
+
   it('draws what the API sends as plain text', async () => {
     const hostile = '<img src=x onerror=alert(1)>';
     const app = await open('OWNER', [

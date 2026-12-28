@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   fieldMessage,
   fieldMessages,
+  isRuleViolation,
   isStaleWrite,
   problemMessage,
   retryMessage,
+  ruleViolationText,
   showsReference,
   toProblem,
 } from './problem';
@@ -78,6 +80,29 @@ describe('showsReference', () => {
     expect(
       showsReference({ status: 401, code: 'invalid-credentials', requestId: 'r', errors: [] }),
     ).toBe(false);
+  });
+
+  it('is quiet for a closed registration', () => {
+    const problem = { status: 403, code: 'registration-closed', requestId: 'r', errors: [] };
+    expect(problemMessage(problem)).toBe('Registration is closed right now.');
+    expect(showsReference(problem)).toBe(false);
+  });
+});
+
+describe('ruleViolationText', () => {
+  const base = { status: 409, code: 'business-rule-violation', errors: [] };
+
+  it('is the detail of a 409 business-rule-violation', () => {
+    const problem = { ...base, detail: 'This account cannot start monitors.' };
+    expect(isRuleViolation(problem)).toBe(true);
+    expect(ruleViolationText(problem)).toBe('This account cannot start monitors.');
+  });
+
+  it('is undefined without a detail, with a blank one, or for another problem', () => {
+    expect(ruleViolationText(base)).toBeUndefined();
+    expect(ruleViolationText({ ...base, detail: '  ' })).toBeUndefined();
+    expect(ruleViolationText({ ...base, status: 409, code: 'conflict', detail: 'x' })).toBeUndefined();
+    expect(isRuleViolation({ ...base, status: 422 })).toBe(false);
   });
 });
 

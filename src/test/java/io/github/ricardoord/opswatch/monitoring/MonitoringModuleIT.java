@@ -7,6 +7,7 @@ import io.github.ricardoord.opswatch.TestEncryptionKeys;
 import io.github.ricardoord.opswatch.egress.EgressHttpClients;
 import io.github.ricardoord.opswatch.egress.TargetPolicy;
 import io.github.ricardoord.opswatch.organization.AccessControl;
+import io.github.ricardoord.opswatch.organization.AccountSuspensions;
 import io.github.ricardoord.opswatch.organization.ProjectDeleted;
 import io.github.ricardoord.opswatch.organization.ProjectDirectory;
 import java.time.Duration;
@@ -42,6 +43,10 @@ class MonitoringModuleIT {
 
     @MockitoBean
     private ProjectDirectory projects;
+
+    /** Only what {@code MonitorService} needs to exist: these tests delete monitors, they do not create or resume them. */
+    @MockitoBean
+    private AccountSuspensions suspensions;
 
     @MockitoBean
     private TargetPolicy targets;

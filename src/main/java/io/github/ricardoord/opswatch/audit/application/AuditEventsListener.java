@@ -181,13 +181,17 @@ class AuditEventsListener {
 
     @EventListener
     void on(MonitorPaused event) {
+        String cause = switch (event.cause()) {
+            case REQUEST -> "request";
+            case ACCOUNT_DISABLED -> "account-disabled";
+        };
         write(
                 event.organizationId(),
                 event.occurredAt(),
                 event.pausedBy(),
                 AuditAction.MONITOR_PAUSED,
                 event.monitorId(),
-                new AuditDetails.MonitorProject(event.projectId()));
+                new AuditDetails.MonitorPaused(event.projectId(), cause));
     }
 
     @EventListener

@@ -33,7 +33,7 @@ import {
 } from '../../core/monitoring/monitoring-api';
 import { Versioned } from '../../core/http/versioned';
 import { can } from '../../core/permissions/permissions';
-import { Problem, toProblem } from '../../core/problem/problem';
+import { Problem, isRuleViolation, ruleViolationText, toProblem } from '../../core/problem/problem';
 import { injectCompact, injectNow, injectVisibleRefresh } from '../../core/timers/page-timers';
 import { ToastService } from '../../core/toast/toast.service';
 import { ShellNotFound } from '../../shell/shell-not-found';
@@ -153,7 +153,11 @@ type Mode = 'initial' | 'refresh';
           <ow-monitor-incident-notice [orgId]="orgId" [entry]="incident()" />
 
           @if (actionProblem(); as failure) {
-            <ow-problem-alert [problem]="failure" />
+            <ow-problem-alert
+              [problem]="failure"
+              [text]="ruleText(failure)"
+              [quiet]="isRuleViolation(failure)"
+            />
           }
 
           <div class="detail-grid">
@@ -653,6 +657,9 @@ export class MonitorDetailPage {
   protected stat(window: StatsWindow): MonitorStats | undefined {
     return this.stats()[window];
   }
+
+  protected readonly isRuleViolation = isRuleViolation;
+  protected readonly ruleText = ruleViolationText;
 
   protected async pause(): Promise<void> {
     await this.change(() => this.api.pause(this.monitorId), 'Monitor paused');

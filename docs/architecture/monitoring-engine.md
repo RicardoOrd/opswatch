@@ -1,6 +1,6 @@
 # Motor de monitoreo
 
-Estado: diseño inicial · Última revisión: 2026-12-14 (OW-041) · Decisiones: [ADR-006](../adr/ADR-006-check-scheduling.md), [ADR-007](../adr/ADR-007-http-client-and-concurrency.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
+Estado: diseño inicial · Última revisión: 2026-12-28 (OW-061) · Decisiones: [ADR-006](../adr/ADR-006-check-scheduling.md), [ADR-007](../adr/ADR-007-http-client-and-concurrency.md), [ADR-008](../adr/ADR-008-check-results-storage.md)
 
 Es la pieza central de OpsWatch y la que decide si el producto es correcto. Este documento cubre la programación, la concurrencia, el cliente HTTP, la evaluación, la persistencia, la presión de carga y los modos de fallo.
 
@@ -141,13 +141,41 @@ Propiedades:
 
 | Acción | Efecto sobre `monitor_state` |
 |---|---|
-| Pausar | `status = PAUSED`, `next_check_at = NULL`, contadores a cero. Publica `MonitorPaused` |
-| Reanudar | `status = PENDING`, `next_check_at = now + jitter`. Contadores a cero |
+| Pausar | `status = PAUSED`, `next_check_at = NULL`, contadores a cero. Publica `MonitorPaused` (`cause = REQUEST`) |
+| Suspender (OW-061) | Igual que pausar, por [`SuspendedMonitorsJob`](#suspensión-de-las-cuentas-deshabilitadas). Publica `MonitorPaused` con `cause = ACCOUNT_DISABLED` y sin `pausedBy` |
+| Reanudar | `status = PENDING`, `next_check_at = now + jitter`. Contadores a cero. Un monitor suspendido no se reanuda (`409`) |
 | Borrar | Igual que pausar, más `monitors.deleted_at`. Publica `MonitorDeleted` |
 | Cambiar el intervalo | `next_check_at = min(next_check_at, now + nuevo intervalo)`. Si está pausado, sigue en `NULL` |
 | Borrar el proyecto | `monitoring` recibe `ProjectDeleted` y borra sus monitores |
 
 Todas bloquean la fila de `monitor_state` (`FOR UPDATE`) antes de escribir, y leen el monitor después, ya con el bloqueo tomado: un borrado que se adelantó se ve como `404`. El borrado bloquea también la fila de `monitors` (`FOR UPDATE`, siempre después de la de `monitor_state`, el orden que sigue el `PATCH`) y la lee como quedó confirmada, así que no falla por la versión que acaba de escribir un `PATCH` (OW-044). Si hay un check en vuelo cuando se pausa, su resultado se guarda al volver, pero no cambia el estado: la transacción del resultado ve `PAUSED` y no aplica ninguna transición. Si además se reanudó antes de que volviera, tampoco: el check empezó antes de `status_changed_at` (OW-027).
+
+### Suspensión de las cuentas deshabilitadas
+
+**El problema (OW-061).** Deshabilitar una cuenta le impide entrar, pero sus monitores seguían enviando peticiones: `CLAIM` no mira la cuenta, solo la programación. Y nada en el código escribe `DISABLED`: lo hace el operador por SQL ([runbook](../devops/runbook.md#78-queja-por-abuso)), y un `UPDATE` no publica eventos.
+
+**Qué se suspende.** Los monitores que creó una cuenta `DISABLED`, en cualquier organización, y todos los de una organización que se quedó sin ningún `OWNER` activo. Con otro `OWNER` activo, solo caen los que creó la cuenta deshabilitada. Quién es quién lo decide `organization` ([`AccountSuspensions`](modules.md#organization)): `monitoring` no lee `users` ni `memberships`.
+
+**Un job que reconcilia, no un listener.** `SuspendedMonitorsJob` compara cada `opswatch.monitoring.suspension.interval` (30 s) lo que hay con lo que debe haber:
+
+1. `AccountSuspensions.current()`. Sin cuentas deshabilitadas, que es lo normal, la vuelta termina aquí: una consulta.
+2. `MonitorRepository.findScheduledIdsSuspendedBy`: los ids de los monitores no borrados y no pausados que esas cuentas u organizaciones cubren. Las consultas reciben los ids como `uuid[]` (`= ANY`), no como una lista `IN`: el driver admite 65 535 parámetros por sentencia, y deshabilitar cuentas en masa tras un registro abusivo no debe poder romper el job.
+3. Para cada id, `MonitorService.pauseSuspended(id)`, **en su transacción propia**: bloquea `monitor_state` (`FOR UPDATE`) y después lee el monitor, el orden de siempre. Un monitor ya pausado o borrado entretanto no se toca y no publica nada. Si una pausa falla, el job registra un `WARN` con el id y sigue con las demás; la vuelta siguiente la repite.
+4. Después del commit, el evento de seguridad `monitor.suspended` ([observabilidad](../devops/observability.md#eventos-de-seguridad)): ids, nunca el nombre ni la URL.
+
+**Por qué reconcilia.** También corrige lo que una cuenta deshabilitada haga con un access token que aún no caducó (15 minutos): si reanuda un monitor, la vuelta siguiente lo vuelve a pausar. Un evento al deshabilitar no lo habría hecho, y de todos modos no existe.
+
+**Por qué pausa y no se salta.** Un monitor que el motor ignorara seguiría diciendo `UP` sin comprobar nada. `PAUSED` es la verdad, y como toda pausa resuelve el incidente abierto (como `MONITOR_PAUSED`, [sin actor](incident-lifecycle.md#3-estados)). El motor no cambia: comprobar la cuenta dentro del `CLAIM` metería las escrituras del incidente y del audit log en su transacción, y un solo monitor con problemas lo detendría entero.
+
+**Idempotente y sin coordinación.** Dos instancias a la vez pausan cada monitor una vez: con el bloqueo tomado, la segunda lo encuentra pausado y no hace nada.
+
+**Por qué `fixedRate` y no `fixedDelay`.** Con hilos virtuales, Spring ejecuta **todas** las tareas `fixedDelay` en un solo hilo, el mismo del dispatcher del motor (cada segundo). Pausar cientos de monitores ahí frenaría los checks de todos. Las tareas `fixedRate` van a su propio hilo. El precio es que una vuelta más lenta que el intervalo se solaparía con la siguiente, y por eso `pauseSuspended` lleva una guarda (`AtomicBoolean`): una vuelta que encuentra otra en curso en la misma instancia sale al momento, porque la que corre ya tiene en la mano los mismos monitores. La regla vale para todo job que pueda tardar: `fixedRate` con esa guarda, o `cron`.
+
+**Cuánto tarda.** Unos 30 s hasta la pausa, más el check que ya estuviera en vuelo (30 s de tope): menos de un minuto para dejar de empezar checks. Ese resultado se guarda y no cambia el estado, como en cualquier pausa.
+
+**Reactivar la cuenta no reanuda nada:** los monitores siguen en `PAUSED` y los reanuda su dueño. Mientras la suspensión dure, `resume` da `409 business-rule-violation`, y también `create` si la organización no tiene un `OWNER` activo ([endpoints](../api/endpoints-v1.md#monitores-monitoring)).
+
+Se desactiva con `opswatch.monitoring.suspension.enabled=false` ([propiedades](../devops/environments.md#motor-de-monitoreo)): lo hace el perfil `test` y todo contexto de test sin ese perfil. Es independiente del motor.
 
 ## 4. Modelo de concurrencia
 
@@ -492,6 +520,7 @@ Implementadas en OW-030: los nombres en `EngineMetrics` y los buckets en `applic
 | Falla la inserción del resultado | Se pierde un check | Métrica de errores y log. El siguiente check vuelve a evaluar el estado |
 | Dos instancias con relojes distintos | Lag mal medido | NTP. En un solo host, el reloj es común |
 | Bug en `incident` que lanza una excepción | Se revierten los resultados de checks con transición | Alerta sobre `outcome="ERROR"`. El check se registra de nuevo en el siguiente intervalo |
+| Una cuenta deshabilitada con sus monitores en marcha | Siguen enviando peticiones a un tercero hasta que `SuspendedMonitorsJob` los pausa (T-26) | El job corre cada 30 s: menos de un minuto hasta que no empieza ningún check nuevo. Si no corre, el operador lo ve en que no sale `monitor.suspended` y sus monitores no están en `PAUSED` ([runbook 7.8](../devops/runbook.md#78-queja-por-abuso)) |
 | Agotamiento de puertos efímeros (muchas conexiones nuevas) | Errores de conexión propios | Vigilar `TIME_WAIT` en los benchmarks ([plan](../performance/benchmark-plan.md)) |
 
 ## 16. Pruebas del motor

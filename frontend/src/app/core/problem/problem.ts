@@ -27,6 +27,7 @@ const QUIET_CODES: ReadonlySet<string> = new Set([
   'invalid-token',
   'rate-limited',
   'unauthenticated',
+  'registration-closed',
 ]);
 
 const MESSAGES: Readonly<Record<string, string>> = {
@@ -42,6 +43,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'method-not-allowed': 'That action is not supported.',
   'not-acceptable': 'The server could not answer in a format this page understands.',
   conflict: 'That conflicts with something that already exists.',
+  'registration-closed': 'Registration is closed right now.',
   'business-rule-violation': 'That action is not allowed in the current state.',
   'concurrent-modification': 'Someone else changed this at the same time. Reload and try again.',
   'precondition-failed': 'This changed since you loaded it. Reload and try again.',
@@ -159,6 +161,21 @@ function fallbackCode(status: number): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A `409 business-rule-violation`: the action is refused in the current state, and the `detail` says why. */
+export function isRuleViolation(problem: Problem): boolean {
+  return problem.status === 409 && problem.code === 'business-rule-violation';
+}
+
+/**
+ * The `detail` of a `409 business-rule-violation`, to show in place of the generic message. It
+ * says what is wrong and what to do. `undefined` when the problem is another one or has no detail.
+ */
+export function ruleViolationText(problem: Problem): string | undefined {
+  return isRuleViolation(problem) && problem.detail !== undefined && problem.detail.trim() !== ''
+    ? problem.detail
+    : undefined;
 }
 
 /** A stale write: someone else changed the resource, so the page offers to reload it. */
