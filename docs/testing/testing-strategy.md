@@ -256,7 +256,7 @@ Solo la galería simula datos: la lista de monitores y el detalle y la edición 
 2. `docker compose --profile mail up -d --wait postgres mailpit`.
 3. `./mvnw -B -DskipTests package`: el jar con la interfaz, que deja además las dependencias de `frontend/` para `ng serve`.
 4. `bash e2e/scripts/start-app.sh` en segundo plano y espera a `/actuator/health` (puerto de gestión 8081).
-5. `npm ci` y `npx playwright install --with-deps chromium webkit` en `e2e/`.
+5. `npm ci` y `scripts/install-browsers.sh` en `e2e/`: Chromium y WebKit con sus paquetes del sistema, que salen de la caché ([CI/CD](../devops/ci-cd.md)).
 6. `npm run test:all`: los tres proyectos; Playwright arranca el proxy, el destino de prueba y `ng serve`. Si falla, sube `e2e/playwright-report` y `e2e/test-results` (con las trazas) y el log de la aplicación.
 
 El job es un check obligatorio de `main` desde OW-052 ([CI/CD](../devops/ci-cd.md)). Dependabot vigila `e2e/` (grupo `playwright`).

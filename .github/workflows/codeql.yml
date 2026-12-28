@@ -43,6 +43,7 @@ jobs:
           persist-credentials: false
       # Solo Java necesita JDK y Maven: el build de CodeQL para JavaScript y TypeScript lee frontend/ tal cual
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        id: java
         if: matrix.language == 'java-kotlin'
         with:
           distribution: temurin
@@ -51,6 +52,15 @@ jobs:
           # Solo la lee. Este job acaba antes que `build` y, si la guardara, dejaría una caché sin los plugins de test: con
           # la clave ya ocupada nadie la completa, y cada job los volvería a pedir a Maven Central (429)
           cache-read-only: true
+      # Si cambió el pom.xml, la última que haya (ver `build` en ci.yml)
+      - name: Última caché de Maven
+        if: matrix.language == 'java-kotlin' && steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # La misma ruta que usa setup-java, escrita igual: forma parte de la identidad de la caché
+          path: /home/runner/.m2/repository
+          key: ${{ steps.java.outputs.cache-primary-key }}
+          restore-keys: setup-java-Linux-x64-maven-
       # Sin input extra: la CLI recoge sola los model packs de .github/codeql/extensions (ahí, el modelo de JdbcClient,
       # que CodeQL 2.27.7 no trae y sin el cual java/sql-injection no ve las consultas armadas con JdbcClient.sql)
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
