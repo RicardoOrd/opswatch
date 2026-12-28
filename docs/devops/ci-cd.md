@@ -79,6 +79,9 @@ Decisiones:
 | Permisos por job, `contents: read` por defecto | Cada job tiene solo lo que usa |
 | `cancel-in-progress` solo en los PR | En un PR, un push nuevo cancela la ejecución anterior. En `main` no se cancela: cada merge publica su imagen |
 | Solo `build` guarda la caché de Maven; `e2e` y CodeQL la leen (`cache-read-only`) | La guarda el primer job que termina, y nadie la completa después. CodeQL solo compila y acababa antes: la dejaba sin Surefire, cada job lo volvía a pedir a Maven Central y a veces caía con un `429` |
+| Si cambió el `pom.xml`, los tres jobs parten de la última caché de Maven (`actions/cache/restore` con `restore-keys`) | `setup-java` empieza de cero a propósito cuando cambia la clave, y bajarlo todo es lo que provoca el `429`. A cambio, la caché acumula versiones viejas: si crece demasiado, se borran las `setup-java-Linux-x64-maven-*` con `gh cache delete` y `build` guarda una limpia |
+| Maven reintenta 8 veces un `429` o un `503` (`.mvn/maven.config`; 3 por defecto) | La espera crece en cada intento, hasta unos 3 minutos en total. Vale también dentro del `Dockerfile`, que no usa la caché de los demás jobs. No cubre la descarga del propio Maven, que hace `mvnw` |
+| Los paquetes de Ubuntu de los navegadores van en la caché y su descarga tiene un tope ([`install-browsers.sh`](../../e2e/scripts/install-browsers.sh)) | Son 140 MB en cada `e2e`, y el espejo del runner a veces va a 150 kB/s: el paso pasaba de 40 s a 15 minutos, o agotaba el límite del job. Si la descarga no termina a tiempo, sigue con `archive.ubuntu.com` |
 | Comentarios de gitleaks desactivados | Pedirían `pull-requests: write`. El resultado se ve en el check |
 | Etiquetas OCI `source` y `revision` | Enlazan el paquete de GHCR con el repositorio y con el commit |
 | Los jobs no tienen `name:` | El id del job es el nombre del check obligatorio. Cambiarlo rompería la protección de `main` |
