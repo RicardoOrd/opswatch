@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-28
 **Decisión de negocio (Ricardo):** OpsWatch se despliega en la VM ARM de Oracle que ya existe, sin dividirla ni contratar otra. Convive con los servicios que ya corren ahí.
-**Estado:** aprobado el 2026-12-28 | F1a y F1b en curso
+**Estado:** aprobado el 2026-12-28 | F1a y F1b hechas; sigue la F2
 
 Decisiones tomadas:
 
@@ -147,7 +147,7 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
 
 ### F1b · Servidor compartido (OW-063, #201; 2026-12-28)
 
-- **Rama** `feat/ow-063-servidor-compartido`, PR #203.
+- **Mergeada** en el PR #203 (`c17c792`, 2026-12-29).
 - **Desvíos:**
   - El sitio de Caddy pone el `X-Forwarded-For` con una sola IP, la del cliente según el servidor. El plan decía que Caddy ponía el suyo, pero con un `trusted_proxies` global de otro servicio habría conservado la cadena del cliente.
   - La unidad del firewall no lleva `RemainAfterExit` ni `PartOf`: es el `Wants` de Docker el que la repite en cada arranque.
@@ -158,7 +158,7 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
   - Una lectura de iptables que falla no es una regla que falta: se repite, y si sigue sin poder leerse, el firewall no se da por bueno. Que una cadena no existe lo decide la lista entera y no el texto del error, que cambia con la versión (el iptables 1.8.7 de Ubuntu 22.04 dice «is incompatible»).
   - Con la aplicación caída, la clave de staging y el token de la baja quedan en el registro general de Caddy. Se acepta: taparlo callaría los errores de los demás sitios (threat model, §7).
 - **Revisión independiente:** una pasada, sin bloqueantes. Los tres hallazgos importantes (un Caddyfile a medias con el disco lleno, un firewall colgado que retiene a Docker y una copia diaria que arranca Docker) están corregidos y tienen su prueba en rojo.
-- **Puerto 443 en los runners:** algo ajeno a la prueba lo tiene a veces (visto en ARM y, en `main`, en amd64). `install-caddy.sh` comprueba que Caddy responde, dice quién tiene el puerto y reintenta.
+- **Puerto 443 en los runners:** en algunos, un proceso del propio runner (`outbound-proxy`) escucha en `127.0.0.2:443` y no se va, así que reintentar no servía. El Caddy de las pruebas escucha solo en `127.0.0.1`, que es donde lo buscan todas. En el servidor no cambia nada.
 - **Para la F2:** todo lo del servidor real está sin probar: el Caddy y el firewall con los demás servicios, un reinicio del servidor, Let's Encrypt y R2. Recargar Caddy y aplicar el firewall piden el visto bueno de Ricardo en el momento.
 
 ## Pendiente de decidir

@@ -371,6 +371,9 @@ flow.describe('members and invitations', () => {
     // Resending sends a new email and the previous link dies at once
     await page.getByRole('button', { name: `Resend invitation to ${invitee.email}`, exact: true }).click();
     await expect(toast(page, 'Invitation sent again')).toBeVisible();
+    // On a phone the toast slides in over the buttons of the last row: a tap on its edge in that moment is lost
+    await page.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+    await expect(toast(page, 'Invitation sent again')).toHaveCount(0);
     const second = await invitationToken(invitee.email, 1);
     expect(second).not.toBe(first);
     expect(await acceptStatus(api, inviteeToken, first), 'the link of the first email').toBe(400);
