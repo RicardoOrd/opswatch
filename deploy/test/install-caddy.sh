@@ -2,8 +2,8 @@
 # El Caddy del sistema de las pruebas (deploy/test/run.sh): el mismo que tendrá el servidor, no un contenedor. Instala el
 # binario oficial de GitHub, comprobado contra una suma SHA-256 fijada aquí, el usuario y el grupo `caddy` y una unidad de systemd
 # como la del paquete oficial, con un Caddyfile propio del «servidor»: certificados de su CA interna (`local_certs`), solo HTTP/1.1
-# y HTTP/2, y un sitio de otro servicio (el vecino de checks/neighbour.sh). Los sitios de OpsWatch NO van aquí: los instala
-# caddy-site.sh, como en el servidor.
+# y HTTP/2, solo en 127.0.0.1, y un sitio de otro servicio (el vecino de checks/neighbour.sh). Los sitios de OpsWatch NO van aquí:
+# los instala caddy-site.sh, como en el servidor.
 #
 #   install-caddy.sh install    instala y arranca Caddy
 #   install-caddy.sh remove     lo quita todo (solo lo que `install` puso; no actúa si no lo instaló esta prueba)
@@ -64,27 +64,19 @@ answers() {
 }
 
 # `systemctl start` no basta: la unidad del paquete es `Type=notify`, y con el 443 ocupado Caddy avisa de que está listo y muere
-# después, así que el arranque sale con 0. En los runners de GitHub algo ajeno a la prueba tiene a veces el 443 (visto el
-# 2026-12-28 en ARM): se dice quién lo tiene y se reintenta seis veces. Si no se libera, falla con ese dato
+# después, así que el arranque sale con 0. Si no responde, se dice quién tiene los puertos
 start_caddy() {
-  local attempt second
-  for attempt in 1 2 3 4 5 6; do
-    systemctl reset-failed caddy > /dev/null 2>&1 || true
-    systemctl start caddy > /dev/null 2>&1 || true
-    for second in 1 2 3 4 5; do
-      if answers; then
-        ((attempt == 1)) || echo "Aviso: Caddy arrancó al intento ${attempt}"
-        return 0
-      fi
-      systemctl is-active --quiet caddy || break
-      sleep 1
-    done
-    echo "Aviso: Caddy no arrancó (intento ${attempt}, segundo ${second}). Quién tiene los puertos 80 y 443:"
-    ss -Htanp '( sport = :80 or sport = :443 )' 2>&1 | sed 's/^/  /'
-    sleep 5
+  local _
+  systemctl start caddy > /dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    answers && return 0
+    systemctl is-active --quiet caddy || break
+    sleep 1
   done
+  echo "Aviso: Caddy no responde. Quién tiene los puertos 80 y 443:"
+  ss -Htanp '( sport = :80 or sport = :443 )' 2>&1 | sed 's/^/  /'
   journalctl -u caddy --no-pager -o cat -n 20 2> /dev/null
-  die "Caddy no arrancó en ${attempt} intentos"
+  die "Caddy no arrancó"
 }
 
 install_caddy() {
@@ -116,6 +108,9 @@ install_caddy() {
   cat > /etc/caddy/Caddyfile << 'EOF'
 # El Caddyfile del «servidor» de las pruebas: opciones propias de un servidor que sirve a más gente, y un sitio de otro servicio.
 {
+	# Solo donde lo buscan las pruebas. En algunos runners de GitHub, un proceso suyo (`outbound-proxy`) escucha en 127.0.0.2:443, y
+	# pedir el 443 de todas las direcciones choca con él
+	default_bind 127.0.0.1
 	local_certs
 	servers {
 		protocols h1 h2

@@ -276,8 +276,6 @@ up() {
     cat "${STATE}/out/install-caddy.log"
     die "no se pudo instalar Caddy"
   }
-  # Si algo tenía el 443, que se vea aunque al final arrancara
-  grep -A 8 '^Aviso' "${STATE}/out/install-caddy.log"
   pull_images &
   local pull_pid=$!
   prepare
