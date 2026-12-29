@@ -16,9 +16,11 @@
 #
 # PostgreSQL arranca como root y baja al UID 70, así que no lee un fichero 0400 del UID 10001. Tiene el suyo,
 # postgres.password: mismo valor, 0400 de root. Cada usuario lee solo el suyo y ninguno ve el del otro. Staging crea
-# además la clave que abre ese entorno en Caddy (/etc/opswatch/caddy/staging-key, 0400 de root).
+# además la clave que abre ese entorno en el Caddy del servidor (/etc/opswatch/caddy/staging-key): 0440 de root y del grupo `caddy`, que
+# es el que lee Caddy (caddy-site.sh no instala el sitio sin una clave que ese usuario pueda leer). Su directorio es 0710 de root y del
+# grupo caddy, y /etc/opswatch 0711: Caddy atraviesa los directorios hasta la clave sin poder listar nada más.
 #
-# Variables, para las pruebas: OPSWATCH_ETC (por defecto /etc/opswatch).
+# Variables, para las pruebas: OPSWATCH_ETC (por defecto /etc/opswatch) y OPSWATCH_CADDY_GROUP (caddy).
 set -euo pipefail
 
 readonly APP_UID=10001
@@ -44,11 +46,13 @@ for tool in openssl flock; do
 done
 
 etc=${OPSWATCH_ETC:-/etc/opswatch}
+caddy_group=${OPSWATCH_CADDY_GROUP:-caddy}
 env_dir=${etc}/${environment}
 secrets=${env_dir}/secrets
 
 umask 077
-install -d -m 0755 -o 0 -g 0 "${etc}"
+# 0711: quien no es root atraviesa el directorio hasta lo que sabe que hay (la clave de Caddy) sin poder listarlo
+install -d -m 0711 -o 0 -g 0 "${etc}"
 install -d -m 0750 -o 0 -g 0 "${env_dir}"
 install -d -m 0700 -o 0 -g 0 "${secrets}"
 
@@ -59,11 +63,11 @@ flock 9
 # Escribe el valor que llega por la entrada estándar en <ruta> si no existe. Primero a un temporal del mismo
 # directorio, con su dueño y modo ya puestos: nunca hay un fichero a medias con permisos de más
 write_new() {
-  local path=$1 owner=$2 tmp
+  local path=$1 owner=$2 group=${3:-$2} mode=${4:-0400} tmp
   tmp=$(mktemp "${path}.XXXXXX")
   cat > "${tmp}"
-  chown "${owner}:${owner}" "${tmp}"
-  chmod 0400 "${tmp}"
+  chown "${owner}:${group}" "${tmp}"
+  chmod "${mode}" "${tmp}"
   mv -n "${tmp}" "${path}"
   rm -f "${tmp}"
 }
@@ -140,15 +144,20 @@ else
 fi
 
 if [[ ${environment} == staging ]]; then
-  install -d -m 0700 -o 0 -g 0 "${etc}/caddy"
+  getent group "${caddy_group}" > /dev/null || {
+    echo "Error: no existe el grupo ${caddy_group}, con el que lee Caddy la clave de staging (lo crea el paquete de Caddy)" >&2
+    exit 1
+  }
+  install -d -m 0710 -o 0 -g "${caddy_group}" "${etc}/caddy"
   staging_key=${etc}/caddy/staging-key
   if [[ -s ${staging_key} ]]; then
-    fix_perms "${staging_key}" 0
+    chown "0:${caddy_group}" "${staging_key}"
+    chmod 0440 "${staging_key}"
     echo "Se conserva ${staging_key}"
   else
     rm -f "${staging_key}"
     # Hexadecimal: va en un parámetro de URL y en una cookie sin escapar
-    openssl rand -hex 32 | tr -d '\n' | write_new "${staging_key}" 0
+    openssl rand -hex 32 | tr -d '\n' | write_new "${staging_key}" 0 "${caddy_group}" 0440
     echo "Creada ${staging_key}"
   fi
 fi

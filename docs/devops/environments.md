@@ -251,7 +251,7 @@ Un canal de email solo envía a una dirección confirmada o de un miembro con el
 | `server.shutdown` | `graceful` | |
 | `spring.lifecycle.timeout-per-shutdown-phase` | `35s` | |
 | `server.forward-headers-strategy` | `native` en `staging` y `production` | Tomcat acepta `X-Forwarded-*` solo de los proxies de `internal-proxies`. `framework` lo aceptaría de cualquier cliente |
-| `server.tomcat.remoteip.internal-proxies` | — (obligatoria en `staging` y `production`) | IP de Caddy en la red del entorno, en notación CIDR (`172.30.0.2/32`); sin `/`, Tomcat lo lee como una regex. Llega del entorno (`SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES`). El valor por defecto de Tomcat acepta cualquier dirección privada |
+| `server.tomcat.remoteip.internal-proxies` | — (obligatoria en `staging` y `production`) | El gateway de la red `edge` del entorno, en notación CIDR (`172.30.61.1/32`): es como la aplicación ve al Caddy del servidor; sin `/`, Tomcat lo lee como una regex. Llega del entorno (`SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES`, de `DEPLOY_EDGE_GATEWAY`). El valor por defecto de Tomcat acepta cualquier dirección privada. Cualquier proceso del propio servidor llega con esa IP ([T-58](../security/threat-model.md#56-configuración-secretos-y-host-tb6)) |
 | `management.server.port` | `8081` | Separado de la API |
 | `management.endpoints.web.exposure.include` | `health,info,prometheus` | Nada más |
 | `/actuator/info` | `{"build":{"artifact":"opswatch","version":"<versión del pom>"}}` | Sale del `build-info` del plugin de Spring Boot (OW-056), en el puerto de management. Sin grupo, nombre ni hora de build: el jar sigue siendo reproducible (`project.build.outputTimestamp`). Solo en el puerto de management, que no se publica: el puerto de la API no lo sirve |
@@ -260,6 +260,30 @@ Un canal de email solo envía a una dirección confirmada o de un miembro con el
 | `spring.modulith.events.completion-mode` | `archive` | Las completadas pasan a `event_publication_archive`; las pendientes nunca se borran |
 | `spring.modulith.events.jdbc.schema-initialization.enabled` | `false` | Flyway es el dueño del esquema |
 | `spring.threads.virtual.enabled` | `true` | Virtual threads para Tomcat, `@Async` y `@Scheduled` (decidido en OW-006). Con Java 25 no hay pinning por `synchronized` y el modelo coincide con el del motor. Una petición bloqueada espera una conexión del pool de Hikari en lugar de agotar hilos, y esa espera se ve en `hikaricp_connections_pending` |
+
+## Variables del paquete de despliegue
+
+`deploy/env/staging.env` y `deploy/env/prod.env` los copia `install.sh` a `/opt/opswatch/<entorno>/opswatch.env`. No llevan secretos (esos son ficheros de `/etc/opswatch/<entorno>/secrets/`). `deploy/compose.yml` las lee; las marcadas «obligatoria» hacen que Compose no arranque si faltan. Contexto: [Docker, producción](docker.md#producción).
+
+| Variable | Producción | Staging | Qué es |
+|---|---|---|---|
+| `DEPLOY_ENV` | `prod` | `staging` | Nombre del entorno; da el del proyecto de Compose (`opswatch-<entorno>`) y de sus redes. Obligatoria |
+| `DEPLOY_PROFILE` | `production` | `staging` | Perfil de Spring |
+| `DEPLOY_DOMAIN` | un dominio | otro dominio | El dominio del entorno: las URL de la aplicación, el emisor del JWT y el sitio del Caddy del servidor (`caddy-site.sh` lo lee de aquí). Tienen que ser distintos |
+| `DEPLOY_EDGE_SUBNET` | `172.30.61.0/24` | `172.30.62.0/24` | La red `edge`, con salida a internet |
+| `DEPLOY_EDGE_GATEWAY` | `172.30.61.1` | `172.30.62.1` | El gateway de `edge`: es el proxy de confianza (`SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES`, con `/32`). **Nueva en OW-063**, en lugar de `DEPLOY_CADDY_IP` |
+| `DEPLOY_APP_IP` | `172.30.61.2` | `172.30.62.2` | La IP fija de la aplicación en `edge`, a la que llega el Caddy del servidor (`deploy/caddy/opswatch.caddy` la tiene escrita: si la cambias, cámbiala allí). **Nueva en OW-063** |
+| `DEPLOY_EDGE_DYNAMIC_RANGE` | `172.30.61.128/25` | `172.30.62.128/25` | Lo que Compose reparte solo en `edge`: la `.2` queda libre para la aplicación |
+| `DEPLOY_DATA_SUBNET` | `172.30.63.0/24` | `172.30.64.0/24` | La red `data`, interna |
+| `DEPLOY_SECRETS_DIR` | `/etc/opswatch/prod/secrets` | `/etc/opswatch/staging/secrets` | Dónde están los secretos |
+| `DEPLOY_APP_MEMORY` y `DEPLOY_APP_CPUS` | `1g` y `1` | `768m` y `0.5` | Topes de la aplicación. `DEPLOY_APP_CPUS` es obligatoria |
+| `DEPLOY_DB_MEMORY` y `DEPLOY_DB_CPUS` | `512m` y `0.5` | `256m` y `0.25` | Topes de PostgreSQL. `DEPLOY_DB_CPUS` es **nueva en OW-063** y obligatoria |
+| `DEPLOY_DB_SHARED_BUFFERS` | `128MB` | `64MB` | `shared_buffers` de PostgreSQL |
+| `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME` y `OPSWATCH_MAIL_FROM` | | | El SMTP (Resend, puerto 2587) y el remitente. La contraseña es el secreto `spring.mail.password` |
+
+**Quitadas en OW-063**, con el contenedor de Caddy de OpsWatch: `DEPLOY_CADDY_IP` (la IP del Caddy en `edge`) y todo `deploy/env/caddy.env` (`DEPLOY_PROD_DOMAIN`, `DEPLOY_STAGING_DOMAIN`, `CADDY_GLOBAL_OPTIONS` y `CADDY_STAGING_KEY_FILE`). Los dominios son los `DEPLOY_DOMAIN` de cada entorno, y la clave de staging está siempre en `/etc/opswatch/caddy/staging-key`. Las opciones globales de Caddy son del servidor.
+
+Para el vigilante, el script y las pruebas hay otras variables (`OPSWATCH_PREFIX`, `OPSWATCH_ETC`, `OPSWATCH_BACKUPS`, `OPSWATCH_CADDY_DIR`, `OPSWATCH_RUN`…): son para pruebas y no se tocan en un servidor. Están en la cabecera de cada script.
 
 ## Salvaguardas de arranque
 

@@ -68,7 +68,7 @@ updates:
           - "eclipse-temurin"
 
   # Herramientas de CI fijadas por digest, una imagen por Dockerfile: oasdiff y ZAP (OW-042) y, en deploy/test, la aplicación
-  # falsa, que va sobre la imagen de Caddy de deploy/caddy/compose.yml (conviene que las dos suban a la vez)
+  # falsa, que va sobre la imagen de Caddy. El Caddy del servidor no sale de aquí: es un paquete de su sistema (OW-063)
   - package-ecosystem: docker
     directories:
       - /.github/tools/oasdiff
@@ -85,7 +85,6 @@ updates:
     directories:
       - /
       - /deploy
-      - /deploy/caddy
       - /deploy/test/mailpit
       - /deploy/test/registry
     schedule:

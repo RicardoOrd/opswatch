@@ -76,6 +76,7 @@ cleanup() {
 load_config ""
 require_environment "${env_arg}"
 require_tools docker age age-keygen rclone jq flock sha256sum
+require_docker_running
 key=${key:-${AGE_KEY_DEFAULT}}
 require_server_key "${key}"
 # El del despliegue, en el descriptor 8 (el de la copia es el 9): si hay un despliegue en curso, espera hasta 15 minutos

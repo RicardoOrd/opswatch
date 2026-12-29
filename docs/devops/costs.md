@@ -20,7 +20,7 @@ Precios orientativos a 2026-09. Se revisan antes de contratar nada.
 |---|---|---|
 | Diseño y Sprint 0 | Máquina local, GitHub (repo, Actions, GHCR) | 0 |
 | V1 local (Fases 1–5) | Máquina local, Testcontainers, Mailpit | 0 |
-| V1 desplegada (Fase 6) | Un VPS pequeño (2 vCPU, 2–4 GB) con staging y producción, dominio, TLS de Let's Encrypt y SMTP con plan gratuito | 0 a ~10 USD (0 con un nivel gratuito como Oracle Cloud Always Free; 4–8 USD con un VPS básico) más ~1 USD/mes prorrateado del dominio |
+| V1 desplegada (Fase 6) | Una VM ARM que ya existe y se comparte con otros servicios ([ADR-016](../adr/ADR-016-hosting.md)), con staging y producción, dominio, TLS de Let's Encrypt y SMTP con plan gratuito | 0 (la VM ya existe; 4–8 USD si hubiera que contratar un VPS básico) más ~1 USD/mes prorrateado del dominio |
 | V2 (Fases 7–9) | Prometheus, Grafana y el simulador de destinos en local o en el mismo VPS. Redis solo si se acepta ADR-009, como contenedor y no gestionado | Sin cambios, o +RAM en el VPS |
 | Benchmarks | **En la máquina local** con límites de CPU y memoria en los contenedores. Las pruebas de 10 000 monitores no se hacen contra internet sino contra el simulador | 0 |
 | V3–V5 (condicionadas) | Servicios adicionales y broker como contenedores en el mismo VPS o en un segundo VPS pequeño | +5–10 USD si hace falta un segundo host |

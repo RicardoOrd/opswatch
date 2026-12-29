@@ -1,0 +1,152 @@
+# Los dos sitios de OpsWatch (producción y staging) para el Caddy del servidor (docs/devops/docker.md#producción). Lo instala
+# deploy/bin/caddy-site.sh en /etc/caddy/opswatch.caddy, y el Caddyfile del servidor solo lo importa:
+#
+#   import opswatch.caddy
+#
+# Nunca lleva opciones globales: el servidor es de más servicios, y las suyas (certificados, HTTP/3, `trusted_proxies`) son
+# de todos. Los nombres de los snippets empiezan por `opswatch_`: este fichero se importa en un Caddyfile con más sitios, donde
+# un `(common)` podría chocar con el de otro.
+#
+# Los tres marcadores (OPSWATCH_PROD_DOMAIN, OPSWATCH_STAGING_DOMAIN y OPSWATCH_STAGING_KEY_FILE, entre dos arrobas a cada lado) los
+# sustituye caddy-site.sh antes de instalar: los dominios son los DEPLOY_DOMAIN de
+# deploy/env/{prod,staging}.env y la clave de staging es /etc/opswatch/caddy/staging-key. Sin esa sustitución no es un Caddyfile
+# válido, y el script se niega a instalarlo.
+#
+# Llega a la aplicación de cada entorno por la IP fija de su red edge (deploy/env/<entorno>.env: DEPLOY_APP_IP), sin puertos
+# publicados: 172.30.61.2 es producción y 172.30.62.2, staging; el 8080 es la aplicación y el 8081, la gestión.
+#
+# La aplicación solo se fía del gateway de su red (el servidor, SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES) para saber quién es el
+# cliente. Este fichero pone el X-Forwarded-For él mismo, con una sola IP, para que valga igual con las opciones globales que
+# tenga el servidor: sin `trusted_proxies`, Caddy descarta el del cliente; con ellas, lo conservaría y lo alargaría.
+
+# Lo que comparten los dos sitios
+(opswatch_common) {
+	encode zstd gzip
+
+	header {
+		# El `>` espera a la respuesta de la aplicación: si esta añadiera su propio HSTS, quedaría solo el de Caddy
+		>Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Registro de accesos, sin nada que sirva para entrar o actuar. Por defecto Caddy oculta Authorization, Cookie y Set-Cookie,
+	# pero la opción global `log_credentials` del servidor (que es de todos) los pone en el registro: se quitan aquí, para que
+	# valga con cualquier opción. Con ellos se va la clave de staging, que viaja en la cookie `opswatch_staging` y en el
+	# Set-Cookie de /__access. Además se quitan la clave de staging en su cabecera y como parámetro `key` de /__access, y el
+	# parámetro `token`: la baja de un clic (RFC 8058) lleva el suyo en la URL, y quien lo leyera del registro podría dar de
+	# baja a esa persona. Esto vale para el registro de accesos. Si la aplicación no responde, Caddy apunta el error con la
+	# petición entera en el registro general del servidor, que este fichero no puede filtrar. `handle_errors` lo evitaría,
+	# pero callaría también los errores de los demás sitios: no se pone (riesgo aceptado, docs/security/threat-model.md, §7)
+	log {
+		format filter {
+			wrap json
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			request>headers>X-Staging-Key delete
+			resp_headers>Set-Cookie delete
+			request>uri query {
+				delete key
+				delete token
+			}
+		}
+	}
+}
+
+# Una sola IP en X-Forwarded-For: la del cliente según el servidor
+(opswatch_forwarded) {
+	header_up X-Forwarded-For {client_ip}
+}
+
+# Producción: todo a la aplicación (8080) y, del puerto de gestión (8081), solo la readiness
+@@OPSWATCH_PROD_DOMAIN@@ {
+	import opswatch_common
+
+	handle /actuator/health/readiness {
+		reverse_proxy 172.30.61.2:8081 {
+			import opswatch_forwarded
+		}
+	}
+
+	# El resto de /actuator (info, prometheus, health, liveness) no sale de la red: ni siquiera se pregunta a la aplicación
+	@actuator path /actuator /actuator/*
+	handle @actuator {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy 172.30.61.2:8080 {
+			import opswatch_forwarded
+		}
+	}
+}
+
+# Staging: cerrado con una clave. Sin ella, 403, salvo la readiness (la comprueba el despliegue)
+(opswatch_staging_upstream) {
+	reverse_proxy 172.30.62.2:8080 {
+		import opswatch_forwarded
+		# La clave es de Caddy: la aplicación no la necesita
+		header_up -X-Staging-Key
+	}
+}
+
+@@OPSWATCH_STAGING_DOMAIN@@ {
+	import opswatch_common
+
+	# Que ningún buscador lo indexe, en las respuestas buenas y en los 403
+	header X-Robots-Tag "noindex, nofollow"
+
+	# La clave es el contenido del fichero, que Caddy lee en cada petición. Si falta o está vacío, el marcador quedaría vacío y
+	# casaría con una clave vacía, una cabecera vacía o cualquier cookie `opswatch_staging=`: abriría staging a todo el mundo.
+	# Por eso las tres entradas exigen además que la clave no venga vacía (`vars_regexp`) y, sin ella, solo se responde 403
+	vars opswatch_staging_key "{file.@@OPSWATCH_STAGING_KEY_FILE@@}"
+
+	handle /actuator/health/readiness {
+		reverse_proxy 172.30.62.2:8081 {
+			import opswatch_forwarded
+		}
+	}
+
+	@actuator path /actuator /actuator/*
+	handle @actuator {
+		respond "Not Found" 404
+	}
+
+	# Poner la cookie desde el navegador: https://<dominio>/__access?key=<clave>. Caddy compara, guarda la clave en una
+	# cookie HttpOnly de 30 días y redirige a la raíz. El parámetro no llega al registro (ver `log` arriba). SameSite=Lax
+	# y no Strict: con Strict, un enlace abierto desde un email llegaría sin la cookie y daría 403. Solo abre la puerta de
+	# staging; la sesión de la aplicación tiene su propia cookie
+	handle /__access {
+		@good {
+			vars_regexp {http.vars.opswatch_staging_key} ^.+$
+			query key={http.vars.opswatch_staging_key}
+		}
+		handle @good {
+			header Set-Cookie "opswatch_staging={http.vars.opswatch_staging_key}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
+			redir * / 303
+		}
+		# Sin handle, este respond correría también tras el redir de arriba y lo taparía con el 403
+		handle {
+			respond "Forbidden" 403
+		}
+	}
+
+	@header {
+		vars_regexp {http.vars.opswatch_staging_key} ^.+$
+		header X-Staging-Key {http.vars.opswatch_staging_key}
+	}
+	handle @header {
+		import opswatch_staging_upstream
+	}
+
+	@cookie {
+		vars_regexp {http.vars.opswatch_staging_key} ^.+$
+		header Cookie *opswatch_staging={http.vars.opswatch_staging_key}*
+	}
+	handle @cookie {
+		import opswatch_staging_upstream
+	}
+
+	handle {
+		respond "Forbidden" 403
+	}
+}

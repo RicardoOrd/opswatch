@@ -5,14 +5,14 @@
 #
 #   - versión buena (y su `status`); una que no arranca, una que no queda sana y una que dice otra versión: salen con 20, la
 #     anterior sigue en marcha y responde a través de Caddy, y la versión guardada no se pierde;
-#   - lo que no cambia nada: hash de deploy/ distinto (11), copia previa fallida en prod (12), firewall que no se puede comprobar
-#     o imagen que no existe (13): mismo contenedor, mismos ficheros de estado, sin copia nueva;
+#   - lo que no cambia nada: hash de deploy/ distinto (11), copia previa fallida en prod (12), firewall que no se puede comprobar,
+#     imagen que no existe o entorno parado a propósito (supervise.sh stop) (13): mismo contenedor, mismos ficheros de estado, sin copia nueva;
 #   - producción con copia previa buena: hay una copia `predeploy` nueva;
 #   - dos despliegues a la vez: el segundo espera, y `status` no espera;
 #   - `rollback` vuelve a la anterior y un segundo da 13; un corte a medias (kill -9) y un despliegue que falla después vuelven a
 #     la última versión buena;
 #   - la salida (la de SSH, pública) no lleva registros de la aplicación, secretos ni IP;
-#   - con la imagen de la pila desplegada por digest y `rollback` a la v0.5.0, también con una migración futura (V999) en el
+#   - con la imagen de la pila desplegada por digest y `rollback` a una anterior (la v0.5.0 en amd64), también con una migración futura (V999) en el
 #     historial de Flyway.
 #
 # Cambia las imágenes de los dos entornos y al salir los deja como estaban (imagen, ficheros de estado y fila de Flyway), por eso
@@ -23,8 +23,12 @@
 # shellcheck source=deploy/test/lib.sh
 source "$(dirname "$0")/../lib.sh"
 
-# La v0.5.0 (tag sha-091e443 de un paquete público): no publica build.version
-V050=ghcr.io/ricardoord/opswatch@sha256:5595ed7bb1d2e9564f10945a505e20d81d27ee2361ac60b33231a329a7220a34
+# La imagen real a la que vuelve el rollback. En amd64, la v0.5.0 (tag sha-091e443 de un paquete público): no publica build.version
+# y trae un esquema anterior. Las imágenes de antes de OW-062 no existen para arm64: ahí es la de la pila con una etiqueta más,
+# que tiene otro digest (se construye más abajo)
+OLD_IMAGE=ghcr.io/ricardoord/opswatch@sha256:5595ed7bb1d2e9564f10945a505e20d81d27ee2361ac60b33231a329a7220a34
+OLD_VERSION=0.5.0
+OLD_NAME="la v0.5.0"
 
 W=${STATE}/deploy-check
 BIN=${PREFIX}/bin
@@ -167,6 +171,10 @@ last_log() {
 check_begin "Preparación: herramientas de copias, imágenes falsas y estado de partida"
 [[ -x ${DEPLOY} ]] && ok "deploy.sh está instalado en la pila de pruebas" || { bad "falta ${DEPLOY}"; finish; }
 [[ -n ${TEST_REGISTRY} ]] && ok "hay registro de pruebas (${TEST_REGISTRY})" || { bad "TEST_REGISTRY no está definido: run.sh up no levantó el registro"; finish; }
+# Otro check (egress.sh reinicia Docker) pudo dejarlo parado: se levanta aquí
+dc_registry up -d --wait --wait-timeout 60 > /dev/null 2>&1
+registry_up() { curl -fsS --max-time 3 "http://${TEST_REGISTRY}/v2/" > /dev/null 2>&1; }
+wait_for 60 registry_up && ok "el registro de pruebas responde" || { bad "el registro de pruebas no responde"; finish; }
 
 # Estado de partida: lo que dejó run.sh. Se guarda para volver a él
 for environment in staging prod; do
@@ -284,10 +292,30 @@ prod_section() {
   [[ ${RC} == 13 ]] && ok "con una imagen que no existe sale con 13" || bad "con una imagen que no existe salió con ${RC}: $(< "${W}/out/prod-noimage.txt")"
   [[ $(snapshot prod) == "${before}" ]] && ok "13 (imagen): nada cambió" || bad "13 (imagen) cambió algo: $(diff <(echo "${before}") <(snapshot prod))"
 
+  check_begin "prod: con PostgreSQL parado, el despliegue lo levanta antes de la copia previa"
+  pg_prod=$(container_of prod postgres)
+  docker stop "${pg_prod}" > /dev/null 2>&1
+  pg_state() { docker inspect -f '{{.State.Running}}' "${pg_prod}" 2> /dev/null; }
+  [[ $(pg_state) == false ]] && ok "PostgreSQL de prod está parado" || bad "PostgreSQL de prod sigue en marcha tras pararlo"
+  # En rojo: sin ensure_database_running, la copia previa no encuentra PostgreSQL y el despliegue sale con 12 sin cambiar
+  # nada
+  sed 's/^    ensure_database_running$/    :/' "${BIN}/deploy.sh" > "${BIN}/deploy-sin-base.sh"
+  if cmp -s "${BIN}/deploy.sh" "${BIN}/deploy-sin-base.sh"; then
+    bad "la copia sin ensure_database_running es igual a deploy.sh: la prueba en rojo no probaría nada"
+  else
+    DEPLOY=${BIN}/deploy-sin-base.sh dep prod-sin-base prod 1.0.1 "${DIGEST[g1]}"
+    [[ ${RC} == 12 && $(pg_state) == false ]] && ok "en rojo: sin levantarla, la copia previa falla (12) y PostgreSQL sigue parado: la prueba de abajo discrimina" \
+      || bad "sin ensure_database_running salió con ${RC} y PostgreSQL en marcha=$(pg_state): la prueba no probaría nada ($(< "${W}/out/prod-sin-base.txt"))"
+    rm -f "${BIN}/deploy-sin-base.sh"
+  fi
+
   check_begin "prod: despliegue con copia previa buena"
   copies_before=$(predeploy_copies prod)
   dep prod-good prod 1.0.1 "${DIGEST[g1]}"
   [[ ${RC} == 0 ]] && ok "la versión buena se despliega en prod (0)" || bad "el despliegue bueno en prod salió con ${RC}: $(< "${W}/out/prod-good.txt")"
+  grep -q 'PostgreSQL de prod parado: se levanta antes de la copia previa' "$(last_log prod)" \
+    && ok "con PostgreSQL parado, el detalle dice que lo levantó antes de la copia" \
+    || bad "el detalle no dice que levantó PostgreSQL"
   new_copy=$(comm -13 <(echo "${copies_before}") <(predeploy_copies prod) | tail -n 1)
   [[ -n ${new_copy} ]] && ok "hay una copia predeploy nueva (${new_copy%.dump.age})" || bad "no hay una copia predeploy nueva"
   [[ $(app_version prod) == 1.0.1 && $(via_caddy prod /) == "fake-app 1.0.1" ]] && ok "prod responde la 1.0.1 a través de Caddy" || bad "prod no responde la 1.0.1: $(via_caddy prod / | head -c 100)"
@@ -323,6 +351,22 @@ d invalid staging deploy 1.0.1 "sha256:abc" "${HASH}"
 d invalid staging reinicia
 [[ ${RC} == 10 ]] && ok "una acción que no existe: 10" || bad "una acción que no existe salió con ${RC}"
 [[ $(snapshot staging) == "${before}" ]] && ok "y no cambió nada" || bad "una petición no válida cambió algo"
+
+check_begin "staging: parado a propósito (supervise.sh stop): deploy y rollback salen con 13 y no cambian nada"
+# La marca es un fichero de /etc/opswatch/<entorno>/stopped. Con ella, ni un despliegue ni un rollback tocan el entorno
+before=$(snapshot staging)
+mkdir -p "${DEPLOY_ETC}/staging"
+: > "${DEPLOY_ETC}/staging/stopped"
+dep stopped staging 1.0.1 "${DIGEST[g1]}"
+[[ ${RC} == 13 ]] && ok "deploy con la marca sale con 13" || bad "deploy con la marca salió con ${RC}: $(< "${W}/out/stopped.txt")"
+grep -q 'parado a propósito' "${W}/out/stopped.txt" && ok "y dice que está parado a propósito y cómo reactivarlo" || bad "el mensaje del 13 no dice que está parado: $(< "${W}/out/stopped.txt")"
+d stopped-rollback staging rollback
+[[ ${RC} == 13 ]] && ok "rollback con la marca sale con 13" || bad "rollback con la marca salió con ${RC}: $(< "${W}/out/stopped-rollback.txt")"
+[[ $(snapshot staging) == "${before}" ]] && ok "13 (parado): mismo contenedor, mismos ficheros de estado" || bad "13 (parado) cambió algo: $(diff <(echo "${before}") <(snapshot staging))"
+d stopped-status staging status
+[[ ${RC} == 0 ]] && ok "status sigue respondiendo con la marca" || bad "status con la marca salió con ${RC}"
+rm -f "${DEPLOY_ETC}/staging/stopped"
+# En rojo: sin la marca, el mismo despliegue (el de abajo, con la misma versión) sale con 0: la marca es lo que lo detenía
 
 check_begin "staging: versión buena, con la imagen bajada del registro"
 dep good1 staging 1.0.1 "${DIGEST[g1]}"
@@ -536,7 +580,7 @@ bg_pids=("${prod2_pid}")
 
 # ------------------------------------------------------------------ las imágenes de verdad
 
-check_begin "imágenes reales: la de la pila por digest, y rollback a la v0.5.0"
+check_begin "imágenes reales: la de la pila por digest, y rollback a una imagen anterior"
 docker tag "${OPSWATCH_IMAGE}" "${TEST_REGISTRY}/opswatch:stack"
 docker push -q "${TEST_REGISTRY}/opswatch:stack" > /dev/null 2>&1 || bad "no se pudo subir la imagen de la pila al registro de pruebas"
 STACK_DIGEST=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${TEST_REGISTRY}/opswatch:stack" | sed -n "s|^${TEST_REGISTRY}/opswatch@||p" | sed -n 1p)
@@ -554,19 +598,27 @@ real_ready() {
   [[ $(via_caddy staging /actuator/health/readiness | jq -r .status 2> /dev/null) == UP && $(status staging /api/v1/me -H "X-Staging-Key: ${STAGING_KEY}") == 401 ]]
 }
 STACK_DEPLOY=(deploy "${REAL_VERSION}" "${STACK_DIGEST}" "${HASH}")
+if [[ $(uname -m) == aarch64 ]]; then
+  printf 'FROM %s\nLABEL check=previous\n' "${TEST_REGISTRY}/opswatch:stack" | docker build -q -t "${TEST_REGISTRY}/opswatch:previous" - > /dev/null 2>&1 \
+    && docker push -q "${TEST_REGISTRY}/opswatch:previous" > /dev/null 2>&1 || bad "no se pudo preparar la imagen anterior"
+  OLD_IMAGE=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${TEST_REGISTRY}/opswatch:previous" | grep -F "${TEST_REGISTRY}/opswatch@" | sed -n 1p)
+  OLD_VERSION=${REAL_VERSION}
+  OLD_NAME="la imagen anterior"
+  [[ -n ${OLD_IMAGE} && ${OLD_IMAGE##*@} != "${STACK_DIGEST}" ]] && ok "la imagen anterior tiene su propio digest" || { bad "la imagen anterior no tiene un digest distinto (${OLD_IMAGE:-nada})"; finish; }
+fi
 
 real stack-1 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 ]] && ok "la imagen de la pila se despliega por digest (${REAL_VERSION})" || bad "la imagen de la pila salió con ${RC}: $(< "${W}/out/stack-1.txt")"
 [[ $(running_digest staging) == "${STACK_DIGEST}" && $(app_version staging) == "${REAL_VERSION}" ]] && real_ready && ok "corre ese digest, publica su versión y responde a través de Caddy" || bad "la imagen de la pila no quedó respondiendo"
 
-printf 'OPSWATCH_IMAGE=%s\nOPSWATCH_VERSION=0.5.0\n' "${V050}" > "${PREFIX}/staging/previous.env"
+printf 'OPSWATCH_IMAGE=%s\nOPSWATCH_VERSION=%s\n' "${OLD_IMAGE}" "${OLD_VERSION}" > "${PREFIX}/staging/previous.env"
 real rollback-v050 rollback
-[[ ${RC} == 0 ]] && ok "rollback a la v0.5.0 sale con 0" || bad "rollback a la v0.5.0 salió con ${RC}: $(< "${W}/out/rollback-v050.txt")"
-[[ $(running_digest staging) == "${V050##*@}" ]] && real_ready && ok "la v0.5.0 arranca con la base que dejó la versión actual y responde" || bad "la v0.5.0 no quedó respondiendo"
+[[ ${RC} == 0 ]] && ok "rollback a ${OLD_NAME} sale con 0" || bad "rollback a ${OLD_NAME} salió con ${RC}: $(< "${W}/out/rollback-v050.txt")"
+[[ $(running_digest staging) == "${OLD_IMAGE##*@}" ]] && real_ready && ok "${OLD_NAME} arranca con la base que dejó la versión actual y responde" || bad "${OLD_NAME} no quedó respondiendo"
 
 real stack-2 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 && $(running_digest staging) == "${STACK_DIGEST}" ]] && real_ready && ok "y se vuelve a la imagen de la pila" || bad "volver a la imagen de la pila salió con ${RC}: $(< "${W}/out/stack-2.txt")"
-[[ $(state_of staging OPSWATCH_IMAGE previous.env) == "${V050}" ]] && ok "previous.env guarda la v0.5.0" || bad "previous.env no guarda la v0.5.0"
+[[ $(state_of staging OPSWATCH_IMAGE previous.env) == "${OLD_IMAGE}" ]] && ok "previous.env guarda ${OLD_NAME}" || bad "previous.env no guarda ${OLD_NAME}"
 
 check_begin "imágenes reales: con una migración futura (V999) en el historial de Flyway"
 V999_INSERTED=1
@@ -580,8 +632,8 @@ delete_v999() {
 }
 insert_v999 && ok "la fila V999 está en flyway_schema_history" || bad "no se pudo insertar la fila V999"
 real rollback-v999 rollback
-[[ ${RC} == 0 ]] && ok "rollback a la v0.5.0 con V999 sale con 0" || bad "rollback a la v0.5.0 con V999 salió con ${RC}: $(< "${W}/out/rollback-v999.txt")"
-[[ $(running_digest staging) == "${V050##*@}" ]] && real_ready && ok "la v0.5.0 arranca con una migración futura en la base y responde" || bad "la v0.5.0 no arrancó con V999"
+[[ ${RC} == 0 ]] && ok "rollback a ${OLD_NAME} con V999 sale con 0" || bad "rollback a ${OLD_NAME} con V999 salió con ${RC}: $(< "${W}/out/rollback-v999.txt")"
+[[ $(running_digest staging) == "${OLD_IMAGE##*@}" ]] && real_ready && ok "${OLD_NAME} arranca con una migración futura en la base y responde" || bad "${OLD_NAME} no arrancó con V999"
 real stack-3 "${STACK_DEPLOY[@]}"
 [[ ${RC} == 0 && $(running_digest staging) == "${STACK_DIGEST}" ]] && real_ready && ok "la imagen de la pila arranca con V999 y responde" || bad "la imagen de la pila con V999 salió con ${RC}: $(< "${W}/out/stack-3.txt")"
 delete_v999

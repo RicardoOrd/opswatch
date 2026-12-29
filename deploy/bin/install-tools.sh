@@ -2,10 +2,15 @@
 # Instala age 1.4.0 y rclone 1.76.1 (las copias de seguridad, OW-058) desde su publicación oficial, comprobados contra una
 # suma SHA-256 fijada aquí. Si la suma de lo descargado no coincide, no instala nada.
 #
-#   sudo bash deploy/bin/install-tools.sh [directorio]      por defecto /usr/local/bin
+#   sudo bash deploy/bin/install-tools.sh [directorio]      por defecto /opt/opswatch/tools
 #
 # Idempotente: lo que ya está en la versión pedida no se vuelve a descargar. No va en /opt/opswatch/bin: install.sh retira de
-# ahí lo que no está en deploy/. Instala `age`, `age-keygen` y `rclone`.
+# ahí lo que no está en deploy/ (y /opt/opswatch/tools no lo poda). Instala `age`, `age-keygen` y `rclone`.
+#
+# Servidor compartido (OW-063): NUNCA instala en /usr/local/bin ni en ningún directorio del sistema donde estén los programas de
+# otros: un `age` o un `rclone` de otra versión pisaría el que usan las copias de otro servicio. Los scripts de OpsWatch lo ponen
+# primero en su PATH (backup-lib.sh, gate.sh) y nadie más lo ve. Se niega a escribir en esos directorios, también si se le pasan
+# a mano.
 #
 # Las sumas salen de los ficheros oficiales (el 2026-12-22):
 #   rclone  https://downloads.rclone.org/v1.76.1/SHA256SUMS (firmado con PGP por el proyecto)
@@ -13,7 +18,8 @@
 #           descargado (age no publica un fichero de sumas)
 # Al subir de versión se cambian la versión y las cuatro sumas, de la misma fuente.
 #
-# Variables, para las pruebas: OPSWATCH_TOOLS_DIR (el directorio de destino, si no se pasa como argumento) y
+# Variables, para las pruebas: OPSWATCH_PREFIX (/opt/opswatch), OPSWATCH_TOOLS_DIR (el directorio de destino, si no se pasa como
+# argumento) y
 # OPSWATCH_TOOLS_MIRROR (una URL de la que bajar los dos ficheros en lugar de sus sitios oficiales; las sumas siguen siendo
 # las fijadas, así que un espejo con otro contenido no instala nada).
 set -euo pipefail
@@ -37,10 +43,17 @@ die() {
   echo "Uso: $0 [directorio]" >&2
   exit 2
 }
-dest=${1:-${OPSWATCH_TOOLS_DIR:-/usr/local/bin}}
+dest=${1:-${OPSWATCH_TOOLS_DIR:-${OPSWATCH_PREFIX:-/opt/opswatch}/tools}}
+# Sin `..` ni barras de más: se compara la ruta tal cual con la lista de directorios del sistema
+dest=$(realpath -m -- "${dest}")
+case ${dest} in
+  / | /bin | /sbin | /usr | /usr/bin | /usr/sbin | /usr/local | /usr/local/bin | /usr/local/sbin | /opt | /opt/bin | /snap/bin)
+    die "no se instala en ${dest}: es un directorio de programas del sistema, que comparte con otros servicios. Usa /opt/opswatch/tools"
+    ;;
+esac
 
 missing=()
-for tool in curl tar unzip sha256sum install uname mktemp; do
+for tool in curl tar unzip sha256sum install uname mktemp realpath; do
   command -v "${tool}" > /dev/null || missing+=("${tool}")
 done
 ((${#missing[@]} == 0)) || die "falta ${missing[*]}"

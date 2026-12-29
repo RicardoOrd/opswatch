@@ -1,10 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IGNORE_TLS, RESOLVE_IP, SMOKE_HOST, SMOKE_URL, STAGING_KEY } from './env';
+import { BROWSER_CHANNEL, IGNORE_TLS, RESOLVE_IP, SMOKE_HOST, SMOKE_URL, STAGING_KEY } from './env';
 
 // `npm run smoke`: what must hold on a deployed environment, through its public URL, with reads only. Apart from
-// ../playwright.config.ts: it starts no servers and uses no Mailpit. The browser is the Google Chrome of the runner.
+// ../playwright.config.ts: it starts no servers and uses no Mailpit. The browser is the Google Chrome of the runner, or
+// Playwright's Chromium with SMOKE_BROWSER=chromium (the arm64 runners have no Chrome).
 // Nothing is recorded (no trace, screenshot, video or HTML report): the repository is public, and a trace would carry
 // the password and the staging key.
 export default defineConfig({
@@ -22,7 +23,7 @@ export default defineConfig({
   outputDir: join(tmpdir(), `opswatch-smoke-${process.pid}`),
   use: {
     ...devices['Desktop Chrome'],
-    channel: 'chrome',
+    channel: BROWSER_CHANNEL,
     baseURL: SMOKE_URL,
     ignoreHTTPSErrors: IGNORE_TLS,
     extraHTTPHeaders: STAGING_KEY === undefined ? {} : { 'X-Staging-Key': STAGING_KEY },

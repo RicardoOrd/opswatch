@@ -30,6 +30,7 @@ Un ADR registra una decisión de arquitectura importante: el problema, las alter
 | [013](ADR-013-realtime-transport.md) | Transporte de tiempo real: SSE o WebSocket | Propuesto | 2026-09-28 |
 | [014](ADR-014-frontend-angular.md) | Interfaz web en Angular, servida por la aplicación | Aceptado | 2026-12-18 |
 | [015](ADR-015-deployment.md) | Despliegue con Compose, Caddy, SSH con comando forzado y copias con age y R2 | Aceptado | 2026-12-21 |
+| [016](ADR-016-hosting.md) | Hosting en una VM ARM compartida con otros servicios | Aceptado | 2026-12-28 |
 
 "Aceptado" en esta etapa significa decidido **antes** de implementar. Cada ADR aceptado dice cómo se comprobará que funciona. Si la implementación o los benchmarks lo contradicen, se escribe un ADR nuevo que lo reemplace.
 

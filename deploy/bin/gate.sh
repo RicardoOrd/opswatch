@@ -68,7 +68,10 @@ else
 fi
 journal "puerta=${environment} aceptada: ${printable}"
 
-# Junto a este script (en el servidor, /opt/opswatch/bin)
-deploy_sh=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy.sh
-exec env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+# Junto a este script (en el servidor, /opt/opswatch/bin). El PATH lleva primero las herramientas de OpsWatch (age y rclone, en
+# /opt/opswatch/tools: install-tools.sh no escribe en /usr/local/bin, que es de otros), como el resto de los scripts
+bin_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+deploy_sh=${bin_dir}/deploy.sh
+tools_dir=$(dirname "${bin_dir}")/tools
+exec env -i HOME=/root PATH="${tools_dir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" LC_ALL=C \
   "${deploy_sh}" "${environment}" "${args[@]}"

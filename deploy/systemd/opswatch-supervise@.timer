@@ -1,0 +1,13 @@
+# Cada minuto, el vigilante de un entorno (opswatch-supervise@.service). Con todo en marcha casi no cuesta nada.
+[Unit]
+Description=Vigilante de OpsWatch (%i), cada minuto
+
+[Timer]
+# Tras un arranque del servidor, en cuanto Docker y el firewall han tenido tiempo
+OnBootSec=30s
+# Respecto al último arranque del servicio y no a su fin: un fallo no detiene el reloj
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

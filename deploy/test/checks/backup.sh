@@ -212,7 +212,8 @@ cfg_disk_and_pings() {
   OPSWATCH_ETC="${d}" bash "${BIN}/disk-check.sh" > "${W}/out/disco-firewall.log" 2>&1
   rc=$?
   [[ ${rc} -ne 0 && $(pings_since "${m}" disk) == "start fail" ]] && fail_body_since "${m}" disk | grep -q 'DOCKER-USER no salta a OPSWATCH-FORWARD' \
-    && ok "sin una regla del firewall de salida: falla y avisa a /fail con cuál es" || bad "disk-check.sh sin el firewall: rc ${rc}, «$(pings_since "${m}" disk)»"
+    && ok "sin una regla del firewall de salida: falla y avisa a /fail con cuál es" \
+    || bad "disk-check.sh sin el firewall: rc ${rc}, «$(pings_since "${m}" disk)». Aviso a /fail: «$(fail_body_since "${m}" disk)». Salida de disk-check.sh: $(tr '\n' '|' < "${W}/out/disco-firewall.log"). Firewall ahora: $(bash "${BIN}/egress-firewall.sh" check 2>&1 | tr '\n' '|')"
   bash "${BIN}/egress-firewall.sh" apply > /dev/null 2>&1
   OPSWATCH_ETC="${d}" bash "${BIN}/disk-check.sh" > "${W}/out/disco-firewall-ok.log" 2>&1 && grep -q 'Firewall de salida correcto' "${W}/out/disco-firewall-ok.log" \
     && ok "con las reglas otra vez puestas, vuelve a pasar" || bad "disk-check.sh sigue fallando con el firewall puesto: $(tail -n 3 "${W}/out/disco-firewall-ok.log")"

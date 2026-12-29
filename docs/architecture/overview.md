@@ -95,8 +95,8 @@ flowchart TB
         spa["Interfaz web<br/>[Angular, servida por la app,<br/>solo la base]"]
     end
 
-    subgraph vps["VPS"]
-        proxy["Caddy<br/>[reverse proxy]<br/>TLS automático, HSTS"]
+    subgraph vps["VM compartida con otros servicios"]
+        proxy["Caddy del servidor<br/>[reverse proxy]<br/>TLS automático, HSTS"]
         app["opswatch<br/>[Spring Boot, Java 25]<br/>API REST, motor de checks,<br/>entrega de notificaciones"]
         db[("PostgreSQL 18<br/>[base de datos]<br/>fuente de verdad")]
     end
@@ -157,8 +157,8 @@ flowchart TB
     gh --> actions["GitHub Actions<br/>build, tests, escaneos"]
     actions -->|"imagen"| ghcr["GHCR<br/>ghcr.io/ricardoord/opswatch"]
 
-    subgraph vps["VPS (Docker Compose)"]
-        caddy["caddy<br/>:443"]
+    subgraph vps["VM compartida (Docker Compose)"]
+        caddy["Caddy del servidor<br/>:443"]
         subgraph prod["proyecto opswatch-prod"]
             app_p["opswatch<br/>:8080 (red interna)<br/>:8081 management (sin publicar)"]
             db_p[("postgres<br/>volumen persistente")]
@@ -177,8 +177,8 @@ flowchart TB
     app_s --> db_s
 ```
 
-- Caddy es la única puerta desde internet. PostgreSQL y el puerto de management no se publican.
-- Staging y producción comparten máquina para mantener bajo el costo, con bases de datos separadas.
+- El Caddy del servidor es la única puerta desde internet: OpsWatch aporta sus dos sitios y no publica ningún puerto. PostgreSQL y el puerto de management tampoco.
+- Staging y producción comparten máquina para mantener bajo el costo, con bases de datos separadas. La máquina es además de otros servicios ([ADR-016](../adr/ADR-016-hosting.md)): OpsWatch lleva topes de recursos y no puede tumbarlos.
 - El servidor no compila nada: descarga las imágenes que publica el pipeline. Detalle en [CI/CD](../devops/ci-cd.md).
 
 ## 11. Flujos principales

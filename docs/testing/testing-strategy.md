@@ -1,6 +1,6 @@
 # Estrategia de testing
 
-Estado: diseño inicial · Última revisión: 2026-12-18
+Estado: diseño inicial · Última revisión: 2026-12-28 (paquete de despliegue, OW-063)
 
 ## Objetivos
 
@@ -305,6 +305,16 @@ Desde la Fase 6, con la imagen Docker construida en el pipeline:
 6. `/actuator/health/readiness` en `UP`.
 
 Contra staging tras cada despliegue se ejecuta una versión reducida (salud, login y lectura) que no crea datos de prueba permanentes.
+
+### Paquete de despliegue (`deploy-check`)
+
+El paquete de `deploy/` se prueba en un runner con Linux, Docker y systemd, no en un servidor: [`deploy/test/run.sh`](../../deploy/test/run.sh) lo instala como en uno (con un Caddy en el sistema y un servicio vecino), levanta staging y producción y ejecuta `deploy/test/checks/*.sh`. Corre en `amd64` y en `arm64` (`ubuntu-22.04-arm`, la arquitectura y el sistema del servidor). Detalle de cada check: [Docker, prueba en un runner](../devops/docker.md#prueba-en-un-runner) y [CI/CD](../devops/ci-cd.md#deploy-check).
+
+- **Cada control, también en rojo.** Una copia del script **sin** ese control hace justo lo que no debe, y la comprobación tiene que verlo. Un check que nunca ha fallado no prueba nada.
+- **La regla que manda del servidor compartido** («OpsWatch no puede tumbar a sus vecinos») la prueban `neighbour.sh` (un vecino real que tiene que seguir igual con un firewall roto, Docker reiniciado, un sitio de Caddy no válido, un `stop` y la retirada completa), `supervise.sh` (el vigilante) y `limits.sh` (los topes y la limpieza de imágenes).
+- **Un check que cambia algo global** (reinicia Docker, para contenedores, cambia la imagen de un entorno) lleva `# deploy-check: alone` y corre solo y al final. `run.sh checks <nombre>…` corre solo esos, para depurar.
+- **Espera por condición,** nunca por tiempo fijo.
+- **Lo que solo se ve en el servidor real** (el Caddy y el firewall con los demás servicios, un reinicio del servidor entero, R2, Let's Encrypt) no se prueba aquí: va como **sin probar** hasta OW-060.
 
 ### Rendimiento
 

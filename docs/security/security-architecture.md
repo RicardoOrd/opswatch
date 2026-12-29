@@ -182,14 +182,14 @@ Las contraseñas no se cifran: se **hashean**. Los refresh tokens tampoco: se **
 
 ## 5. Transporte
 
-- **HTTPS obligatorio** en staging y producción. Caddy termina TLS con certificados de Let's Encrypt renovados automáticamente.
+- **HTTPS obligatorio** en staging y producción. El Caddy del servidor termina TLS con certificados de Let's Encrypt renovados automáticamente (los sitios de OpsWatch los instala `caddy-site.sh`).
 - **HSTS** (`max-age=31536000; includeSubDomains`) una vez comprobado que todo el dominio sirve HTTPS.
-- Entre Caddy y la aplicación hay HTTP dentro de la red interna de Docker, en el mismo host. Con servicios en varios hosts, se reevalúa (mTLS entre servicios).
-- La aplicación confía en `X-Forwarded-*` **solo** si la conexión viene de Caddy. Lo comprueba Tomcat (`server.forward-headers-strategy=native`) contra `server.tomcat.remoteip.internal-proxies`, que en los despliegues es la IP de Caddy en notación CIDR. Si no, cualquiera podría falsear su IP y saltarse el rate limiting.
+- Entre Caddy y la aplicación hay HTTP en el mismo host: Caddy llega a la IP fija de la aplicación en su red `edge`, sin puertos publicados. Con servicios en varios hosts, se reevalúa (mTLS entre servicios).
+- La aplicación confía en `X-Forwarded-*` **solo** si la conexión viene del servidor. Lo comprueba Tomcat (`server.forward-headers-strategy=native`) contra `server.tomcat.remoteip.internal-proxies`, que en los despliegues es el gateway de la red `edge` del entorno en notación CIDR: es como la aplicación ve al Caddy del servidor. Un proceso del propio servidor llega con la misma IP y puede falsear el `X-Forwarded-For` o entrar a staging sin su clave; se acepta ([T-58](threat-model.md#56-configuración-secretos-y-host-tb6)). Si no, cualquiera podría falsear su IP y saltarse el rate limiting.
   - `framework` no sirve: el filtro de Spring acepta el header de cualquier cliente.
   - Los proxies por defecto de Tomcat tampoco: aceptan cualquier dirección privada, incluidos los demás contenedores del host.
   - `DeploymentGuardrails` impide arrancar `staging` o `production` sin las dos propiedades.
-  - Caddy, sin `trusted_proxies`, sustituye el `X-Forwarded-For` que envía el cliente por la IP real.
+  - El sitio de Caddy pone el `X-Forwarded-For` él mismo, con una sola IP (`header_up X-Forwarded-For {client_ip}`), con o sin `trusted_proxies` en las opciones globales del servidor.
 
 ## 6. Navegador: CORS, CSRF, XSS y cabeceras
 

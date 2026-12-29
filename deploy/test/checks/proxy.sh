@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Caddy delante de los dos entornos: qué publica, qué cierra y qué IP ve la aplicación (OW-056).
+# El Caddy del servidor delante de los dos entornos: qué publica, qué cierra y qué IP ve la aplicación (OW-056, OW-063).
 #   - los dos entornos responden su readiness a través de Caddy, sin puertos publicados en la aplicación ni en la base;
 #   - HTTP redirige a HTTPS y HSTS sale una sola vez;
 #   - /actuator/info, /actuator/prometheus y el resto de management no responden nada útil;
 #   - staging pide la clave (cabecera, cookie o /__access);
 #   - ni esa clave ni el token de la baja de un clic quedan en el registro de accesos;
-#   - un X-Forwarded-For falso no cambia la IP que cuenta el límite de login, y la aplicación sí distingue IP reales.
+#   - la aplicación solo se fía del gateway de su red (el servidor), que es la IP desde la que le llega Caddy;
+#   - un X-Forwarded-For falso no cambia la IP que cuenta el límite de login, y la aplicación sí distingue IP reales;
+#   - con las opciones globales del servidor `log_credentials` y `trusted_proxies`, ni la clave ni la cookie ni Authorization
+#     salen en el registro, y un X-Forwarded-For falso no llega a la aplicación (otro Caddy aparte, con una «aplicación» que
+#     devuelve las cabeceras que recibe); en rojo, sin el filtro, el registro lleva la clave;
+#   - staging sin la clave en el servidor (el fichero falta o está vacío) no se abre a nadie: 403 en las tres entradas. Se prueba con
+#     otro Caddy, aparte del del sistema (los demás checks usan la clave a la vez), y en rojo: sin la guarda de la plantilla, ese
+#     mismo caso abre staging.
 # Un `a && ok || bad` es seguro: ok y bad solo hacen echo y siempre salen con 0
-# shellcheck disable=SC2015
+# shellcheck disable=SC2015,SC2119,SC2329
 # shellcheck source=deploy/test/lib.sh
 source "$(dirname "$0")/../lib.sh"
 
@@ -84,20 +91,26 @@ one_click_token="ouc_$(openssl rand -hex 16)"
 curl_env prod -o /dev/null -d 'List-Unsubscribe=One-Click' \
   "https://$(host_of prod)/api/v1/notification-recipients/one-click-unsubscribe?token=${one_click_token}"
 # shellcheck disable=SC2329  # Lo llama wait_for
-one_click_logged() { docker logs "$(container_of caddy caddy)" 2>&1 | grep -q one-click-unsubscribe; }
+one_click_logged() { caddy_log | grep -q one-click-unsubscribe; }
 wait_for 10 one_click_logged && ok "el registro tiene la petición de baja (la prueba no está vacía)" || bad "el registro de Caddy no tiene la petición de baja"
-caddy_log=$(docker logs "$(container_of caddy caddy)" 2>&1)
-grep -q '"/__access' <<< "${caddy_log}" && ok "el registro tiene las peticiones a /__access (la prueba no está vacía)" || bad "el registro de Caddy no tiene /__access"
-grep -qF -- "${STAGING_KEY}" <<< "${caddy_log}" && bad "la clave de staging aparece en el registro de Caddy" || ok "la clave de staging no aparece en el registro"
-grep -qF -- "${one_click_token}" <<< "${caddy_log}" && bad "el token de la baja aparece en el registro de Caddy" || ok "el token de la baja no aparece en el registro"
-curl_env prod -D - -o /dev/null "https://$(host_of prod)/" | grep -qi '^alt-svc:' && bad "Caddy anuncia HTTP/3, que no se publica" || ok "Caddy no anuncia HTTP/3"
+caddy_output=$(caddy_log)
+grep -q '"/__access' <<< "${caddy_output}" && ok "el registro tiene las peticiones a /__access (la prueba no está vacía)" || bad "el registro de Caddy no tiene /__access"
+grep -qF -- "${STAGING_KEY}" <<< "${caddy_output}" && bad "la clave de staging aparece en el registro de Caddy" || ok "la clave de staging no aparece en el registro"
+grep -qF -- "${one_click_token}" <<< "${caddy_output}" && bad "el token de la baja aparece en el registro de Caddy" || ok "el token de la baja no aparece en el registro"
 
-check_begin "Caddy y la aplicación se ponen de acuerdo en la IP del proxy"
+check_begin "Caddy y la aplicación se ponen de acuerdo en las IP"
+# El Caddy del servidor llega a la aplicación por su IP fija, y ella ve al servidor con la IP del gateway de su red: solo esa es
+# de confianza para el X-Forwarded-For
 for environment in prod staging; do
-  caddy_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"opswatch-${environment}-edge\").IPAddress}}" "$(container_of caddy caddy)")
+  app_ip=$(app_ip_of "${environment}")
+  gateway=$(gateway_of "${environment}" edge)
   proxies=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(container_of "${environment}" app)" | sed -n 's/^SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES=//p')
-  [[ -n ${caddy_ip} && ${proxies} == "${caddy_ip}/32" ]] && ok "${environment}: Caddy es ${caddy_ip} y la aplicación solo confía en ${proxies}" \
-    || bad "${environment}: Caddy es '${caddy_ip}' y la aplicación confía en '${proxies}'"
+  [[ -n ${gateway} && ${proxies} == "${gateway}/32" ]] && ok "${environment}: el servidor es ${gateway} y la aplicación solo confía en ${proxies}" \
+    || bad "${environment}: el gateway es '${gateway}' y la aplicación confía en '${proxies}'"
+  [[ ${app_ip} == "${gateway%.1}.2" ]] && ok "${environment}: la aplicación tiene la IP fija ${app_ip}" || bad "${environment}: la aplicación tiene la IP '${app_ip}', no la .2 de su red"
+  # Lo que dice el sitio instalado en /etc/caddy: va a esa IP, a la aplicación (8080) y a la gestión (8081)
+  grep -q "reverse_proxy ${app_ip}:8080" /etc/caddy/opswatch.caddy && grep -q "reverse_proxy ${app_ip}:8081" /etc/caddy/opswatch.caddy \
+    && ok "${environment}: opswatch.caddy llega a ${app_ip}, por el 8080 y el 8081" || bad "${environment}: opswatch.caddy no llega a ${app_ip}"
 done
 
 # El límite de login cuenta por IP. Un cliente que falsea X-Forwarded-For para cambiar de IP en cada petición no debe
@@ -113,17 +126,16 @@ login() {
     "https://$(host_of "${environment}")/api/v1/auth/login"
 }
 
-# Un cliente con otra IP real: un contenedor en la red edge del entorno, que llega a Caddy por su IP fija
+# Un cliente con otra IP real: llega desde 127.0.0.2 (Linux acepta cualquier 127.x como origen), con un X-Forwarded-For falso que
+# Caddy descarta. Desde fuera del servidor no hay otra: un contenedor de la red edge no llega al Caddy del host (el firewall de
+# entrada lo cierra, a propósito)
 login_from_other_ip() {
-  local environment=$1 caddy_ip
-  caddy_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"opswatch-${environment}-edge\").IPAddress}}" "$(container_of caddy caddy)")
-  local extra=()
-  [[ ${environment} == staging ]] && extra=(--header "X-Staging-Key: ${STAGING_KEY}")
-  docker run --rm --network "opswatch-${environment}-edge" --add-host "$(host_of "${environment}"):${caddy_ip}" \
-    --entrypoint wget "${OPSWATCH_IMAGE}" -S -q -O /dev/null --no-check-certificate "${extra[@]}" \
-    --header 'Content-Type: application/json' --header 'X-Forwarded-For: 203.0.113.99' \
-    --post-data "{\"email\":\"$(openssl rand -hex 6)@example.test\",\"password\":\"$(openssl rand -hex 8)\"}" \
-    "https://$(host_of "${environment}")/api/v1/auth/login" 2>&1 | grep -m1 -oE 'HTTP/[0-9.]+ [0-9]+' | awk '{print $2}'
+  local environment=$1 extra=()
+  [[ ${environment} == staging ]] && extra=(-H "X-Staging-Key: ${STAGING_KEY}")
+  curl_env "${environment}" --interface 127.0.0.2 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    -H 'X-Forwarded-For: 203.0.113.99' "${extra[@]}" \
+    -d "{\"email\":\"$(openssl rand -hex 6)@example.test\",\"password\":\"$(openssl rand -hex 8)\"}" \
+    "https://$(host_of "${environment}")/api/v1/auth/login"
 }
 
 # 20 intentos a la vez, cada uno con un X-Forwarded-For distinto: todos caben en el mismo minuto aunque la máquina vaya
@@ -154,5 +166,138 @@ for environment in prod staging; do
   [[ -n ${other} && ${other} != 429 ]] && ok "un cliente con otra IP real no está limitado (${other}): la aplicación ve la IP del cliente" \
     || bad "otro cliente con otra IP real recibe '${other}': la aplicación no distingue IP (¿se fía de Caddy?)"
 done
+
+
+# ------------------------------------------------------------------ staging sin clave en el servidor
+
+W=${STATE}/proxy-check
+mkdir -p "${W}"
+aux_pid=""
+echo_pid=""
+cleanup() {
+  [[ -z ${aux_pid} ]] || kill "${aux_pid}" 2> /dev/null
+  [[ -z ${echo_pid} ]] || kill "${echo_pid}" 2> /dev/null
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Un segundo Caddy, de root y sin API de administración, con la plantilla de deploy/caddy/opswatch.caddy (sin su guarda, si
+# se pide) en dos direcciones HTTP de prueba y la clave en ${W}/key. El Caddy del sistema no se toca: los otros checks usan
+# su clave a la vez. start_aux <con guarda|sin guarda|sin filtro>. AUX_GLOBALS añade líneas al bloque de opciones globales
+# del Caddyfile y AUX_UPSTREAM cambia la dirección de las dos aplicaciones por otra (host:puerto)
+start_aux() {
+  local variant=$1 template=${ROOT}/deploy/caddy/opswatch.caddy
+  [[ -z ${aux_pid} ]] || { kill "${aux_pid}" 2> /dev/null; wait "${aux_pid}" 2> /dev/null; aux_pid=""; }
+  case ${variant} in
+    "sin guarda")
+      # Quitar el control: ninguna entrada exige que la clave no venga vacía
+      sed '/vars_regexp/d' "${template}" > "${W}/template"
+      ;;
+    "sin filtro")
+      # Quitar el filtro de credenciales del registro
+      sed -e '/request>headers>Authorization delete/d' -e '/request>headers>Cookie delete/d' -e '/resp_headers>Set-Cookie delete/d' \
+        -e '/request>headers>X-Staging-Key delete/d' "${template}" > "${W}/template"
+      ;;
+    *) cp "${template}" "${W}/template" ;;
+  esac
+  sed -e 's|@@OPSWATCH_PROD_DOMAIN@@|http://prod-aux.opswatch.test:18081|' -e 's|@@OPSWATCH_STAGING_DOMAIN@@|http://staging-aux.opswatch.test:18082|' \
+    -e "s|@@OPSWATCH_STAGING_KEY_FILE@@|${W}/key|" "${W}/template" > "${W}/opswatch.caddy"
+  [[ -z ${AUX_UPSTREAM:-} ]] || sed -i "s|172\.30\.6[12]\.2:808[01]|${AUX_UPSTREAM}|g" "${W}/opswatch.caddy"
+  printf '{\n\tadmin off\n\tauto_https off\n%s}\nimport %s\n' "${AUX_GLOBALS:-}" "${W}/opswatch.caddy" > "${W}/Caddyfile"
+  XDG_DATA_HOME="${W}/xdg" XDG_CONFIG_HOME="${W}/xdg" caddy run --config "${W}/Caddyfile" --adapter caddyfile > "${W}/caddy-aux.log" 2>&1 &
+  aux_pid=$!
+  wait_for 20 bash -c 'exec 3<> /dev/tcp/127.0.0.1/18082'
+}
+
+aux() {
+  curl -sS --max-time 10 -o /dev/null -w '%{http_code}' --resolve staging-aux.opswatch.test:18082:127.0.0.1 "$@" \
+    "http://staging-aux.opswatch.test:18082${AUX_PATH:-/}"
+}
+
+# Las tres entradas con un valor que no es una clave (lo normal) y con la forma vacía de cada una: una cabecera, una cookie y
+# /__access. Deja los seis códigos en AUX_CODES, separados por espacios
+try_entries() {
+  local codes=()
+  codes+=("$(AUX_PATH=/ aux -H 'X-Staging-Key: x')")
+  codes+=("$(AUX_PATH=/ aux -H 'X-Staging-Key;')")
+  codes+=("$(AUX_PATH=/ aux -H 'Cookie: opswatch_staging=x')")
+  codes+=("$(AUX_PATH=/ aux -H 'Cookie: opswatch_staging=')")
+  codes+=("$(AUX_PATH='/__access?key=x' aux)")
+  codes+=("$(AUX_PATH='/__access?key=' aux)")
+  AUX_CODES=${codes[*]}
+}
+
+check_begin "staging sin la clave del servidor: el fichero falta, o está vacío"
+start_aux "con guarda"
+[[ $(AUX_PATH=/actuator/health/readiness aux) == 200 ]] && ok "el Caddy de prueba responde (la readiness de staging pasa sin clave)" || bad "el Caddy de prueba no responde: $(< "${W}/caddy-aux.log")"
+rm -f "${W}/key"
+try_entries
+[[ ${AUX_CODES} == "403 403 403 403 403 403" ]] && ok "sin fichero: 403 en la cabecera, en la cookie y en /__access (con y sin valor)" || bad "sin fichero, staging no da 403 en todo: ${AUX_CODES}"
+: > "${W}/key"
+try_entries
+[[ ${AUX_CODES} == "403 403 403 403 403 403" ]] && ok "con el fichero vacío: 403 en la cabecera, en la cookie y en /__access (con y sin valor)" || bad "con el fichero vacío, staging no da 403 en todo: ${AUX_CODES}"
+printf '%s' "${STAGING_KEY}" > "${W}/key"
+[[ $(AUX_PATH=/ aux -H "X-Staging-Key: ${STAGING_KEY}") == 200 && $(AUX_PATH=/ aux -H "Cookie: opswatch_staging=${STAGING_KEY}") == 200 \
+  && $(AUX_PATH="/__access?key=${STAGING_KEY}" aux) == 303 ]] \
+  && ok "con una clave en el fichero, las tres entradas abren (200, 200 y 303): la prueba no pasa por no tener upstream" \
+  || bad "con una clave, las entradas no abren"
+try_entries
+[[ ${AUX_CODES} == "403 403 403 403 403 403" ]] && ok "con una clave en el fichero, una equivocada o vacía sigue dando 403" || bad "una clave equivocada pasó: ${AUX_CODES}"
+
+check_begin "en rojo: sin la guarda de la plantilla, un fichero vacío o ausente SÍ abre staging"
+start_aux "sin guarda"
+rm -f "${W}/key"
+try_entries
+[[ ${AUX_CODES} == *200* || ${AUX_CODES} == *303* ]] && ok "sin la guarda y sin fichero, alguna entrada abre (${AUX_CODES}): la prueba de arriba detecta el fallo" \
+  || bad "sin la guarda y sin fichero, staging sigue cerrado (${AUX_CODES}): la prueba de arriba no probaría nada"
+: > "${W}/key"
+try_entries
+[[ ${AUX_CODES} == *200* || ${AUX_CODES} == *303* ]] && ok "sin la guarda y con el fichero vacío, alguna entrada abre (${AUX_CODES})" \
+  || bad "sin la guarda y con el fichero vacío, staging sigue cerrado (${AUX_CODES})"
+
+# ------------------------------------------------------------------ las opciones globales del servidor
+
+check_begin "opciones globales del servidor: log_credentials y trusted_proxies"
+# El servidor es de más servicios, y sus opciones globales también valen para los sitios de OpsWatch: `log_credentials`
+# pondría las cabeceras Cookie, Authorization y Set-Cookie (con la clave de staging) en el registro, y `trusted_proxies`, si
+# el cliente no fuera de confianza, descartaría su X-Forwarded-For, pero uno que sí lo fuera lo dejaría pasar. Con una
+# «aplicación» que devuelve las cabeceras que recibe y un Caddy aparte con las dos opciones
+python3 "${TESTDIR}/echo-headers.py" 18090 > /dev/null 2>&1 &
+echo_pid=$!
+wait_for 10 bash -c 'exec 3<> /dev/tcp/127.0.0.1/18090' \
+  && ok "la «aplicación» de prueba responde" \
+  || bad "la aplicación de prueba no arrancó"
+export AUX_UPSTREAM=127.0.0.1:18090
+export AUX_GLOBALS=$'\tservers {\n\t\tlog_credentials\n\t\ttrusted_proxies static 10.0.0.0/8\n\t}\n'
+# De baja entropía a propósito: uno con aspecto de credencial hace fallar secrets-scan
+AUTH_PROBE="auth-$(printf '0%.0s' {1..24})"
+aux_requests() {
+  printf '%s' "${STAGING_KEY}" > "${W}/key"
+  aux_body=$(curl -sS --max-time 10 --resolve staging-aux.opswatch.test:18082:127.0.0.1 -H "X-Staging-Key: ${STAGING_KEY}" \
+    -H "Cookie: opswatch_staging=${STAGING_KEY}; otra=valor" -H "Authorization: Bearer ${AUTH_PROBE}" -H 'X-Forwarded-For: 203.0.113.99' \
+    http://staging-aux.opswatch.test:18082/)
+  AUX_PATH="/__access?key=${STAGING_KEY}" aux > /dev/null
+}
+logged() { (($(grep -c 'handled request' "${W}/caddy-aux.log") >= 2)); }
+
+start_aux "con guarda"
+aux_requests
+wait_for 10 logged \
+  && ok "el Caddy aparte registra las peticiones" \
+  || bad "el registro del Caddy aparte no tiene las peticiones: $(tail -n 5 "${W}/caddy-aux.log")"
+grep -qF -- "${STAGING_KEY}" "${W}/caddy-aux.log" && bad "la clave de staging aparece en el registro con log_credentials" || ok "la clave de staging no aparece en el registro, con log_credentials puesto"
+grep -qF -- "${AUTH_PROBE}" "${W}/caddy-aux.log" && bad "el Authorization aparece en el registro con log_credentials" || ok "ni el Authorization"
+xff=$(sed -n 's/^X-Forwarded-For: //Ip' <<< "${aux_body}")
+[[ ${xff} == 127.0.0.1 ]] \
+  && ok "con trusted_proxies puesto, a la aplicación le llega una sola IP, la del cliente, no la del X-Forwarded-For falso" \
+  || bad "a la aplicación le llega X-Forwarded-For «${xff}»"
+# En rojo: sin el filtro, log_credentials pone la clave y el Authorization en el registro
+start_aux "sin filtro"
+aux_requests
+wait_for 10 logged
+grep -qF -- "${STAGING_KEY}" "${W}/caddy-aux.log" && grep -qF -- "${AUTH_PROBE}" "${W}/caddy-aux.log" \
+  && ok "en rojo: sin el filtro, la clave y el Authorization salen en el registro: la prueba de arriba discrimina" \
+  || bad "sin el filtro tampoco salen en el registro: la prueba no probaría nada"
+unset AUX_UPSTREAM AUX_GLOBALS
 
 finish

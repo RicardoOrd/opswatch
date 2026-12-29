@@ -1,0 +1,25 @@
+# El vigilante de un entorno de OpsWatch (OW-063): comprueba el firewall de salida y levanta los contenedores si faltan. Lo lanza
+# opswatch-supervise@<entorno>.timer cada minuto, también tras un reinicio del servidor o de Docker. Los contenedores no se
+# reinician solos (`restart: "no"`): ver deploy/bin/supervise.sh. La activa una persona, por entorno:
+#
+#   systemctl link /opt/opswatch/systemd/opswatch-supervise@.service /opt/opswatch/systemd/opswatch-supervise@.timer
+#   systemctl enable --now opswatch-supervise@staging.timer
+[Unit]
+Description=Vigilante de OpsWatch (%i): firewall de salida y contenedores
+Documentation=file:///opt/opswatch/bin/supervise.sh
+# Si Docker no ha arrancado, no hay nada que vigilar: no lo arranca desde aquí
+After=docker.service opswatch-egress-firewall.service
+
+[Service]
+Type=oneshot
+# Una sola línea en el journal: lo que escribe el script ya sale con este identificador (supervise.sh no llama a `logger` bajo systemd)
+SyslogIdentifier=opswatch-supervise
+UMask=0077
+ExecStart=/opt/opswatch/bin/supervise.sh ensure %i
+# Levantar un entorno espera a que quede sano (hasta 150 s más lo que tarde Docker)
+TimeoutStartSec=10min
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full

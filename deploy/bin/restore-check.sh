@@ -38,6 +38,7 @@ load_config HC_RESTORE_CHECK_URL
 require_environment "$1"
 ping_start
 require_tools docker age age-keygen rclone jq flock curl sha256sum
+require_docker_running
 require_key_in_recipients "${AGE_KEY_DEFAULT}"
 take_lock restore-check 0
 
