@@ -58,11 +58,40 @@ remove() {
   echo "Caddy de prueba quitado"
 }
 
+# Caddy responde de verdad: el sitio vecino, por HTTPS
+answers() {
+  curl -fsSk --max-time 3 --resolve neighbour.opswatch.test:443:127.0.0.1 https://neighbour.opswatch.test/ > /dev/null 2>&1
+}
+
+# `systemctl start` no basta: la unidad del paquete es `Type=notify`, y con el 443 ocupado Caddy avisa de que está listo y muere
+# después, así que el arranque sale con 0. En los runners de GitHub algo ajeno a la prueba tiene a veces el 443 (visto el
+# 2026-12-28 en ARM): se dice quién lo tiene y se reintenta seis veces. Si no se libera, falla con ese dato
+start_caddy() {
+  local attempt second
+  for attempt in 1 2 3 4 5 6; do
+    systemctl reset-failed caddy > /dev/null 2>&1 || true
+    systemctl start caddy > /dev/null 2>&1 || true
+    for second in 1 2 3 4 5; do
+      if answers; then
+        ((attempt == 1)) || echo "Aviso: Caddy arrancó al intento ${attempt}"
+        return 0
+      fi
+      systemctl is-active --quiet caddy || break
+      sleep 1
+    done
+    echo "Aviso: Caddy no arrancó (intento ${attempt}, segundo ${second}). Quién tiene los puertos 80 y 443:"
+    ss -Htanp '( sport = :80 or sport = :443 )' 2>&1 | sed 's/^/  /'
+    sleep 5
+  done
+  journalctl -u caddy --no-pager -o cat -n 20 2> /dev/null
+  die "Caddy no arrancó en ${attempt} intentos"
+}
+
 install_caddy() {
   command -v caddy > /dev/null && die "ya hay un caddy en este equipo: no es un servidor de pruebas"
   getent passwd caddy > /dev/null && die "ya hay un usuario caddy: no es un servidor de pruebas"
   [[ ! -e /etc/caddy ]] || die "ya existe /etc/caddy: no es un servidor de pruebas"
-  for tool in curl tar sha256sum systemctl useradd; do
+  for tool in curl tar sha256sum ss systemctl useradd; do
     command -v "${tool}" > /dev/null || die "falta ${tool}"
   done
 
@@ -125,7 +154,8 @@ WantedBy=multi-user.target
 EOF
   chmod 0644 "${UNIT}"
   systemctl daemon-reload
-  systemctl enable --now caddy > /dev/null 2>&1 || die "Caddy no arrancó: $(journalctl -u caddy --no-pager -n 20 2> /dev/null)"
+  systemctl enable caddy > /dev/null 2>&1 || die "no se pudo activar la unidad de Caddy"
+  start_caddy
   echo "Instalado Caddy ${CADDY_VERSION} (${arch}) como servicio del sistema"
 }
 

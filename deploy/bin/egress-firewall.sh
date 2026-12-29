@@ -114,19 +114,24 @@ input_rules() {
   done
 }
 
-# <argumentos de iptables>: lo ejecuta (esperando hasta 10 s por el candado de xtables: `-w` a secas esperaría sin límite) y
+# <-S o -C> <cadena> [regla]: ejecuta iptables con esos argumentos (esperando hasta 10 s por el candado de xtables: `-w` a secas esperaría sin límite) y
 # deja su salida en IPT_OUT. Devuelve 0 (hay), 1 (iptables dice que la cadena o la regla no está) o 9 (no se pudo leer: el
 # candado, un recurso ocupado, Docker cambiando las reglas en ese instante…). Un 9 se repite hasta tres veces con una pausa
 # corta. Un «no se pudo leer» nunca se toma por «no está»: en el servidor, un falso negativo haría que el vigilante parara
-# OpsWatch, y sin una lectura fiable `check` tampoco da el firewall por bueno
+# OpsWatch, y sin una lectura fiable `check` tampoco da el firewall por bueno. El texto del error no basta para saber que una
+# cadena no está: el iptables de Ubuntu 22.04 (1.8.7, nf_tables) dice de ella «is incompatible», lo mismo que de una que no
+# entiende. Lo decide la lista entera: si se lee y la cadena no sale, no existe
 IPT_OUT=""
 ipt_read() {
-  local attempt rc
+  local chain=$2 attempt rc all
   for attempt in 1 2 3; do
     rc=0
     IPT_OUT=$(iptables -w 10 "$@" 2>&1) || rc=$?
     ((rc != 0)) || return 0
     if ((rc == 1)) && grep -Eq 'No chain/target/match by that name|Bad rule' <<< "${IPT_OUT}"; then
+      return 1
+    fi
+    if all=$(iptables -w 10 -S 2> /dev/null) && ! grep -qE -- "^-[NP] ${chain}( |\$)" <<< "${all}"; then
       return 1
     fi
     ((attempt == 3)) || sleep 0.3
@@ -135,7 +140,7 @@ ipt_read() {
 }
 
 chain_exists() {
-  ipt_read -n -L "$1"
+  ipt_read -S "$1"
 }
 
 # Las posiciones (1, 2, …) de las reglas de <padre> que saltan a <cadena> sin condiciones, en orden, en JUMP_POSITIONS.
@@ -194,21 +199,28 @@ apply() {
 # ---------------------------------------------------------------- remove
 
 remove() {
-  local parent chain positions pair i
+  local parent chain positions pair i state
   for pair in "${DOCKER_CHAIN} ${FORWARD_CHAIN}" "INPUT ${INPUT_CHAIN}"; do
     read -r parent chain <<< "${pair}"
-    chain_exists "${parent}" || continue
-    jump_positions "${parent}" "${chain}" || {
-      echo "Error: no se pudieron leer las reglas de ${parent} con iptables" >&2
+    # Sin la cadena de Docker (1) no hay saltos, pero la nuestra puede seguir ahí
+    state=0
+    jump_positions "${parent}" "${chain}" || state=$?
+    if ((state > 1)); then
+      echo "Error: no se pudieron leer las reglas de ${parent} con iptables: el firewall puede seguir puesto" >&2
       exit 1
-    }
+    fi
     positions=("${JUMP_POSITIONS[@]}")
     for ((i = ${#positions[@]} - 1; i >= 0; i--)); do
       iptables -w 10 -D "${parent}" "${positions[i]}"
     done
-    if chain_exists "${chain}"; then
+    state=0
+    chain_exists "${chain}" || state=$?
+    if ((state == 0)); then
       iptables -w 10 -F "${chain}"
       iptables -w 10 -X "${chain}"
+    elif ((state > 1)); then
+      echo "Error: no se pudo leer la cadena ${chain} con iptables: el firewall puede seguir puesto" >&2
+      exit 1
     fi
   done
   echo "Firewall de salida quitado"

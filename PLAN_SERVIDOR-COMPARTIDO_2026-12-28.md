@@ -155,9 +155,10 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
   - `deploy-check` va en dos partes por arquitectura, para no acercarse al límite de tiempo.
 - **Decisiones:**
   - Docker parado a propósito se queda parado: ni las copias, ni la restauración, ni el despliegue lo arrancan.
-  - Una lectura de iptables que falla no es una regla que falta: se repite, y si sigue sin poder leerse, el firewall no se da por bueno.
+  - Una lectura de iptables que falla no es una regla que falta: se repite, y si sigue sin poder leerse, el firewall no se da por bueno. Que una cadena no existe lo decide la lista entera y no el texto del error, que cambia con la versión (el iptables 1.8.7 de Ubuntu 22.04 dice «is incompatible»).
   - Con la aplicación caída, la clave de staging y el token de la baja quedan en el registro general de Caddy. Se acepta: taparlo callaría los errores de los demás sitios (threat model, §7).
 - **Revisión independiente:** una pasada, sin bloqueantes. Los tres hallazgos importantes (un Caddyfile a medias con el disco lleno, un firewall colgado que retiene a Docker y una copia diaria que arranca Docker) están corregidos y tienen su prueba en rojo.
+- **Puerto 443 en los runners:** algo ajeno a la prueba lo tiene a veces (visto en ARM y, en `main`, en amd64). `install-caddy.sh` comprueba que Caddy responde, dice quién tiene el puerto y reintenta.
 - **Para la F2:** todo lo del servidor real está sin probar: el Caddy y el firewall con los demás servicios, un reinicio del servidor, Let's Encrypt y R2. Recargar Caddy y aplicar el firewall piden el visto bueno de Ricardo en el momento.
 
 ## Pendiente de decidir
