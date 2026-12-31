@@ -394,7 +394,7 @@ sudo bash deploy/test/run.sh down                                          # qui
 
 - La imagen llega construida: es un paso aparte del workflow, con caché.
 - `up` aplica el firewall de salida antes de levantar los entornos y `down` lo quita, así que todos los checks corren con él puesto. Necesita además `iptables`, `python3` e `ip`, y se niega a empezar si ya existen las cadenas `OPSWATCH-*`.
-- `up` levanta también un registro local (`registry:3.1.4` por digest, en `127.0.0.1:15000`, proyecto `opswatch-test`) y exporta `TEST_REGISTRY`: ahí las imágenes de prueba tienen digest, que es lo que pide `deploy.sh`. Solo existe para las pruebas.
+- `up` levanta también un registro local (`registry:3.1.5` por digest, en `127.0.0.1:15000`, proyecto `opswatch-test`) y exporta `TEST_REGISTRY`: ahí las imágenes de prueba tienen digest, que es lo que pide `deploy.sh`. Solo existe para las pruebas.
 - Se niega a empezar si ya hay proyectos de Compose con los nombres de los entornos, un Caddy, un usuario `caddy` o algo escuchando en el 80 o el 443: no es para un servidor de verdad. La instalación de prueba vive en `/var/lib/opswatch-deploy-test`, no en `/tmp`: la unidad de Caddy usa `PrivateTmp` y no vería la clave de staging. `down` quita el Caddy solo si lo puso la prueba. Necesita además `unzip`.
 - Los checks corren en paralelo, cada uno con su salida en `$DEPLOY_TEST_STATE/out/` (por defecto `/tmp/opswatch-deploy-test`). Uno que cambie algo global (reiniciar Docker, por ejemplo) lleva `# deploy-check: alone` en sus primeras líneas y corre solo y al final. Un check nuevo es un fichero nuevo en `checks/`.
 - Espera por condición (`--wait`, healthchecks y consultas repetidas), nunca por tiempo fijo.
