@@ -206,7 +206,7 @@ Los cuatro de OW-059:
 - `oasdiff/oasdiff-action` sube por defecto las dos especificaciones a oasdiff.com, y su Dockerfile usa `tufin/oasdiff` por etiqueta y no por digest.
 - Con la imagen, ZAP corre con `-I` y un paso propio falla solo con los altos, y oasdiff corre en local sin subir nada.
 - Cada imagen vive en un Dockerfile de una línea (`.github/tools/zap/Dockerfile` y `.github/tools/oasdiff/Dockerfile`) para que Dependabot (`docker`) las mantenga: un `docker run` con el digest dentro del workflow quedaría fuera de Dependabot.
-- Versiones: ZAP 2.17.1 y oasdiff 1.44.0, cada una con su digest.
+- Versiones: ZAP 2.17.1 y oasdiff 1.46.0, cada una con su digest.
 - No hay ADR: son herramientas de CI. Ninguna entra en el jar, en la imagen ni en el runtime, y su elección ya estaba prevista en [seguridad §11](../security/security-architecture.md#11-cadena-de-suministro-y-secretos-en-git) y en el [ADR-004](../adr/ADR-004-security-strategy.md).
 
 ## Pipeline de despliegue (Fase 6)
