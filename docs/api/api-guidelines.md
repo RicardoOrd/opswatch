@@ -218,7 +218,7 @@ GET /api/v1/organizations/{orgId}/audit-log?limit=50&cursor=eyJjIjoi…
 
 ## 12. OpenAPI
 
-- Se genera desde el código con springdoc-openapi 3.3.0, compatible con Spring Boot 4.2.
+- Se genera desde el código con springdoc-openapi 3.3.1, compatible con Spring Boot 4.2.
 - Swagger UI en `local` y `staging`. En `production` se desactiva por defecto: la especificación se publica como fichero en cada release.
 - Todos los endpoints documentan sus respuestas de error con referencias a `ProblemDetail`.
 - `info` y `servers` son fijos (`OpsWatch API`, versión `v1`, servidor `/`), para que la especificación no dependa de la petición que la pide. Se declaran en `OpenApiConfiguration`.
