@@ -161,6 +161,14 @@ F1a y F1b van en paralelo, un worktree y un PR cada una: no comparten ficheros. 
 - **Puerto 443 en los runners:** en algunos, un proceso del propio runner (`outbound-proxy`) escucha en `127.0.0.2:443` y no se va, así que reintentar no servía. El Caddy de las pruebas escucha solo en `127.0.0.1`, que es donde lo buscan todas. En el servidor no cambia nada.
 - **Para la F2:** todo lo del servidor real está sin probar: el Caddy y el firewall con los demás servicios, un reinicio del servidor, Let's Encrypt y R2. Recargar Caddy y aplicar el firewall piden el visto bueno de Ricardo en el momento.
 
+### F2 · Servidor (OW-060, #185; en curso desde el 2026-12-29)
+
+- **Hecho:** copia del disco de arranque y foto de los demás servicios; `deploy/` de `0499e44` instalado; firewall de salida aplicado; secretos de los dos entornos, menos la clave del SMTP; usuario de CI con sus dos claves; secretos y variables de los environments, menos la cuenta de smoke; DNS de los dos nombres; bucket de R2; los dos entornos en marcha con el vigilante activo.
+- **Medido:** staging arranca en 64 a 71 s y producción en 33 a 36 s. Los 16 controles del firewall pasan en cada entorno. Los demás servicios, iguales tras cada paso.
+- **Desvío:** los dos entornos arrancaron con una clave de SMTP provisional, para probar lo que no es correo antes de tener la cuenta. Los emails fallan hasta poner la de verdad.
+- **Registro de producción:** cerrado, sin ninguna cuenta.
+- **Falta:** los sitios en Caddy; Resend; el token de R2 y la clave personal de age, y con ellos las copias y su restauración en otra máquina; Healthchecks y UptimeRobot; las cuentas de smoke; `release.yml` a staging, el rollback, la calificación TLS, el email a Gmail y la demo desde el iPhone.
+
 ## Pendiente de decidir
 
 Nada. El registro se publica cerrado (aprobado el 2026-12-28).

@@ -123,7 +123,7 @@ El servidor es una VM ARM que **ya tiene Docker, Caddy y otros servicios** ([ADR
 ### 2.1 Requisitos y foto previa
 
 - Linux con systemd, x86-64 o arm64: la imagen se publica para las dos ([CI/CD](ci-cd.md#imagen)). Las imágenes anteriores a OW-062, incluida la v0.5.0, son solo de amd64: en un servidor arm64 no se puede volver a ellas.
-- Memoria y CPU libres para los topes de OpsWatch: producción, aplicación 1 GB y 1 CPU, PostgreSQL 512 MB y 0,5 CPU; staging, 768 MB y 0,5 CPU, y 256 MB y 0,25 CPU ([Docker](docker.md#lo-que-hace-deploycomposeyml)). Disco para dos bases de datos, las copias locales y unas pocas imágenes de unos 300 MB.
+- Memoria y CPU libres para los topes de OpsWatch: producción, aplicación 1 GB y 1 CPU, PostgreSQL 512 MB y 0,5 CPU; staging, 768 MB y 0,5 CPU, y 256 MB y 0,25 CPU ([Docker](docker.md#lo-que-hace-deploycomposeyml)). Disco para dos bases de datos, las copias locales y unas pocas imágenes (481 MB en disco la de arm64).
 - Docker Engine 25 o superior y Compose 2.20 o superior (`start_interval` en los healthchecks), y Caddy 2.8 o superior con su usuario y su grupo `caddy`, su unidad de systemd y un `Caddyfile` en `/etc/caddy`. `install.sh` los comprueba.
 - Los puertos 22, 80 y 443 ya abiertos (son del servidor): no hay que abrir ninguno. Salida a internet libre (GitHub, el registro de imágenes, Let's Encrypt, el SMTP, R2, los avisos).
 - Paquetes: `jq`, `curl`, `unzip`, `git`, `openssl`, `iptables` (con `iptables-restore`), `util-linux` (`flock` y `runuser`), `coreutils` y `sudo`. `install.sh` comprueba `jq`, `curl`, `unzip` e `iptables`; los demás, ver [2.3](#23-paquetes-que-faltan).
@@ -135,12 +135,15 @@ El servidor es una VM ARM que **ya tiene Docker, Caddy y otros servicios** ([ADR
 install -d -m 0700 /root/foto-previa
 cp -a /etc/caddy /root/foto-previa/caddy
 iptables-save > /root/foto-previa/iptables.rules
-docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' | sort > /root/foto-previa/contenedores.txt
+docker ps -aq | xargs docker inspect -f '{{.Name}} {{.Config.Image}} {{.State.Status}} {{.State.StartedAt}} reinicios={{.RestartCount}}' \
+  | sort > /root/foto-previa/contenedores.txt
 docker network ls --format '{{.Name}}' | while read -r n; do
   printf '%s %s\n' "$n" "$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$n")"
 done | sort > /root/foto-previa/redes-docker.txt
 ip route > /root/foto-previa/rutas.txt
-systemctl list-units --type=service --state=running --no-legend --plain | sort > /root/foto-previa/servicios.txt
+systemctl list-units --type=service --state=running --no-legend --plain | awk '{print $1}' \
+  | grep -vE '^(fwupd|packagekit|udisks2|user@)' | sort > /root/foto-previa/servicios.txt
+systemctl show caddy docker -p Id -p MainPID -p ActiveEnterTimestamp > /root/foto-previa/procesos.txt
 for u in <la URL de cada servicio que sirve el Caddy del servidor>; do
   printf '%s %s\n' "$(curl -sS -o /dev/null -m 10 -w '%{http_code}' "$u")" "$u"
 done > /root/foto-previa/sitios.txt
@@ -150,7 +153,7 @@ cat /root/foto-previa/redes-docker.txt /root/foto-previa/rutas.txt
 
 **Las subredes.** OpsWatch crea cuatro redes de Docker con subredes fijas: `172.30.61.0/24` y `172.30.63.0/24` (producción, edge y data) y `172.30.62.0/24` y `172.30.64.0/24` (staging). Si alguna red de Docker o alguna ruta del servidor ya usa una subred que se solape con ellas (de `172.30.61.0/24` a `172.30.64.0/24`), **para y avisa a Ricardo**: no se cambia la red de nadie ni se levanta nada para ver qué pasa, porque dos redes solapadas cortan el tráfico de las dos. La salida es otra: cambiar las subredes de OpsWatch con un PR (las variables `DEPLOY_*_SUBNET`, `DEPLOY_EDGE_GATEWAY`, `DEPLOY_APP_IP` y `DEPLOY_EDGE_DYNAMIC_RANGE` de `deploy/env/*.env`, y las dos IP de `deploy/caddy/opswatch.caddy`), y volver a empezar por [2.4](#24-traer-deploy-y-arrancar-con-installsh).
 
-Además, una copia del disco de arranque desde la consola del proveedor. Después de cada paso, se repiten los mismos comandos con otro nombre de fichero y se comparan con `diff`: los contenedores, los servicios y las respuestas tienen que ser los mismos (salvo lo de OpsWatch). Si un servicio cambió, se deshace ese paso.
+Además, una copia del disco de arranque desde la consola del proveedor. Después de cada paso, se repiten los mismos comandos con otro nombre de fichero y se comparan con `diff`: los contenedores, los servicios y las respuestas tienen que ser los mismos (salvo lo de OpsWatch). Si un servicio cambió, se deshace ese paso. La foto guarda la hora de arranque y no el «Up 7 days» de `docker ps`, que cambia solo y ensucia el `diff`; deja fuera los servicios que van y vienen; y con el PID de Docker y de Caddy se ve si alguno se reinició. Si otro servicio se despliega entre dos pasos, repite la foto antes de seguir: la diferencia sería suya y no de OpsWatch.
 
 ### 2.2 Lo que ya tiene el servidor: se mira, no se cambia
 
@@ -184,7 +187,7 @@ Con la lista (`apt-get` en Debian y Ubuntu; `iptables-restore` viene en el paque
 NEEDRESTART_SUSPEND=1 apt-get install -y --no-upgrade <los paquetes que faltan>
 ```
 
-`--no-upgrade` evita que se actualice un paquete que ya está, y `NEEDRESTART_SUSPEND=1`, que Ubuntu ofrezca reiniciar servicios (Docker o Caddy) al terminar. Si aparece esa pregunta de todos modos, responde que no.
+`--no-upgrade` evita que se actualice un paquete que ya está, y `NEEDRESTART_SUSPEND=1`, que Ubuntu ofrezca reiniciar servicios (Docker o Caddy) al terminar. Si aparece esa pregunta de todos modos, responde que no. Comprobado en el servidor (needrestart 3.5, Ubuntu 22.04): ni preguntó ni reinició nada.
 
 ### 2.4 Traer `deploy/` y arrancar con `install.sh`
 
@@ -212,7 +215,7 @@ systemctl enable --now /opt/opswatch/systemd/opswatch-egress-firewall.service
 /opt/opswatch/bin/egress-firewall.sh check
 ```
 
-Esperado: `Firewall de salida correcto`. Las reglas son dos cadenas propias (`OPSWATCH-FORWARD` y `OPSWATCH-INPUT`) y un salto a cada una en la primera posición de `DOCKER-USER` y de `INPUT`; casan solo por los bridges de OpsWatch (`ow-<entorno>-edge` y `ow-<entorno>-data`), así que no cambian el tráfico de los demás servicios. Compara con la foto previa: los demás servicios responden igual. La unidad **no es requisito de Docker**: si falla, Docker y los demás servicios arrancan igual y lo que se queda parado es OpsWatch ([7.2](#72-el-firewall-de-salida-no-se-aplica)). **Pendiente (OW-060):** repetir aquí los controles de `deploy/test/checks/egress.sh` (metadata, gateway y red privada inaccesibles desde la aplicación; internet, DNS y PostgreSQL sí) y comprobar que sobreviven a un reinicio de Docker y del servidor cuando toque uno por otro motivo.
+Esperado: `Firewall de salida correcto`. Las reglas son dos cadenas propias (`OPSWATCH-FORWARD` y `OPSWATCH-INPUT`) y un salto a cada una en la primera posición de `DOCKER-USER` y de `INPUT`; casan solo por los bridges de OpsWatch (`ow-<entorno>-edge` y `ow-<entorno>-data`), así que no cambian el tráfico de los demás servicios. Compara con la foto previa: los demás servicios responden igual. La unidad **no es requisito de Docker**: si falla, Docker y los demás servicios arrancan igual y lo que se queda parado es OpsWatch ([7.2](#72-el-firewall-de-salida-no-se-aplica)). Los controles de `deploy/test/checks/egress.sh` se repitieron en el servidor con los dos entornos en marcha (2026-12-29 y 2026-12-30): metadata, gateways, red privada, los demás servicios y el otro entorno no se alcanzan desde la aplicación; internet, DNS, PostgreSQL y el SMTP, sí. Para repetirlos sin quitar reglas ni reiniciar Docker, que es lo que hace el check en un runner: comprueba primero desde el servidor que el destino escucha, prueba después desde el contenedor (`docker exec <app> nc -w 2 <ip> <puerto>`) y mira que suba el contador de la regla (`iptables -nvxL OPSWATCH-FORWARD`, o `OPSWATCH-INPUT` para las direcciones del propio servidor). Un destino que no escucha no prueba nada. **Pendiente (OW-060):** que sobreviven a un reinicio de Docker y del servidor, cuando toque uno por otro motivo.
 
 ### 2.6 Secretos de cada entorno
 
@@ -232,7 +235,7 @@ done
 /opt/opswatch/bin/gen-secrets.sh prod
 ```
 
-Pega la clave y pulsa Intro (el Intro lo consume `read`, no se guarda). Puede ser la misma clave en los dos entornos; con una por entorno puedes revocar una sin tocar la otra. La segunda pasada de `gen-secrets.sh` le deja el dueño (UID 10001) y el modo `0400`; esperado: `Se conserva …` por fichero y ningún `PENDIENTE`. La aplicación no arranca sin esa clave.
+Pega la clave y pulsa Intro (el Intro lo consume `read`, no se guarda). Puede ser la misma clave en los dos entornos; con una por entorno puedes revocar una sin tocar la otra. La segunda pasada de `gen-secrets.sh` le deja el dueño (UID 10001) y el modo `0400`; esperado: `Se conserva …` por fichero y ningún `PENDIENTE`. La aplicación no arranca sin esa clave, pero no la comprueba al arrancar: con una provisional (un texto cualquiera, con el mismo dueño y modo) se puede probar todo menos el correo antes de tener la cuenta del SMTP. Mientras esté puesta, los emails fallan y se reintentan. Al poner la de verdad hay que recrear la aplicación ([6.7](#67-clave-del-smtp-resend)).
 
 La clave de staging es un valor que también necesita GitHub (`STAGING_KEY`). Para que no pase por la pantalla, **ponla con el procedimiento de [6.8](#68-clave-de-staging-staging-key)** en lugar de la que generó `gen-secrets.sh`, antes de [2.7](#27-primer-arranque-a-mano-y-los-sitios-en-caddy): `caddy-site.sh` no instala los sitios sin una clave válida que Caddy pueda leer.
 
@@ -257,7 +260,7 @@ for e in staging prod; do
 done
 ```
 
-Esperado: cada `up` termina con aplicación y PostgreSQL `healthy` (hasta 90 s) y `status` da `salud=healthy`. Si no arranca, `dc logs app`: lo habitual es un secreto que falta o el SMTP mal puesto. Aún no hay sitio en Caddy, pero la aplicación ya responde desde el servidor: `curl -sS -o /dev/null -w '%{http_code}\n' http://172.30.61.2:8081/actuator/health/readiness` (200; la de staging, `172.30.62.2`).
+Esperado: cada `up` termina con aplicación y PostgreSQL `healthy` y `status` da `salud=healthy`. En el servidor, producción tarda unos 35 s y staging, con media CPU, de 64 a 71 s: cerca de los 90 s de `start_period`. `status` da `version=desconocida` hasta el primer despliegue con `deploy.sh`. Si no arranca, `dc logs app`: lo habitual es un secreto que falta o el SMTP mal puesto. Aún no hay sitio en Caddy, pero la aplicación ya responde desde el servidor: `curl -sS -o /dev/null -w '%{http_code}\n' http://172.30.61.2:8081/actuator/health/readiness` (200; la de staging, `172.30.62.2`).
 
 **Los sitios en el Caddy del servidor.** Los dos nombres DNS tienen que apuntar ya al servidor: al recargar, Caddy pide los certificados a Let's Encrypt. Primero se valida, sin escribir nada en `/etc/caddy`:
 
@@ -359,7 +362,7 @@ ssh -i ./opswatch-ci-staging -o IdentitiesOnly=yes opswatch-deploy@<servidor> st
 ssh -i ./opswatch-ci-staging -o IdentitiesOnly=yes opswatch-deploy@<servidor> id
 ```
 
-Esperado: la primera da `entorno=staging version=… digest=… salud=healthy anterior=ninguna`; la segunda, `Petición no válida: solo se admite deploy <versión> <digest> <hash>, rollback o status` y sale con 10. Una sesión con shell, `scp` o `sftp` tiene que fallar igual. Repite con la de producción (`entorno=prod`). Después, borra las privadas de tu máquina: `rm ./opswatch-ci-staging ./opswatch-ci-production`. La privada vive solo en GitHub. **Pendiente (OW-060):** `checks/gate.sh` lo prueba en un runner; aquí no se ha hecho.
+Esperado: la primera da `entorno=staging version=… digest=… salud=healthy anterior=ninguna`; la segunda, `Petición no válida: solo se admite deploy <versión> <digest> <hash>, rollback o status` y sale con 10. Una sesión con shell, un túnel, `scp` o `sftp` tiene que fallar igual (`scp` lo dice como `Received message too long`: es el mensaje de la puerta, leído como si fuera su protocolo). Repite con la de producción (`entorno=prod`). Después, borra las privadas de tu máquina: `rm ./opswatch-ci-staging ./opswatch-ci-production`. La privada vive solo en GitHub. Hecho en el servidor el 2026-12-29, con las dos claves; `checks/gate.sh` prueba lo mismo en un runner.
 
 ### 2.10 GitHub: environments, secretos y variables
 
@@ -378,12 +381,12 @@ Más un ruleset de tags (Settings → Rules) sobre `v*` que impide actualizarlos
 | `production` | `DEPLOY_SSH_KEY`, `SMOKE_EMAIL`, `SMOKE_PASSWORD` | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `SMOKE_URL` |
 
 - `DEPLOY_HOST` es el **nombre DNS** de `<servidor>`, no una IP: las variables salen en los registros públicos de Actions.
-- `DEPLOY_KNOWN_HOSTS` es la clave pública del servidor, en formato `known_hosts`. En tu máquina: `gh variable set DEPLOY_KNOWN_HOSTS --env staging --body "$(ssh-keyscan -t ed25519 <servidor> 2>/dev/null)"` (y `production`). Compara antes su huella con la que dice el propio servidor (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`): un `ssh-keyscan` por red no lo autentica.
+- `DEPLOY_KNOWN_HOSTS` es la clave pública del servidor, en formato `known_hosts`. En tu máquina: `gh variable set DEPLOY_KNOWN_HOSTS --env staging --body "<servidor> $(ssh <admin>@<servidor> cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)"` (y `production`). Sale de una sesión SSH que ya está autenticada; un `ssh-keyscan` por red no autentica al servidor. El `cut` quita el comentario de la clave, que lleva el nombre de la máquina.
 - `SMOKE_URL` es `https://<dominio-…>`, sin ruta ni barra final.
 - `SMOKE_EMAIL` y `SMOKE_PASSWORD` son de una cuenta de pruebas con una organización, en cada entorno: se registra por la interfaz con un email que controlas, se verifica con el enlace que llega, se crea la organización y se guardan los valores con `gh secret set SMOKE_PASSWORD --env <environment>` (pide el valor sin mostrarlo). El smoke solo lee.
 - `STAGING_KEY`: lo pone [6.8](#68-clave-de-staging-staging-key). `DEPLOY_SSH_KEY`: 2.9.
 
-**Pendiente (OW-060):** los secretos y las variables, y ver las restricciones en marcha en el primer despliegue.
+**Pendiente (OW-060):** `SMOKE_EMAIL` y `SMOKE_PASSWORD`, y ver las restricciones en marcha en el primer despliegue.
 
 ### 2.11 Monitores externos y comprobación final
 
