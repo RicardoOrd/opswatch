@@ -643,6 +643,15 @@ grep -q "daily/${STEM2}" "${W}/out/rc-ok.log" && ok "usó la última copia (${ST
 [[ -z $(docker ps -aq --filter "label=opswatch.restore-check=staging") ]] && ok "el PostgreSQL desechable ya no existe" || bad "quedó un contenedor desechable"
 [[ -z $(find "${OPSWATCH_BACKUPS}/staging" -maxdepth 1 -type d -name '.restore*') ]] && ok "y no quedó nada descargado" || bad "quedó un directorio de descarga"
 
+# flip_byte <fichero> <posición>: invierte ese byte. Escribir uno fijo no vale: la copia está cifrada, y una de cada 256 veces el
+# byte ya tendría ese valor y no cambiaría nada
+flip_byte() {
+  local byte
+  byte=$(od -An -tu1 -j "$2" -N 1 "$1")
+  # shellcheck disable=SC2059 # el formato es el escape octal del byte
+  printf "\\$(printf '%03o' $((byte ^ 255)))" | dd of="$1" bs=1 seek="$2" conv=notrunc 2> /dev/null
+}
+
 check_begin "restore-check.sh con copias malas"
 obj2=${REMOTE_ENV}/daily/${STEM2}.dump.age
 man2=${REMOTE_ENV}/daily/${STEM2}.json.age
@@ -658,7 +667,7 @@ restore_check "${W}/out/rc-cortada.log"
   && ok "una copia cortada falla y avisa a /fail" || bad "copia cortada: rc ${RC}, «$(pings_since "${PM}" restore)»"
 cp -p "${W}/dump2.good" "${obj2}"
 # Un byte cambiado a la mitad: la suma del manifiesto ya no coincide
-printf '\x00' | dd of="${obj2}" bs=1 seek=$((size / 2)) conv=notrunc 2> /dev/null
+flip_byte "${obj2}" $((size / 2))
 { [[ $(stat -c %s "${obj2}") -eq ${size} ]] && ! copy_intact "${obj2}" "${man2}"; } || abort "no se pudo alterar la copia ${STEM2}"
 restore_check "${W}/out/rc-alterada.log"
 [[ ${RC} -ne 0 && $(pings_since "${PM}" restore) == "start fail" ]] && ok "una copia alterada falla y avisa a /fail" || bad "copia alterada: rc ${RC}, «$(pings_since "${PM}" restore)»"
@@ -849,7 +858,7 @@ bash "${BIN}/restore.sh" staging "daily/${cut_stem}" --key "${W}/ricardo.key" --
   && ok "restore.sh rechaza la copia cortada que se le pidió, antes de tocar la base" || bad "restore.sh no rechazó la copia cortada daily/${cut_stem}: $(tail -n 4 "${W}/out/restore-cortada.log")"
 [[ $(state_of_db) == "${db_state_before}" ]] && app_running && ok "la base y la aplicación siguen igual" || bad "una copia cortada cambió algo"
 cp -p "${W}/cut.good" "${cut_obj}"
-printf '\x00' | dd of="${cut_obj}" bs=1 seek=$((cut_size / 2)) conv=notrunc 2> /dev/null
+flip_byte "${cut_obj}" $((cut_size / 2))
 { [[ $(stat -c %s "${cut_obj}") -eq ${cut_size} ]] && ! copy_intact "${cut_obj}" "${cut_man}"; } || abort "no se pudo alterar la copia daily/${cut_stem}"
 bash "${BIN}/restore.sh" staging "daily/${cut_stem}" --key "${W}/ricardo.key" --yes > "${W}/out/restore-alterada.log" 2>&1
 [[ $? -ne 0 ]] && grep -q 'cortada o alterada' "${W}/out/restore-alterada.log" && [[ $(state_of_db) == "${db_state_before}" ]] && app_running \
